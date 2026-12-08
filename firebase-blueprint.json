@@ -1,0 +1,134 @@
+{
+  "projectId": "gen-lang-client-0868578748",
+  "databaseId": "ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514",
+  "auth": {
+    "providers": ["google.com"],
+    "bootstrapAdminEmail": "lako65582@gmail.com"
+  },
+  "entities": {
+    "UserAccount": {
+      "collection": "/users/{userId}",
+      "description": "Registered Mini Shop owner accounts synchronized for Admin Dashboard and onboarding verification.",
+      "fields": {
+        "email": "string",
+        "ownerName": "string",
+        "shopName": "string",
+        "shopType": "string",
+        "city": "string",
+        "phone": "string",
+        "status": "enum(ACTIVE, INACTIVE)",
+        "onboardingCompleted": "boolean",
+        "createdAt": "timestamp",
+        "updatedAt": "timestamp",
+        "lastActiveAt": "timestamp"
+      }
+    },
+    "ShopProfile": {
+      "collection": "/shop_profiles/{shopId}",
+      "description": "Shop profile and tax/costing preferences linked 1:1 with owner uid.",
+      "fields": {
+        "userId": "string",
+        "shopName": "string",
+        "ownerName": "string",
+        "shopType": "string",
+        "city": "string",
+        "phone": "string",
+        "currency": "string",
+        "taxRateBps": "int",
+        "costingMethod": "string",
+        "allowNegativeStock": "boolean",
+        "createdAt": "timestamp",
+        "updatedAt": "timestamp"
+      }
+    },
+    "ShopType": {
+      "collection": "/shop_types/{typeId}",
+      "description": "Admin-managed selectable shop categories for onboarding and filtering.",
+      "fields": {
+        "name": "string",
+        "active": "boolean",
+        "sortOrder": "int",
+        "createdAt": "timestamp",
+        "updatedAt": "timestamp"
+      }
+    },
+    "MeasurementUnit": {
+      "collection": "/measurement_units/{unitId}",
+      "description": "Centralized multilingual measurement unit catalog using stable identifiers.",
+      "fields": {
+        "unitId": "string",
+        "nameEn": "string",
+        "nameAm": "string",
+        "nameOm": "string",
+        "symbol": "string",
+        "active": "boolean",
+        "sortOrder": "int",
+        "createdAt": "timestamp",
+        "updatedAt": "timestamp"
+      }
+    },
+    "ComplaintTicket": {
+      "collection": "/complaints/{ticketId}",
+      "description": "User complaint and support tickets synced across Android app and Admin Dashboard.",
+      "fields": {
+        "ticketCode": "string",
+        "userId": "string",
+        "userEmail": "string",
+        "shopName": "string",
+        "deviceId": "string",
+        "category": "enum(COMPLAINT, BUG, CALCULATION_ERROR, ASSISTANCE, FEATURE_REQUEST, LICENSE, BACKUP, HOW_TO, OTHER)",
+        "subject": "string",
+        "description": "string",
+        "attachmentBase64": "string",
+        "attachmentName": "string",
+        "status": "enum(SUBMITTED, UNDER_REVIEW, AWAITING_USER_RESPONSE, RESOLVED, CLOSED)",
+        "priority": "enum(LOW, MEDIUM, HIGH, URGENT)",
+        "adminResponse": "string",
+        "hasUnreadAdminReply": "boolean",
+        "resolvedAt": "timestamp?",
+        "createdAt": "timestamp",
+        "updatedAt": "timestamp"
+      }
+    },
+    "ComplaintMessage": {
+      "collection": "/complaints/{ticketId}/messages/{messageId}",
+      "description": "Conversation thread entries for a complaint ticket.",
+      "fields": {
+        "ticketId": "string",
+        "userId": "string",
+        "senderId": "string",
+        "senderName": "string",
+        "senderRole": "enum(USER, ADMIN)",
+        "body": "string",
+        "createdAt": "timestamp"
+      }
+    },
+    "ContactConfig": {
+      "collection": "/app_config/{configId}",
+      "description": "Centralized Contact Us & Official Social Media links editable from Admin Dashboard.",
+      "fields": {
+        "officialEmail": "string",
+        "supportPhone": "string",
+        "websiteUrl": "string",
+        "telegramUrl": "string",
+        "facebookUrl": "string",
+        "tiktokUrl": "string",
+        "xUrl": "string",
+        "instagramUrl": "string",
+        "youtubeUrl": "string",
+        "updatedAt": "timestamp"
+      }
+    },
+    "AdminAuditLog": {
+      "collection": "/admin_audit_logs/{logId}",
+      "description": "Immutable administrative audit trail.",
+      "fields": {
+        "adminEmail": "string",
+        "action": "string",
+        "targetId": "string",
+        "summary": "string",
+        "createdAt": "timestamp"
+      }
+    }
+  }
+}

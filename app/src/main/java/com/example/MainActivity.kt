@@ -1,0 +1,661 @@
+package com.example
+
+import android.app.Activity
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.core.firebase.GoogleAuthHelper
+import com.example.core.i18n.AppThemeMode
+import com.example.core.i18n.LocalAppStrings
+import com.example.core.i18n.stringsFor
+import com.example.core.security.UserRole
+import com.example.core.security.configureAppCheck
+import com.example.ui.MiniShopViewModel
+import com.example.ui.components.CalculatorDialog
+import com.example.ui.components.OwnerUnlockDialog
+import com.example.ui.components.ReceiptPreviewDialog
+import com.example.ui.navigation.AppRoute
+import com.example.ui.navigation.requiresOwnerRole
+import com.example.ui.screens.AdminConsoleScreen
+import com.example.ui.screens.AppPrivacyLockScreen
+import com.example.ui.screens.ContactUsScreen
+import com.example.ui.screens.CustomersCreditScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DeactivatedAccountScreen
+import com.example.ui.screens.DeveloperActivationScreen
+import com.example.ui.screens.ExpensesScreen
+import com.example.ui.screens.GoogleSignInScreen
+import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.ManageHubScreen
+import com.example.ui.screens.PosScreen
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SettingsBackupSecurityScreen
+import com.example.ui.screens.ShopOnboardingScreen
+import com.example.ui.screens.SuppliersPurchasesScreen
+import com.example.ui.screens.SupportScreen
+import com.example.ui.theme.MiniShopTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        enableEdgeToEdge()
+        setContent {
+            MiniShopApp()
+        }
+    }
+}
+
+@Composable
+fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
+    val language by vm.language.collectAsStateWithLifecycle()
+    val themeMode by vm.themeMode.collectAsStateWithLifecycle()
+    val strings = remember(language) { stringsFor(language) }
+
+    val isDeviceActivated by vm.isDeviceActivated.collectAsStateWithLifecycle()
+    val isAppUnlockedForSession by vm.isAppUnlockedForSession.collectAsStateWithLifecycle()
+    val firebaseUser by vm.firebaseUser.collectAsStateWithLifecycle()
+    val accountBootstrapState by vm.accountBootstrapState.collectAsStateWithLifecycle()
+    val isSigningIn by vm.isSigningIn.collectAsStateWithLifecycle()
+    val signInError by vm.signInError.collectAsStateWithLifecycle()
+    val measurementUnits by vm.measurementUnits.collectAsStateWithLifecycle()
+    val shopTypes by vm.shopTypes.collectAsStateWithLifecycle()
+    val unreadSupportCount by vm.unreadSupportCount.collectAsStateWithLifecycle()
+    val contactConfig by vm.contactConfig.collectAsStateWithLifecycle()
+    val shopSettings by vm.shopSettings.collectAsStateWithLifecycle()
+    val currentRole by vm.currentRole.collectAsStateWithLifecycle()
+    val isOwnerPasswordSet by vm.isOwnerPasswordSet.collectAsStateWithLifecycle()
+    val ownerCredentialType by vm.ownerCredentialType.collectAsStateWithLifecycle()
+    val lastReceipt by vm.lastReceipt.collectAsStateWithLifecycle()
+    val statusMessage by vm.statusMessage.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val firebaseReady = remember(context) { GoogleAuthHelper.isFirebaseReady(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var resumeRoute by remember { mutableStateOf<AppRoute>(AppRoute.Dashboard) }
+    var pendingProtectedRoute by remember { mutableStateOf<AppRoute?>(null) }
+    var showOwnerUnlockDialog by remember { mutableStateOf(false) }
+    var showCalculatorDialog by remember { mutableStateOf(false) }
+
+    val systemDark = isSystemInDarkTheme()
+    val useDarkTheme = when (themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> systemDark
+    }
+
+    fun toggleQuickTheme() {
+        vm.setThemeMode(if (useDarkTheme) AppThemeMode.LIGHT else AppThemeMode.DARK)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val isConfigChange = (context as? Activity)?.isChangingConfigurations == true
+                if (!isConfigChange) {
+                    showOwnerUnlockDialog = false
+                    vm.lockOnAppBackground()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.attemptSilentSignIn(context)
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearStatusMessage()
+        }
+    }
+
+    CompositionLocalProvider(LocalAppStrings provides strings) {
+        MiniShopTheme(darkTheme = useDarkTheme) {
+            if (!isDeviceActivated) {
+                DeveloperActivationScreen(
+                    deviceActivationId = remember { vm.securityService.getDeviceActivationId() },
+                    currentLanguage = language,
+                    themeMode = themeMode,
+                    onSelectLanguage = vm::setLanguage,
+                    onToggleTheme = ::toggleQuickTheme,
+                    onActivate = vm::activateDevice
+                )
+            } else if (!isAppUnlockedForSession) {
+                AppPrivacyLockScreen(
+                    shopName = shopSettings.shopName,
+                    credentialType = ownerCredentialType,
+                    currentLanguage = language,
+                    themeMode = themeMode,
+                    onSelectLanguage = vm::setLanguage,
+                    onToggleTheme = ::toggleQuickTheme,
+                    onVerify = vm::unlockAppLaunch
+                )
+            } else if (firebaseReady && firebaseUser == null) {
+                GoogleSignInScreen(
+                    currentLanguage = language,
+                    themeMode = themeMode,
+                    isSigningIn = isSigningIn,
+                    errorMessage = signInError,
+                    onSelectLanguage = vm::setLanguage,
+                    onToggleTheme = ::toggleQuickTheme,
+                    onSignInClick = { vm.signInWithGoogle(context) }
+                )
+            } else if (accountBootstrapState?.isDeactivated == true) {
+                DeactivatedAccountScreen(
+                    email = firebaseUser?.email.orEmpty(),
+                    onSignOut = { vm.signOut(context) }
+                )
+            } else if (
+                firebaseReady &&
+                !(accountBootstrapState?.onboardingCompleted ?: false) &&
+                !shopSettings.onboardingCompleted
+            ) {
+                ShopOnboardingScreen(
+                    email = firebaseUser?.email.orEmpty(),
+                    initialShopName = shopSettings.shopName,
+                    initialOwnerName = shopSettings.ownerName,
+                    initialShopType = shopSettings.shopType,
+                    initialCity = shopSettings.city,
+                    initialPhone = shopSettings.phone,
+                    shopTypes = shopTypes,
+                    onCompleteSetup = vm::completeShopOnboarding,
+                    onSignOut = { vm.signOut(context) }
+                )
+            } else {
+            key(firebaseUser?.uid ?: "local") {
+            val navController = rememberNavController()
+            val backStackEntry by navController.currentBackStackEntryAsState()
+            val currentDestination = backStackEntry?.destination
+
+            LaunchedEffect(Unit) {
+                if (resumeRoute != AppRoute.Dashboard) {
+                    navController.navigate(resumeRoute) { launchSingleTop = true }
+                }
+            }
+
+            LaunchedEffect(currentDestination) {
+                currentDestination?.let { dest ->
+                    resumeRoute = when {
+                        dest.hasRoute<AppRoute.Pos>() -> AppRoute.Pos
+                        dest.hasRoute<AppRoute.Inventory>() -> AppRoute.Inventory
+                        dest.hasRoute<AppRoute.ManageHub>() -> AppRoute.ManageHub
+                        dest.hasRoute<AppRoute.Suppliers>() -> AppRoute.Suppliers
+                        dest.hasRoute<AppRoute.Customers>() -> AppRoute.Customers
+                        dest.hasRoute<AppRoute.Expenses>() -> AppRoute.Expenses
+                        dest.hasRoute<AppRoute.Reports>() -> AppRoute.Reports
+                        dest.hasRoute<AppRoute.SecurityBackup>() -> AppRoute.SecurityBackup
+                        dest.hasRoute<AppRoute.DeveloperSupport>() -> AppRoute.DeveloperSupport
+                        dest.hasRoute<AppRoute.ContactUs>() -> AppRoute.ContactUs
+                        dest.hasRoute<AppRoute.AdminConsole>() -> AppRoute.AdminConsole
+                        else -> AppRoute.Dashboard
+                    }
+                }
+            }
+
+            fun navigateWithRbac(route: AppRoute) {
+                val needsOwner = route.requiresOwnerRole() &&
+                    isOwnerPasswordSet &&
+                    currentRole != UserRole.OWNER
+                if (needsOwner) {
+                    pendingProtectedRoute = route
+                    showOwnerUnlockDialog = true
+                } else {
+                    navController.navigate(route) {
+                        launchSingleTop = true
+                    }
+                }
+            }
+
+            val topLevelItems = remember(strings) {
+                listOf(
+                    Triple(AppRoute.Dashboard, strings.navDashboard, Icons.Default.Dashboard),
+                    Triple(AppRoute.Pos, strings.navPos, Icons.Default.PointOfSale),
+                    Triple(AppRoute.Inventory, strings.navInventory, Icons.Default.Inventory2),
+                    Triple(AppRoute.ManageHub, strings.navMore, Icons.Default.Apps)
+                )
+            }
+            val showTopLevelNav = currentDestination?.let { dest ->
+                dest.hasRoute<AppRoute.Dashboard>() ||
+                    dest.hasRoute<AppRoute.Pos>() ||
+                    dest.hasRoute<AppRoute.Inventory>() ||
+                    dest.hasRoute<AppRoute.ManageHub>()
+            } ?: true
+
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 700.dp
+
+                Scaffold(
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (showTopLevelNav && !useRail) {
+                            NavigationBar {
+                                topLevelItems.forEach { (route, label, icon) ->
+                                    val selected = when (route) {
+                                        AppRoute.Dashboard -> currentDestination?.hasRoute<AppRoute.Dashboard>() == true
+                                        AppRoute.Pos -> currentDestination?.hasRoute<AppRoute.Pos>() == true
+                                        AppRoute.Inventory -> currentDestination?.hasRoute<AppRoute.Inventory>() == true
+                                        AppRoute.ManageHub -> currentDestination?.hasRoute<AppRoute.ManageHub>() == true
+                                        else -> false
+                                    }
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = {
+                                            navController.navigate(route) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        },
+                                        icon = { Icon(icon, contentDescription = label) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("nav_${route::class.simpleName}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        if (showTopLevelNav && useRail) {
+                            NavigationRail {
+                                topLevelItems.forEach { (route, label, icon) ->
+                                    val selected = when (route) {
+                                        AppRoute.Dashboard -> currentDestination?.hasRoute<AppRoute.Dashboard>() == true
+                                        AppRoute.Pos -> currentDestination?.hasRoute<AppRoute.Pos>() == true
+                                        AppRoute.Inventory -> currentDestination?.hasRoute<AppRoute.Inventory>() == true
+                                        AppRoute.ManageHub -> currentDestination?.hasRoute<AppRoute.ManageHub>() == true
+                                        else -> false
+                                    }
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = {
+                                            navController.navigate(route) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        },
+                                        icon = { Icon(icon, contentDescription = label) },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = AppRoute.Dashboard
+                            ) {
+                                composable<AppRoute.Dashboard> {
+                                    val activeProductCount by vm.activeProductCount.collectAsStateWithLifecycle()
+                                    val todaySnapshot by vm.todaySnapshot.collectAsStateWithLifecycle()
+                                    val recentSales by vm.recentSales.collectAsStateWithLifecycle()
+                                    DashboardScreen(
+                                        settings = shopSettings,
+                                        activeProductCount = activeProductCount,
+                                        todaySnapshot = todaySnapshot,
+                                        recentSales = recentSales,
+                                        currentRole = currentRole,
+                                        currentLanguage = language,
+                                        themeMode = themeMode,
+                                        onSelectLanguage = vm::setLanguage,
+                                        onToggleTheme = ::toggleQuickTheme,
+                                        onOpenCalculator = { showCalculatorDialog = true },
+                                        onRoleChipClick = {
+                                            if (currentRole == UserRole.OWNER && isOwnerPasswordSet) {
+                                                vm.switchToCashier()
+                                            } else if (isOwnerPasswordSet) {
+                                                showOwnerUnlockDialog = true
+                                            } else {
+                                                navigateWithRbac(AppRoute.SecurityBackup)
+                                            }
+                                        },
+                                        onNavigate = ::navigateWithRbac,
+                                        onLoadSampleData = vm::loadSampleShopData,
+                                        onOpenReceipt = vm::openReceipt
+                                    )
+                                }
+
+                                composable<AppRoute.Pos> {
+                                    val activeProducts by vm.activeProducts.collectAsStateWithLifecycle()
+                                    val categories by vm.categories.collectAsStateWithLifecycle()
+                                    val customers by vm.customers.collectAsStateWithLifecycle()
+                                    val cart by vm.cart.collectAsStateWithLifecycle()
+                                    PosScreen(
+                                        settings = shopSettings,
+                                        currentRole = currentRole,
+                                        currentLanguage = language,
+                                        products = activeProducts,
+                                        categories = categories,
+                                        customers = customers,
+                                        cart = cart,
+                                        measurementUnits = measurementUnits,
+                                        onAddProduct = vm::addToCart,
+                                        onUpdateCartQty = vm::updateCartQty,
+                                        onClearCart = vm::clearCart,
+                                        onScanBarcode = { code -> vm.scanAndAddToCart(code) },
+                                        onCheckout = { discount, method, paid, custId, notes, dueMs, legs ->
+                                            vm.checkout(discount, method, paid, custId, notes, dueMs, legs) {}
+                                        }
+                                    )
+                                }
+
+                                composable<AppRoute.Inventory> {
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val categories by vm.categories.collectAsStateWithLifecycle()
+                                    val stockMovements by vm.stockMovements.collectAsStateWithLifecycle()
+                                    val translationState by vm.translationState.collectAsStateWithLifecycle()
+                                    InventoryScreen(
+                                        settings = shopSettings,
+                                        currentLanguage = language,
+                                        products = allProducts,
+                                        categories = categories,
+                                        movements = stockMovements,
+                                        currentRole = currentRole,
+                                        translationState = translationState,
+                                        measurementUnits = measurementUnits,
+                                        onAutoTranslate = vm::autoTranslateProductName,
+                                        onResetTranslationState = vm::resetTranslationState,
+                                        onSaveProduct = vm::saveProduct,
+                                        onToggleActive = vm::toggleProductActive,
+                                        onSaveCategory = vm::saveCategory,
+                                        onAdjustStock = vm::adjustStock
+                                    )
+                                }
+
+                                composable<AppRoute.ManageHub> {
+                                    ManageHubScreen(
+                                        currentRole = currentRole,
+                                        unreadSupportCount = unreadSupportCount,
+                                        isAdmin = accountBootstrapState?.isAdmin == true,
+                                        onNavigate = ::navigateWithRbac,
+                                        onOpenCalculator = { showCalculatorDialog = true }
+                                    )
+                                }
+
+                                composable<AppRoute.Suppliers> {
+                                    val suppliers by vm.suppliers.collectAsStateWithLifecycle()
+                                    val purchaseOrders by vm.purchaseOrders.collectAsStateWithLifecycle()
+                                    val activeProducts by vm.activeProducts.collectAsStateWithLifecycle()
+                                    SuppliersPurchasesScreen(
+                                        currency = shopSettings.currency,
+                                        suppliers = suppliers,
+                                        purchaseOrders = purchaseOrders,
+                                        products = activeProducts,
+                                        currentLanguage = language,
+                                        measurementUnits = measurementUnits,
+                                        onSaveSupplier = vm::saveSupplier,
+                                        onCreatePurchaseOrder = vm::createPurchaseOrder,
+                                        onReceiveOrder = vm::receivePurchaseOrder,
+                                        onPaySupplier = vm::paySupplier,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.Customers> {
+                                    val customers by vm.customers.collectAsStateWithLifecycle()
+                                    val selectedStatement by vm.selectedStatement.collectAsStateWithLifecycle()
+                                    CustomersCreditScreen(
+                                        currency = shopSettings.currency,
+                                        customers = customers,
+                                        selectedStatement = selectedStatement,
+                                        onSaveCustomer = vm::saveCustomer,
+                                        onRecordRepayment = vm::recordCustomerRepayment,
+                                        onViewStatement = vm::loadCustomerStatement,
+                                        onShareStatementPdf = { statement ->
+                                            vm.shareCustomerStatementPdf(statement, strings.customerStatement)
+                                        },
+                                        onDismissStatement = vm::dismissCustomerStatement,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.Expenses> {
+                                    val expenses by vm.expenses.collectAsStateWithLifecycle()
+                                    ExpensesScreen(
+                                        currency = shopSettings.currency,
+                                        expenses = expenses,
+                                        onAddExpense = vm::addExpense,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.Reports> {
+                                    val reportPeriod by vm.reportPeriod.collectAsStateWithLifecycle()
+                                    val reportSnapshot by vm.reportSnapshot.collectAsStateWithLifecycle()
+                                    ReportsScreen(
+                                        settings = shopSettings,
+                                        period = reportPeriod,
+                                        snapshot = reportSnapshot,
+                                        onSelectPeriod = vm::selectReportPeriod,
+                                        onExportCsv = { snap ->
+                                            vm.shareReportCsv(snap, strings.exportCsv)
+                                        },
+                                        onExportPdf = { snap ->
+                                            vm.shareReportPdf(snap, strings.exportPdf)
+                                        },
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.SecurityBackup> {
+                                    LaunchedEffect(Unit) { vm.refreshBackupsList() }
+                                    val activeCashierName by vm.activeCashierName.collectAsStateWithLifecycle()
+                                    val isAppLaunchLockEnabled by vm.isAppLaunchLockEnabled.collectAsStateWithLifecycle()
+                                    val shopUsers by vm.shopUsers.collectAsStateWithLifecycle()
+                                    val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
+                                    val localBackups by vm.localBackups.collectAsStateWithLifecycle()
+                                    val pendingRestore by vm.pendingRestoreInspection.collectAsStateWithLifecycle()
+                                    val licenseState by vm.licenseState.collectAsStateWithLifecycle()
+                                    SettingsBackupSecurityScreen(
+                                        settings = shopSettings,
+                                        currentLanguage = language,
+                                        themeMode = themeMode,
+                                        currentRole = currentRole,
+                                        activeCashierName = activeCashierName,
+                                        isOwnerPasswordSet = isOwnerPasswordSet,
+                                        ownerCredentialType = ownerCredentialType,
+                                        isAppLaunchLockEnabled = isAppLaunchLockEnabled,
+                                        securityService = vm.securityService,
+                                        shopUsers = shopUsers,
+                                        shopTypes = shopTypes,
+                                        userEmail = firebaseUser?.email.orEmpty(),
+                                        auditLogs = auditLogs,
+                                        localBackups = localBackups,
+                                        pendingRestore = pendingRestore,
+                                        licenseState = licenseState,
+                                        onSelectLanguage = vm::setLanguage,
+                                        onSelectThemeMode = vm::setThemeMode,
+                                        onSaveShopSettings = vm::saveShopSettings,
+                                        onSaveShopUser = vm::saveShopUser,
+                                        onSelectActiveCashier = vm::setActiveCashierName,
+                                        onSignOut = { vm.signOut(context) },
+                                        onSetOwnerPassword = vm::setOwnerPassword,
+                                        onSetOwnerPin = vm::setOwnerPin,
+                                        onToggleAppLaunchLock = vm::setAppLaunchLockEnabled,
+                                        onSwitchToCashier = { vm.switchToCashier() },
+                                        onRequestOwnerUnlock = { showOwnerUnlockDialog = true },
+                                        onCreateBackup = { pass -> vm.createEncryptedBackup(pass) },
+                                        onExportBackupUri = vm::exportEncryptedBackupToUri,
+                                        onShareBackupFile = { file ->
+                                            vm.exporter.shareFile(file, "application/octet-stream", strings.shareBackup)
+                                        },
+                                        onInspectBackupFile = vm::inspectBackupFile,
+                                        onInspectBackupUri = vm::inspectBackupUri,
+                                        onConfirmRestore = vm::confirmAndRestorePendingBackup,
+                                        onCancelRestore = vm::cancelPendingRestore,
+                                        onVerifyOfflineToken = vm::verifyOfflineLicenseToken,
+                                        onActivateOnline = vm::activateLicenseOnline,
+                                        onRenewOnline = vm::renewLicenseOnline,
+                                        onClearLicense = vm::clearLicense,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.DeveloperSupport> {
+                                    val licenseState by vm.licenseState.collectAsStateWithLifecycle()
+                                    val supportTickets by vm.supportTickets.collectAsStateWithLifecycle()
+                                    val complaintMessages by vm.complaintMessages.collectAsStateWithLifecycle()
+                                    SupportScreen(
+                                        deviceId = licenseState.deviceId,
+                                        initialPortalUrl = licenseState.serverUrl,
+                                        tickets = supportTickets,
+                                        onCopyDeviceId = vm::copySupportDeviceId,
+                                        onSubmitTicket = vm::submitSupportTicket,
+                                        onSyncReplies = vm::syncSupportTickets,
+                                        onShareTicket = vm::shareSupportTicket,
+                                        onSaveManualSolution = vm::saveManualDeveloperSolution,
+                                        onDeleteTicket = vm::deleteSupportTicket,
+                                        onBack = { navController.popBackStack() },
+                                        complaintMessages = complaintMessages,
+                                        isCloudSignedIn = firebaseUser != null,
+                                        onProcessScreenshotUri = vm::compressScreenshotUri,
+                                        onSubmitComplaint = { portal, cat, prio, subj, msg, b64, name ->
+                                            vm.submitSupportTicket(portal, cat, subj, msg, prio, b64, name)
+                                        },
+                                        onObserveMessages = vm::observeTicketMessages,
+                                        onSendReply = vm::sendComplaintReply,
+                                        onMarkTicketRead = vm::markTicketAsRead
+                                    )
+                                }
+
+                                composable<AppRoute.ContactUs> {
+                                    ContactUsScreen(
+                                        contactConfig = contactConfig,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.AdminConsole> {
+                                    val adminUsers by vm.adminUsers.collectAsStateWithLifecycle()
+                                    val adminComplaints by vm.adminComplaints.collectAsStateWithLifecycle()
+                                    val adminLoading by vm.adminLoading.collectAsStateWithLifecycle()
+                                    AdminConsoleScreen(
+                                        users = adminUsers,
+                                        complaints = adminComplaints,
+                                        units = measurementUnits,
+                                        shopTypes = shopTypes,
+                                        contactConfig = contactConfig,
+                                        isLoading = adminLoading,
+                                        onRefresh = vm::loadAdminConsoleData,
+                                        onToggleUserActive = vm::toggleUserActiveAdmin,
+                                        onUpdateComplaint = vm::updateComplaintAdmin,
+                                        onSaveUnit = vm::saveMeasurementUnitAdmin,
+                                        onSaveShopType = vm::saveShopTypeAdmin,
+                                        onSaveContactConfig = vm::saveContactConfigAdmin,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showOwnerUnlockDialog) {
+                    OwnerUnlockDialog(
+                        credentialType = ownerCredentialType,
+                        onVerify = vm::unlockOwner,
+                        onUnlocked = {
+                            showOwnerUnlockDialog = false
+                            pendingProtectedRoute?.let { target ->
+                                pendingProtectedRoute = null
+                                navController.navigate(target) { launchSingleTop = true }
+                            }
+                        },
+                        onDismiss = {
+                            showOwnerUnlockDialog = false
+                            pendingProtectedRoute = null
+                        }
+                    )
+                }
+
+                if (showCalculatorDialog) {
+                    CalculatorDialog(
+                        currency = shopSettings.currency,
+                        onDismiss = { showCalculatorDialog = false }
+                    )
+                }
+
+                lastReceipt?.let { receipt ->
+                    ReceiptPreviewDialog(
+                        settings = shopSettings,
+                        receipt = receipt,
+                        canRefund = !isOwnerPasswordSet || currentRole == UserRole.OWNER,
+                        onPrint = {
+                            vm.printReceiptPdf(receipt)
+                        },
+                        onSharePdf = {
+                            vm.shareReceiptPdf(receipt, strings.receiptTitle)
+                        },
+                        onRefund = { reason -> vm.refundSale(receipt.sale.id, reason) },
+                        onDismiss = vm::dismissReceipt
+                    )
+                }
+            }
+            }
+            }
+        }
+    }
+}

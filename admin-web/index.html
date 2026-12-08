@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini Shop Admin Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script type="module" src="./app.js" defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <div id="auth-gate" class="auth-gate">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-badge">MS</div>
+        <div>
+          <h1>Mini Shop Admin</h1>
+          <p class="muted">Centralized Platform Administration</p>
+        </div>
+      </div>
+      <p class="auth-desc">
+        Sign in with an authorized Google Administrator account to manage shops, registered users, complaints, multilingual units, and contact channels.
+      </p>
+      <div id="auth-error" class="alert alert-error hidden"></div>
+      <button id="google-signin-btn" class="btn btn-primary btn-lg btn-full">
+        <span>Sign in with Google</span>
+      </button>
+      <div id="unauthorized-panel" class="alert alert-warn hidden">
+        <p id="unauthorized-text"></p>
+        <button id="unauthorized-signout-btn" class="btn btn-outline btn-sm">Sign Out</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Admin App -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-badge">MS</div>
+        <div>
+          <div class="brand-title">Mini Shop</div>
+          <div class="brand-sub">Admin Portal</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-item active" data-section="overview">
+          <span class="nav-label">Overview</span>
+        </button>
+        <button class="nav-item" data-section="users">
+          <span class="nav-label">Users &amp; Shops</span>
+        </button>
+        <button class="nav-item" data-section="complaints">
+          <span class="nav-label">Complaints &amp; Support</span>
+          <span id="nav-complaints-badge" class="pill-badge hidden">0</span>
+        </button>
+        <button class="nav-item" data-section="units">
+          <span class="nav-label">Measurement Units</span>
+        </button>
+        <button class="nav-item" data-section="shop-types">
+          <span class="nav-label">Shop Categories</span>
+        </button>
+        <button class="nav-item" data-section="contact">
+          <span class="nav-label">Contact &amp; Social</span>
+        </button>
+        <button class="nav-item" data-section="reports">
+          <span class="nav-label">Reports &amp; Exports</span>
+        </button>
+        <button class="nav-item" data-section="audit">
+          <span class="nav-label">Audit Logs</span>
+        </button>
+        <button class="nav-item" data-section="settings">
+          <span class="nav-label">Admin Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-pill">
+          <div class="admin-email" id="admin-email-label">admin</div>
+          <div class="muted small">Verified Administrator</div>
+        </div>
+        <button id="signout-btn" class="btn btn-outline btn-sm btn-full">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="btn btn-icon" aria-label="Toggle Menu">&#9776;</button>
+          <h2 id="section-title">Overview</h2>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh-data-btn" class="btn btn-outline btn-sm">Refresh</button>
+          <button id="theme-toggle-btn" class="btn btn-outline btn-sm">Dark Mode</button>
+        </div>
+      </header>
+
+      <div id="toast-banner" class="toast-banner hidden"></div>
+
+      <main class="content">
+        <!-- OVERVIEW SECTION -->
+        <section id="sec-overview" class="section active">
+          <div class="kpi-grid" id="overview-kpis"></div>
+
+          <div class="charts-grid">
+            <div class="card">
+              <div class="card-header"><h3>User Registration Trends</h3></div>
+              <div class="chart-box"><canvas id="chart-user-trends"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3>Shop Growth Over Time</h3></div>
+              <div class="chart-box"><canvas id="chart-shop-growth"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3>Users by City</h3></div>
+              <div class="chart-box"><canvas id="chart-users-city"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3>Shops by Category</h3></div>
+              <div class="chart-box"><canvas id="chart-shops-type"></canvas></div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h3>Complaint Resolution Metrics</h3>
+              </div>
+              <div id="complaint-stats-box" class="stats-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3>Recent Registrations</h3>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Owner</th>
+                      <th>Shop</th>
+                      <th>Category</th>
+                      <th>City</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recent-users-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- USERS & SHOPS SECTION -->
+        <section id="sec-users" class="section">
+          <div class="card">
+            <div class="toolbar">
+              <input id="users-search" type="search" class="input" placeholder="Search name, shop, city, or email..." />
+              <select id="users-filter-city" class="input"><option value="">All Cities</option></select>
+              <select id="users-filter-type" class="input"><option value="">All Categories</option></select>
+              <select id="users-filter-status" class="input">
+                <option value="">All Statuses</option>
+                <option value="ACTIVE">Active</option>
+                <option value="INACTIVE">Inactive</option>
+              </select>
+              <input id="users-filter-from" type="date" class="input" title="Registered From" />
+              <input id="users-filter-to" type="date" class="input" title="Registered To" />
+              <button id="export-users-csv-btn" class="btn btn-outline btn-sm">Export CSV</button>
+              <button id="export-users-xls-btn" class="btn btn-primary btn-sm">Export Excel</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Owner &amp; Email</th>
+                    <th>Shop Name</th>
+                    <th>Type</th>
+                    <th>City</th>
+                    <th>Registered</th>
+                    <th>Last Active</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- COMPLAINTS SECTION -->
+        <section id="sec-complaints" class="section">
+          <div class="card">
+            <div class="toolbar">
+              <input id="complaints-search" type="search" class="input" placeholder="Search ticket ID, shop, subject..." />
+              <select id="complaints-filter-status" class="input">
+                <option value="">All Statuses</option>
+                <option value="SUBMITTED">Submitted</option>
+                <option value="UNDER_REVIEW">Under Review</option>
+                <option value="AWAITING_USER_RESPONSE">Awaiting User Response</option>
+                <option value="RESOLVED">Resolved</option>
+                <option value="CLOSED">Closed</option>
+              </select>
+              <select id="complaints-filter-priority" class="input">
+                <option value="">All Priorities</option>
+                <option value="LOW">Low</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="HIGH">High</option>
+                <option value="URGENT">Urgent</option>
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Ticket</th>
+                    <th>Shop / User</th>
+                    <th>Category</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Submitted</th>
+                    <th>Resolution Time</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="complaints-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MEASUREMENT UNITS SECTION -->
+        <section id="sec-units" class="section">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h3>Add / Edit Multilingual Unit</h3>
+                <button id="seed-units-btn" class="btn btn-outline btn-sm">Seed Defaults</button>
+              </div>
+              <form id="unit-form" class="stack">
+                <div class="row-2">
+                  <label class="field"><span>Unit ID (e.g. piece) *</span><input id="unit-id" class="input" required pattern="[a-z0-9_-]+" /></label>
+                  <label class="field"><span>Symbol</span><input id="unit-symbol" class="input" placeholder="pcs" /></label>
+                </div>
+                <label class="field"><span>English Label *</span><input id="unit-en" class="input" required /></label>
+                <label class="field"><span>Amharic Label *</span><input id="unit-am" class="input" required /></label>
+                <label class="field"><span>Afaan Oromo Label *</span><input id="unit-om" class="input" required /></label>
+                <div class="row-2">
+                  <label class="field"><span>Sort Order</span><input id="unit-order" type="number" class="input" value="1" /></label>
+                  <label class="field checkbox-field"><input id="unit-active" type="checkbox" checked /><span>Active Unit</span></label>
+                </div>
+                <button type="submit" class="btn btn-primary">Save Measurement Unit</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h3>Centralized Measurement Units</h3></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Unit ID</th>
+                      <th>English</th>
+                      <th>Amharic</th>
+                      <th>Afaan Oromo</th>
+                      <th>Symbol</th>
+                      <th>Active</th>
+                      <th>Edit</th>
+                    </tr>
+                  </thead>
+                  <tbody id="units-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SHOP TYPES SECTION -->
+        <section id="sec-shop-types" class="section">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <h3>Add / Edit Shop Category</h3>
+                <button id="seed-types-btn" class="btn btn-outline btn-sm">Seed Defaults</button>
+              </div>
+              <form id="shop-type-form" class="stack">
+                <label class="field"><span>Category Name *</span><input id="type-name" class="input" required placeholder="e.g. Grocery" /></label>
+                <label class="field"><span>Category ID</span><input id="type-id" class="input" placeholder="auto-generated if blank" /></label>
+                <div class="row-2">
+                  <label class="field"><span>Sort Order</span><input id="type-order" type="number" class="input" value="1" /></label>
+                  <label class="field checkbox-field"><input id="type-active" type="checkbox" checked /><span>Active Category</span></label>
+                </div>
+                <button type="submit" class="btn btn-primary">Save Category</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h3>Available Shop Categories</h3></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Name</th>
+                      <th>Order</th>
+                      <th>Status</th>
+                      <th>Toggle</th>
+                    </tr>
+                  </thead>
+                  <tbody id="shop-types-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- CONTACT & SOCIAL MEDIA SECTION -->
+        <section id="sec-contact" class="section">
+          <div class="card">
+            <div class="card-header"><h3>Contact Us &amp; Official Social Links</h3></div>
+            <form id="contact-form" class="stack">
+              <div class="row-2">
+                <label class="field"><span>Official Email</span><input id="cfg-email" type="email" class="input" placeholder="support@minishop.example" /></label>
+                <label class="field"><span>Customer Support Phone</span><input id="cfg-phone" class="input" placeholder="+251900000000" /></label>
+              </div>
+              <div class="row-2">
+                <label class="field"><span>Website URL</span><input id="cfg-website" type="url" class="input" placeholder="https://minishop.example" /></label>
+                <label class="field"><span>Telegram URL</span><input id="cfg-telegram" type="url" class="input" placeholder="https://t.me/minishop" /></label>
+              </div>
+              <div class="row-2">
+                <label class="field"><span>Facebook URL</span><input id="cfg-facebook" type="url" class="input" placeholder="https://facebook.com/minishop" /></label>
+                <label class="field"><span>TikTok URL</span><input id="cfg-tiktok" type="url" class="input" placeholder="https://tiktok.com/@minishop" /></label>
+              </div>
+              <div class="row-2">
+                <label class="field"><span>X (Twitter) URL</span><input id="cfg-x" type="url" class="input" placeholder="https://x.com/minishop" /></label>
+                <label class="field"><span>Instagram URL</span><input id="cfg-instagram" type="url" class="input" placeholder="https://instagram.com/minishop" /></label>
+              </div>
+              <label class="field"><span>YouTube URL</span><input id="cfg-youtube" type="url" class="input" placeholder="https://youtube.com/@minishop" /></label>
+              <button type="submit" class="btn btn-primary">Publish Contact Channels</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- REPORTS SECTION -->
+        <section id="sec-reports" class="section">
+          <div class="card">
+            <div class="card-header">
+              <h3>Platform Summary Report</h3>
+              <button id="download-platform-report-btn" class="btn btn-primary btn-sm">Download CSV Summary</button>
+            </div>
+            <div id="platform-report-body" class="stack"></div>
+          </div>
+        </section>
+
+        <!-- AUDIT LOGS SECTION -->
+        <section id="sec-audit" class="section">
+          <div class="card">
+            <div class="card-header"><h3>Immutable Admin Audit Logs</h3></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Admin</th>
+                    <th>Action</th>
+                    <th>Target</th>
+                    <th>Summary</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS SECTION -->
+        <section id="sec-settings" class="section">
+          <div class="card">
+            <div class="card-header"><h3>Administrator Preferences</h3></div>
+            <div class="stack">
+              <div class="setting-row">
+                <div>
+                  <strong>Dashboard Theme</strong>
+                  <p class="muted small">Switch between Light and Dark appearance (persisted locally).</p>
+                </div>
+                <button id="settings-theme-btn" class="btn btn-outline">Toggle Light / Dark</button>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <strong>Database Target</strong>
+                  <p class="muted small mono">ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514</p>
+                </div>
+                <span class="badge badge-ok">Connected</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- User Profile & Shop Drawer Modal -->
+  <div id="user-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="user-modal-title">User &amp; Shop Details</h3>
+        <button id="close-user-modal" class="btn btn-icon">&times;</button>
+      </div>
+      <div id="user-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Complaint Detail & Thread Modal -->
+  <div id="complaint-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3 id="complaint-modal-title">Complaint Details</h3>
+        <button id="close-complaint-modal" class="btn btn-icon">&times;</button>
+      </div>
+      <div id="complaint-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+</body>
+</html>

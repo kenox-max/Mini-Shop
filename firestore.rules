@@ -1,0 +1,289 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'lako65582@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isSafeTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // Bootstrapped / dynamic admin allowlist
+    match /admins/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Registered user & owner accounts
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid) && (
+        isAdmin() || (
+          isOwner(uid) &&
+          request.resource.data.keys().hasOnly([
+            'email', 'ownerName', 'shopName', 'shopType', 'city',
+            'phone', 'status', 'onboardingCompleted',
+            'createdAt', 'updatedAt', 'lastActiveAt'
+          ]) &&
+          isNonEmptyStr(request.resource.data.email, 200) &&
+          request.resource.data.email == request.auth.token.email &&
+          isOptStr(request.resource.data.ownerName, 120) &&
+          isOptStr(request.resource.data.shopName, 120) &&
+          isOptStr(request.resource.data.shopType, 80) &&
+          isOptStr(request.resource.data.city, 120) &&
+          (!('phone' in request.resource.data) || isOptStr(request.resource.data.phone, 40)) &&
+          request.resource.data.status == 'ACTIVE' &&
+          request.resource.data.onboardingCompleted is bool &&
+          isSafeTimestamp(request.resource.data.createdAt) &&
+          isSafeTimestamp(request.resource.data.updatedAt) &&
+          isSafeTimestamp(request.resource.data.lastActiveAt)
+        )
+      );
+
+      allow update: if isAdmin() || (
+        isOwner(uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'ownerName', 'shopName', 'shopType', 'city', 'phone',
+          'onboardingCompleted', 'updatedAt', 'lastActiveAt'
+        ]) &&
+        request.resource.data.email == resource.data.email &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        isNonEmptyStr(request.resource.data.ownerName, 120) &&
+        isNonEmptyStr(request.resource.data.shopName, 120) &&
+        isNonEmptyStr(request.resource.data.shopType, 80) &&
+        isNonEmptyStr(request.resource.data.city, 120) &&
+        (!('phone' in request.resource.data) || isOptStr(request.resource.data.phone, 40)) &&
+        request.resource.data.onboardingCompleted is bool &&
+        isSafeTimestamp(request.resource.data.updatedAt) &&
+        isSafeTimestamp(request.resource.data.lastActiveAt)
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // Shop profiles (1:1 with user uid)
+    match /shop_profiles/{shopId} {
+      allow get: if isOwner(shopId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(shopId) && (isOwner(shopId) || isAdmin()) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'shopName', 'ownerName', 'shopType', 'city',
+          'phone', 'currency', 'taxRateBps', 'costingMethod',
+          'allowNegativeStock', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.userId == shopId &&
+        isNonEmptyStr(request.resource.data.shopName, 120) &&
+        isNonEmptyStr(request.resource.data.ownerName, 120) &&
+        isNonEmptyStr(request.resource.data.shopType, 80) &&
+        isNonEmptyStr(request.resource.data.city, 120) &&
+        isOptStr(request.resource.data.phone, 40) &&
+        isNonEmptyStr(request.resource.data.currency, 8) &&
+        request.resource.data.taxRateBps is int &&
+        request.resource.data.taxRateBps >= 0 &&
+        request.resource.data.taxRateBps <= 5000 &&
+        request.resource.data.costingMethod in ['FIFO', 'WEIGHTED_AVG'] &&
+        request.resource.data.allowNegativeStock is bool &&
+        isSafeTimestamp(request.resource.data.createdAt) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+
+      allow update: if (isOwner(shopId) || isAdmin()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'shopName', 'ownerName', 'shopType', 'city',
+          'phone', 'currency', 'taxRateBps', 'costingMethod',
+          'allowNegativeStock', 'updatedAt'
+        ]) &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        isNonEmptyStr(request.resource.data.shopName, 120) &&
+        isNonEmptyStr(request.resource.data.ownerName, 120) &&
+        isNonEmptyStr(request.resource.data.shopType, 80) &&
+        isNonEmptyStr(request.resource.data.city, 120) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+
+      allow delete: if isAdmin();
+    }
+
+    // Selectable shop categories
+    match /shop_types/{typeId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(typeId) &&
+        request.resource.data.keys().hasOnly(['name', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        isNonEmptyStr(request.resource.data.name, 80) &&
+        request.resource.data.active is bool &&
+        request.resource.data.sortOrder is int &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // Centralized multilingual measurement units
+    match /measurement_units/{unitId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(unitId) &&
+        request.resource.data.keys().hasOnly([
+          'unitId', 'nameEn', 'nameAm', 'nameOm', 'symbol',
+          'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.unitId == unitId &&
+        isNonEmptyStr(request.resource.data.nameEn, 60) &&
+        isNonEmptyStr(request.resource.data.nameAm, 60) &&
+        isNonEmptyStr(request.resource.data.nameOm, 60) &&
+        isOptStr(request.resource.data.symbol, 16) &&
+        request.resource.data.active is bool &&
+        request.resource.data.sortOrder is int &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // Contact Us & Social Media configuration
+    match /app_config/{configId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(configId) &&
+        request.resource.data.keys().hasOnly([
+          'officialEmail', 'supportPhone', 'websiteUrl', 'telegramUrl',
+          'facebookUrl', 'tiktokUrl', 'xUrl', 'instagramUrl', 'youtubeUrl',
+          'updatedAt'
+        ]) &&
+        isOptStr(request.resource.data.officialEmail, 200) &&
+        isOptStr(request.resource.data.supportPhone, 40) &&
+        isOptStr(request.resource.data.websiteUrl, 300) &&
+        isOptStr(request.resource.data.telegramUrl, 300) &&
+        isOptStr(request.resource.data.facebookUrl, 300) &&
+        isOptStr(request.resource.data.tiktokUrl, 300) &&
+        isOptStr(request.resource.data.xUrl, 300) &&
+        isOptStr(request.resource.data.instagramUrl, 300) &&
+        isOptStr(request.resource.data.youtubeUrl, 300) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // Complaint & support tickets
+    match /complaints/{ticketId} {
+      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isSignedIn() && isValidId(ticketId) &&
+        request.resource.data.keys().hasOnly([
+          'ticketCode', 'userId', 'userEmail', 'shopName', 'deviceId',
+          'category', 'subject', 'description',
+          'attachmentBase64', 'attachmentName',
+          'status', 'priority', 'adminResponse', 'hasUnreadAdminReply',
+          'resolvedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.userId == request.auth.uid &&
+        isNonEmptyStr(request.resource.data.ticketCode, 64) &&
+        isOptStr(request.resource.data.userEmail, 200) &&
+        isNonEmptyStr(request.resource.data.shopName, 120) &&
+        isOptStr(request.resource.data.deviceId, 128) &&
+        request.resource.data.category in [
+          'COMPLAINT', 'BUG', 'CALCULATION_ERROR', 'ASSISTANCE',
+          'FEATURE_REQUEST', 'LICENSE', 'BACKUP', 'HOW_TO', 'OTHER'
+        ] &&
+        isNonEmptyStr(request.resource.data.subject, 200) &&
+        isNonEmptyStr(request.resource.data.description, 4000) &&
+        (!('attachmentBase64' in request.resource.data) || isOptStr(request.resource.data.attachmentBase64, 350000)) &&
+        (!('attachmentName' in request.resource.data) || isOptStr(request.resource.data.attachmentName, 160)) &&
+        request.resource.data.status == 'SUBMITTED' &&
+        request.resource.data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+        (!('adminResponse' in request.resource.data) || request.resource.data.adminResponse == '') &&
+        request.resource.data.hasUnreadAdminReply == false &&
+        isSafeTimestamp(request.resource.data.createdAt) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+
+      allow update: if (
+        isAdmin() &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.status in ['SUBMITTED', 'UNDER_REVIEW', 'AWAITING_USER_RESPONSE', 'RESOLVED', 'CLOSED'] &&
+        request.resource.data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+        isSafeTimestamp(request.resource.data.updatedAt)
+      ) || (
+        isSignedIn() &&
+        resource.data.userId == request.auth.uid &&
+        resource.data.status != 'CLOSED' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'description', 'status', 'updatedAt', 'hasUnreadAdminReply',
+          'attachmentBase64', 'attachmentName'
+        ]) &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        (request.resource.data.status == resource.data.status || request.resource.data.status in ['SUBMITTED', 'UNDER_REVIEW']) &&
+        isSafeTimestamp(request.resource.data.updatedAt)
+      );
+
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+        allow create: if isValidId(messageId) && (
+          isAdmin() || (
+            isSignedIn() &&
+            request.resource.data.keys().hasOnly([
+              'ticketId', 'userId', 'senderId', 'senderName',
+              'senderRole', 'body', 'createdAt'
+            ]) &&
+            request.resource.data.ticketId == ticketId &&
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.senderId == request.auth.uid &&
+            request.resource.data.senderRole == 'USER' &&
+            isNonEmptyStr(request.resource.data.senderName, 120) &&
+            isNonEmptyStr(request.resource.data.body, 2000) &&
+            get(/databases/$(database)/documents/complaints/$(ticketId)).data.userId == request.auth.uid &&
+            isSafeTimestamp(request.resource.data.createdAt)
+          )
+        );
+
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // Immutable admin audit logs
+    match /admin_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) &&
+        request.resource.data.keys().hasOnly([
+          'adminEmail', 'action', 'targetId', 'summary', 'createdAt'
+        ]) &&
+        isNonEmptyStr(request.resource.data.action, 80) &&
+        isOptStr(request.resource.data.targetId, 128) &&
+        isNonEmptyStr(request.resource.data.summary, 500) &&
+        isSafeTimestamp(request.resource.data.createdAt);
+      allow update, delete: if false;
+    }
+
+    // Default deny fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

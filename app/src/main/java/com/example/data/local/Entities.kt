@@ -1,0 +1,383 @@
+package com.example.data.local
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
+
+@Serializable
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val colorHex: String = "#115E59",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "measurement_units")
+data class MeasurementUnitEntity(
+    @PrimaryKey val unitId: String,
+    val nameEn: String,
+    val nameAm: String,
+    val nameOm: String,
+    val symbol: String = "",
+    val isActive: Boolean = true,
+    val sortOrder: Int = 100,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun displayName(languageCode: String): String = when (languageCode) {
+        "am" -> nameAm.ifBlank { nameEn }
+        "om" -> nameOm.ifBlank { nameEn }
+        else -> nameEn
+    }
+}
+
+@Serializable
+@Entity(tableName = "shop_types")
+data class ShopTypeEntity(
+    @PrimaryKey val typeId: String,
+    val name: String,
+    val isActive: Boolean = true,
+    val sortOrder: Int = 100,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "products",
+    indices = [
+        Index(value = ["barcode"]),
+        Index(value = ["sku"])
+    ]
+)
+data class ProductEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    @ColumnInfo(defaultValue = "")
+    val nameEn: String = "",
+    @ColumnInfo(defaultValue = "")
+    val nameAm: String = "",
+    @ColumnInfo(defaultValue = "")
+    val nameOm: String = "",
+    val sku: String,
+    val barcode: String = "",
+    val categoryId: Long? = null,
+    val costPriceCents: Long,
+    val sellPriceCents: Long,
+    val stockQty: Int,
+    val lowStockThreshold: Int = 5,
+    val unit: String = "piece",
+    @ColumnInfo(defaultValue = "package")
+    val purchaseUnitId: String = "package",
+    @ColumnInfo(defaultValue = "1000")
+    val piecesPerPackageScaled: Long = 1000L, // milli-scale: 1000 = 1.0, 24000 = 24.0
+    val expiryDateMs: Long? = null,
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun displayName(languageCode: String): String = when (languageCode) {
+        "am" -> nameAm.ifBlank { name }
+        "om" -> nameOm.ifBlank { name }
+        else -> nameEn.ifBlank { name }
+    }
+}
+
+@Serializable
+@Entity(
+    tableName = "inventory_lots",
+    indices = [Index(value = ["productId"])]
+)
+data class InventoryLotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val productId: Long,
+    val purchaseId: Long? = null,
+    val purchaseUnitId: String = "piece",
+    val conversionFactorScaled: Long = 1000L,
+    val originalQtyUnits: Int,
+    val remainingQtyUnits: Int,
+    val unitCostCents: Long,
+    val totalCostCents: Long,
+    val sellingPriceAtPurchaseCents: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "sales",
+    indices = [
+        Index(value = ["idempotencyKey"], unique = true),
+        Index(value = ["createdAt"])
+    ]
+)
+data class SaleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val receiptNumber: String,
+    val idempotencyKey: String,
+    val customerId: Long? = null,
+    val customerNameSnapshot: String? = null,
+    val cashierName: String,
+    val subtotalCents: Long,
+    val discountCents: Long = 0,
+    @ColumnInfo(defaultValue = "0")
+    val taxCents: Long = 0,
+    val totalCents: Long,
+    val totalCostCents: Long,
+    val paymentMethod: String, // CASH, TELEBIRR, BANK_TRANSFER, CARD, CREDIT, MIXED
+    val paidCents: Long,
+    val status: String = "COMPLETED", // COMPLETED, REFUNDED, VOIDED
+    @ColumnInfo(defaultValue = "")
+    val notes: String = "",
+    val creditDueDateMs: Long? = null,
+    val refundedAt: Long? = null,
+    @ColumnInfo(defaultValue = "")
+    val refundReason: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "sale_items",
+    indices = [Index(value = ["saleId"]), Index(value = ["productId"])]
+)
+data class SaleItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val saleId: Long,
+    val productId: Long,
+    val productNameSnapshot: String,
+    val unitCostCentsSnapshot: Long,
+    val unitPriceCentsSnapshot: Long,
+    val quantity: Int,
+    val lineTotalCents: Long,
+    @ColumnInfo(defaultValue = "piece")
+    val sellingUnitId: String = "piece",
+    @ColumnInfo(defaultValue = "FIFO")
+    val costingMethod: String = "FIFO"
+)
+
+@Serializable
+@Entity(
+    tableName = "payments",
+    indices = [
+        Index(value = ["saleId"]),
+        Index(value = ["customerId"]),
+        Index(value = ["supplierId"]),
+        Index(value = ["direction", "createdAt"])
+    ]
+)
+data class PaymentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val saleId: Long? = null,
+    val customerId: Long? = null,
+    val supplierId: Long? = null,
+    val purchaseId: Long? = null,
+    val direction: String, // INFLOW, OUTFLOW
+    val method: String, // CASH, TELEBIRR, BANK_TRANSFER, CARD, CREDIT_REPAYMENT, SUPPLIER_PAYMENT, REFUND
+    val amountCents: Long,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "stock_movements",
+    indices = [Index(value = ["productId"]), Index(value = ["createdAt"])]
+)
+data class StockMovementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val productId: Long,
+    val productNameSnapshot: String,
+    val deltaQty: Int,
+    val balanceAfter: Int,
+    val reason: String, // SALE, REFUND, ADJUSTMENT_ADD, ADJUSTMENT_REMOVE, PURCHASE_RECEIVE, BACKUP_RESTORE
+    val referenceId: String = "",
+    val actorRole: String = "OWNER",
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "suppliers")
+data class SupplierEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val phone: String = "",
+    val email: String = "",
+    val address: String = "",
+    @ColumnInfo(defaultValue = "")
+    val notes: String = "",
+    val balanceOwedCents: Long = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "purchase_orders",
+    indices = [
+        Index(value = ["supplierId"]),
+        Index(value = ["createdAt"])
+    ]
+)
+data class PurchaseOrderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val poNumber: String,
+    val supplierId: Long,
+    val supplierNameSnapshot: String,
+    val status: String = "ORDERED", // ORDERED, RECEIVED
+    val totalCents: Long,
+    val paidCents: Long = 0,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val receivedAt: Long? = null
+)
+
+@Serializable
+@Entity(
+    tableName = "purchase_items",
+    indices = [Index(value = ["purchaseId"]), Index(value = ["productId"])]
+)
+data class PurchaseItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val purchaseId: Long,
+    val productId: Long,
+    val productNameSnapshot: String,
+    val unitCostCents: Long, // cost per purchase unit (e.g., per package)
+    val orderedQty: Int,     // qty in purchase units (e.g., 10 packages)
+    val receivedQty: Int = 0,
+    @ColumnInfo(defaultValue = "piece")
+    val purchaseUnitId: String = "piece",
+    @ColumnInfo(defaultValue = "1000")
+    val piecesPerPackageScaled: Long = 1000L, // 1000 = 1.0 selling unit per purchase unit
+    @ColumnInfo(defaultValue = "0")
+    val totalBaseUnits: Int = 0,             // orderedQty * piecesPerPackage (in selling units)
+    @ColumnInfo(defaultValue = "0")
+    val costPerSellingUnitCents: Long = 0L,  // unitCostCents / piecesPerPackage
+    @ColumnInfo(defaultValue = "0")
+    val expectedProfitCents: Long = 0L       // total expected profit at purchase time
+)
+
+@Serializable
+@Entity(tableName = "customers")
+data class CustomerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val phone: String = "",
+    @ColumnInfo(defaultValue = "")
+    val address: String = "",
+    val note: String = "",
+    val creditBalanceCents: Long = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "expenses",
+    indices = [Index(value = ["incurredAt"])]
+)
+data class ExpenseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val category: String,
+    val description: String,
+    val amountCents: Long,
+    val paymentMethod: String = "CASH",
+    @ColumnInfo(defaultValue = "")
+    val notes: String = "",
+    val incurredAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "audit_logs",
+    indices = [Index(value = ["createdAt"])]
+)
+data class AuditLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val action: String, // PRICE_CHANGE, STOCK_ADJUSTMENT, SALE_REFUND, BACKUP_RESTORE, SHOP_SETTINGS, PASSWORD_CHANGE, USER_CHANGE
+    val entityType: String,
+    val entityId: String = "",
+    val summary: String,
+    val actorRole: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "shop_users")
+data class ShopUserEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val role: String = "CASHIER", // OWNER, CASHIER
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "support_tickets",
+    indices = [Index(value = ["ticketCode"], unique = true), Index(value = ["updatedAt"])]
+)
+data class SupportTicketEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ticketCode: String,
+    val deviceId: String,
+    val shopName: String,
+    val category: String = "BUG",
+    val subject: String,
+    val message: String,
+    val status: String = "SUBMITTED", // SUBMITTED, UNDER_REVIEW, AWAITING_USER_RESPONSE, RESOLVED, CLOSED, OPEN_OFFLINE
+    val developerSolution: String = "",
+    val portalUrl: String = "",
+    @ColumnInfo(defaultValue = "MEDIUM")
+    val priority: String = "MEDIUM", // LOW, MEDIUM, HIGH, URGENT
+    @ColumnInfo(defaultValue = "")
+    val attachmentBase64: String = "",
+    @ColumnInfo(defaultValue = "")
+    val attachmentName: String = "",
+    @ColumnInfo(defaultValue = "")
+    val remoteDocId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val userId: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val hasUnreadAdminReply: Boolean = false,
+    val resolvedAt: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(
+    tableName = "complaint_messages",
+    indices = [Index(value = ["ticketCode"])]
+)
+data class ComplaintMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ticketCode: String,
+    val remoteMessageId: String = "",
+    val senderRole: String = "USER", // USER, ADMIN
+    val senderName: String = "",
+    val body: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class MiniShopBackupPayload(
+    val formatVersion: Int = 3,
+    val schemaVersion: Int = 7,
+    val shopName: String = "Mini Shop",
+    val exportedAtEpochMs: Long = System.currentTimeMillis(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val products: List<ProductEntity> = emptyList(),
+    val sales: List<SaleEntity> = emptyList(),
+    val saleItems: List<SaleItemEntity> = emptyList(),
+    val payments: List<PaymentEntity> = emptyList(),
+    val stockMovements: List<StockMovementEntity> = emptyList(),
+    val suppliers: List<SupplierEntity> = emptyList(),
+    val purchaseOrders: List<PurchaseOrderEntity> = emptyList(),
+    val purchaseItems: List<PurchaseItemEntity> = emptyList(),
+    val customers: List<CustomerEntity> = emptyList(),
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val auditLogs: List<AuditLogEntity> = emptyList(),
+    val shopUsers: List<ShopUserEntity> = emptyList(),
+    val inventoryLots: List<InventoryLotEntity> = emptyList()
+)
