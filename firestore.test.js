@@ -24,7 +24,7 @@ const {
 } = require('/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/firestore');
 
 const PROJECT_ID = 'gen-lang-client-0868578748';
-const DATABASE_ID = 'ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514';
+const DATABASE_ID = 'ai-studio-android-minishop-90327d62-cb70-413e-92fd-45c30a4682de';
 
 let testEnv;
 

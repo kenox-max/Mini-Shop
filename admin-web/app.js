@@ -34,7 +34,7 @@ const firebaseConfig = {
   appId: "1:540606724291:android:aac2ccff61258e4fa1ca76"
 };
 
-const FIRESTORE_DB_ID = "ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514";
+const FIRESTORE_DB_ID = "ai-studio-android-minishop-90327d62-cb70-413e-92fd-45c30a4682de";
 const BOOTSTRAP_ADMIN_EMAIL = "lako65582@gmail.com";
 
 const app = initializeApp(firebaseConfig);
