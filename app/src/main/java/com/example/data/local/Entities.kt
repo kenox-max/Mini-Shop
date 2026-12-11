@@ -426,5 +426,6 @@ data class MiniShopBackupPayload(
     val expenses: List<ExpenseEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val shopUsers: List<ShopUserEntity> = emptyList(),
-    val inventoryLots: List<InventoryLotEntity> = emptyList()
+    val inventoryLots: List<InventoryLotEntity> = emptyList(),
+    val shopSettings: com.example.core.security.ShopSettings? = null
 )

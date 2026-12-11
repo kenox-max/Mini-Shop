@@ -502,6 +502,41 @@ interface AppStrings {
     val msgActivationRequestFailed: String
     val msgRenewalRequestFailed: String
     val reasonSale: String
+    // Google Drive Auto-Backup
+    val driveBackupTitle: String
+    val driveBackupFreeTag: String
+    val driveProtectedTitle: String
+    val driveNotConnectedTitle: String
+    val driveNeedsPermissionTitle: String
+    val driveBackingUpLabel: String
+    val driveWaitingNetworkLabel: String
+    val driveBackupBenefitDesc: String
+    val driveLastSavedPrefix: String
+    val driveRecordsWord: String
+    val driveTurnOnButton: String
+    val driveBackUpNowButton: String
+    val driveTurnOffButton: String
+    val driveReconnectButton: String
+    val driveRestoreFromCloudButton: String
+    val driveSetPasswordTitle: String
+    val driveSetPasswordHint: String
+    val driveConfirmPasswordLabel: String
+    val drivePasswordsMismatchError: String
+    val drivePasswordMinLengthError: String
+    val driveSaveAndBackUpButton: String
+    val driveCheckingBackupsLabel: String
+    val driveNoBackupsFoundLabel: String
+    val driveFoundBackupTitle: String
+    val driveFoundBackupSubtitle: String
+    val driveUnlockAndRestoreButton: String
+    val driveEnterBackupPasswordHint: String
+    val driveRestoreExistingShopButton: String
+    val driveDashboardProtectTitle: String
+    val driveDashboardProtectSubtitle: String
+    val driveBackupSuccessMsg: String
+    val driveBackupDisabledMsg: String
+    val driveDownloadFailedMsg: String
+    val manualBackupSectionTitle: String
 }
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -961,6 +996,40 @@ private object EnglishStrings : AppStrings {
     override val msgActivationRequestFailed = "Activation request failed"
     override val msgRenewalRequestFailed = "Renewal request failed"
     override val reasonSale = "Sale"
+    override val driveBackupTitle = "Google Drive Auto-Backup"
+    override val driveBackupFreeTag = "Free • Private to Your Google Account"
+    override val driveProtectedTitle = "Shop Protected"
+    override val driveNotConnectedTitle = "Auto-Backup Off"
+    override val driveNeedsPermissionTitle = "Permission Needed"
+    override val driveBackingUpLabel = "Backing up now..."
+    override val driveWaitingNetworkLabel = "Waiting for internet — will back up automatically"
+    override val driveBackupBenefitDesc = "Automatically saves an encrypted copy of your sales, stock, and customers to your Google Drive. Even if you lose your phone, you can restore everything."
+    override val driveLastSavedPrefix = "Last saved"
+    override val driveRecordsWord = "records"
+    override val driveTurnOnButton = "Turn On Auto-Backup"
+    override val driveBackUpNowButton = "Back Up Now"
+    override val driveTurnOffButton = "Turn Off"
+    override val driveReconnectButton = "Reconnect Google Drive"
+    override val driveRestoreFromCloudButton = "Restore from Google Drive"
+    override val driveSetPasswordTitle = "Create a Backup Password"
+    override val driveSetPasswordHint = "Use at least 6 characters. Remember this password — you will need it to restore your shop on a new phone."
+    override val driveConfirmPasswordLabel = "Confirm Backup Password"
+    override val drivePasswordsMismatchError = "Passwords do not match"
+    override val drivePasswordMinLengthError = "Use at least 6 characters"
+    override val driveSaveAndBackUpButton = "Save & Back Up Now"
+    override val driveCheckingBackupsLabel = "Checking Google Drive..."
+    override val driveNoBackupsFoundLabel = "No Fen Shop backups found in this Google Drive account yet."
+    override val driveFoundBackupTitle = "Shop Backup Found!"
+    override val driveFoundBackupSubtitle = "We found a saved backup in your Google Drive. Restore your products, sales, and credit records now?"
+    override val driveUnlockAndRestoreButton = "Unlock & Restore"
+    override val driveEnterBackupPasswordHint = "Enter the backup password you created earlier"
+    override val driveRestoreExistingShopButton = "Already used Fen Shop? Restore from Google Drive"
+    override val driveDashboardProtectTitle = "Protect your shop data for free"
+    override val driveDashboardProtectSubtitle = "Turn on Google Drive Auto-Backup so you never lose sales or stock if your phone is lost."
+    override val driveBackupSuccessMsg = "Google Drive backup saved"
+    override val driveBackupDisabledMsg = "Google Drive auto-backup turned off"
+    override val driveDownloadFailedMsg = "Could not download backup from Google Drive"
+    override val manualBackupSectionTitle = "Manual File Backup (.msbak)"
 }
 
 private object AmharicStrings : AppStrings {
@@ -1412,6 +1481,40 @@ private object AmharicStrings : AppStrings {
     override val msgActivationRequestFailed = "የማግበር ጥያቄው አልተሳካም"
     override val msgRenewalRequestFailed = "የማደስ ጥያቄው አልተሳካም"
     override val reasonSale = "ሽያጭ"
+    override val driveBackupTitle = "የGoogle Drive ራስ-ሰር ባክአፕ"
+    override val driveBackupFreeTag = "ነፃ • በግል Google መለያዎ ውስጥ"
+    override val driveProtectedTitle = "ሱቅዎ ተጠብቋል"
+    override val driveNotConnectedTitle = "ራስ-ሰር ባክአፕ ጠፍቷል"
+    override val driveNeedsPermissionTitle = "ፈቃድ ያስፈልጋል"
+    override val driveBackingUpLabel = "ባክአፕ በመስራት ላይ..."
+    override val driveWaitingNetworkLabel = "ኢንተርኔት በመጠበቅ ላይ — ሲገኝ በራስ-ሰር ይቀመጣል"
+    override val driveBackupBenefitDesc = "የሽያጭ፣ የክምችት እና የደንበኞች መረጃዎን በተመሰጠረ ሁኔታ ወደ Google Drive በራስ-ሰር ያስቀምጣል። ስልክዎ ቢጠፋ እንኳን ሁሉንም መመለስ ይችላሉ።"
+    override val driveLastSavedPrefix = "መጨረሻ የተቀመጠው"
+    override val driveRecordsWord = "መዝገቦች"
+    override val driveTurnOnButton = "ራስ-ሰር ባክአፕ አብራ"
+    override val driveBackUpNowButton = "አሁን ባክአፕ አድርግ"
+    override val driveTurnOffButton = "አጥፋ"
+    override val driveReconnectButton = "Google Drive እንደገና አገናኝ"
+    override val driveRestoreFromCloudButton = "ከGoogle Drive መልስ"
+    override val driveSetPasswordTitle = "የባክአፕ የይለፍ ቃል ይፍጠሩ"
+    override val driveSetPasswordHint = "ቢያንስ 6 ቁምፊዎችን ይጠቀሙ። ይህን የይለፍ ቃል ያስታውሱ — በአዲስ ስልክ ላይ ሱቅዎን ለመመለስ ያስፈልግዎታል።"
+    override val driveConfirmPasswordLabel = "የባክአፕ የይለፍ ቃል ያረጋግጡ"
+    override val drivePasswordsMismatchError = "የይለፍ ቃሎቹ አይመሳሰሉም"
+    override val drivePasswordMinLengthError = "ቢያንስ 6 ቁምፊዎችን ያስገቡ"
+    override val driveSaveAndBackUpButton = "አስቀምጥ እና አሁን ባክአፕ አድርግ"
+    override val driveCheckingBackupsLabel = "Google Drive በመፈለግ ላይ..."
+    override val driveNoBackupsFoundLabel = "በዚህ የGoogle Drive መለያ ውስጥ እስካሁን የFen Shop ባክአፕ አልተገኘም።"
+    override val driveFoundBackupTitle = "የሱቅ ባክአፕ ተገኝቷል!"
+    override val driveFoundBackupSubtitle = "በGoogle Drive ውስጥ የተቀመጠ የሱቅዎ ባክአፕ ተገኝቷል። እቃዎችን፣ ሽያጮችን እና የብድር መዝገቦችን አሁን መመለስ ይፈልጋሉ?"
+    override val driveUnlockAndRestoreButton = "ክፈት እና መልስ"
+    override val driveEnterBackupPasswordHint = "ቀደም ብለው የፈጠሩትን የባክአፕ የይለፍ ቃል ያስገቡ"
+    override val driveRestoreExistingShopButton = "ቀደም ብለው Fen Shop ተጠቅመዋል? ከGoogle Drive ይመልሱ"
+    override val driveDashboardProtectTitle = "የሱቅዎን መረጃ በነፃ ይጠብቁ"
+    override val driveDashboardProtectSubtitle = "ስልክዎ ቢጠፋ የሽያጭ እና የክምችት መረጃ እንዳይጠፋ የGoogle Drive ራስ-ሰር ባክአፕ ያብሩ።"
+    override val driveBackupSuccessMsg = "የGoogle Drive ባክአፕ ተቀምጧል"
+    override val driveBackupDisabledMsg = "የGoogle Drive ራስ-ሰር ባክአፕ ጠፍቷል"
+    override val driveDownloadFailedMsg = "ባክአፑን ከGoogle Drive ማውረድ አልተቻለም"
+    override val manualBackupSectionTitle = "በእጅ የሚሰራ ፋይል ባክአፕ (.msbak)"
 }
 
 private object AfaanOromoStrings : AppStrings {
@@ -1863,6 +1966,40 @@ private object AfaanOromoStrings : AppStrings {
     override val msgActivationRequestFailed = "Gaaffiin kakaasuu hin milkoofne"
     override val msgRenewalRequestFailed = "Gaaffiin haaromsuu hin milkoofne"
     override val reasonSale = "Gurgurtaa"
+    override val driveBackupTitle = "Kuusaa Ofumaa Google Drive"
+    override val driveBackupFreeTag = "Bilisaa • Akkawuntii Google Keessanitti"
+    override val driveProtectedTitle = "Suuqii Keessan Eegamaadha"
+    override val driveNotConnectedTitle = "Kuusaan Ofumaa Cufaadha"
+    override val driveNeedsPermissionTitle = "Hayyamni Barbaachisa"
+    override val driveBackingUpLabel = "Kuusaa olkaa'aa jira..."
+    override val driveWaitingNetworkLabel = "Intarneetii eegaa jira — yeroo argamu ofumaan olkaa'ama"
+    override val driveBackupBenefitDesc = "Gurgurtaa, kuusaa fi maamiltoota keessan iccitiidhaan gara Google Drive keessanitti ofumaan olkaa'a. Bilbilli yoo badellee hunda deebisuu dandeessu."
+    override val driveLastSavedPrefix = "Yeroo dhumaa kan olkaa'ame"
+    override val driveRecordsWord = "galmeewwan"
+    override val driveTurnOnButton = "Kuusaa Ofumaa Bani"
+    override val driveBackUpNowButton = "Amma Olkaa'i"
+    override val driveTurnOffButton = "Cufi"
+    override val driveReconnectButton = "Google Drive Irra Deebi'i Walqunnamsiisi"
+    override val driveRestoreFromCloudButton = "Google Drive Irraa Deebisi"
+    override val driveSetPasswordTitle = "Jecha Iccitii Kuusaa Uumi"
+    override val driveSetPasswordHint = "Yoo xiqqaate arfii 6 fayyadami. Jecha iccitii kana yaadadhu — bilbila haaraa irratti suuqii kee deebisuuf si barbaachisa."
+    override val driveConfirmPasswordLabel = "Jecha Iccitii Mirkaneessi"
+    override val drivePasswordsMismatchError = "Jechi iccitii wal hin simne"
+    override val drivePasswordMinLengthError = "Yoo xiqqaate arfii 6 galchi"
+    override val driveSaveAndBackUpButton = "Olkaa'i & Amma Kuusi"
+    override val driveCheckingBackupsLabel = "Google Drive sakatta'aa jira..."
+    override val driveNoBackupsFoundLabel = "Akkawuntii Google Drive kana keessatti kuusaan Fen Shop hin argamne."
+    override val driveFoundBackupTitle = "Kuusaan Suuqii Argameera!"
+    override val driveFoundBackupSubtitle = "Kuusaan suuqii keetii Google Drive keessatti argameera. Meeshaalee, gurgurtaa fi galmee liqii amma deebisuu barbaaddaa?"
+    override val driveUnlockAndRestoreButton = "Bani & Deebisi"
+    override val driveEnterBackupPasswordHint = "Jecha iccitii kuusaa duraan uumte galchi"
+    override val driveRestoreExistingShopButton = "Duraan Fen Shop fayyadamtee turtee? Google Drive irraa deebisi"
+    override val driveDashboardProtectTitle = "Deetaa suuqii keetii bilisaan eegi"
+    override val driveDashboardProtectSubtitle = "Bilbilli yoo bade gurgurtaa fi kuusaan akka hin badneef Kuusaa Ofumaa Google Drive bani."
+    override val driveBackupSuccessMsg = "Kuusaan Google Drive olkaa'ameera"
+    override val driveBackupDisabledMsg = "Kuusaan ofumaa Google Drive cufameera"
+    override val driveDownloadFailedMsg = "Kuusaa Google Drive irraa buusuun hin danda'amne"
+    override val manualBackupSectionTitle = "Kuusaa Faayilaa Harkaan (.msbak)"
 }
 
 fun AppStrings.localizePaymentMethod(code: String): String = when (code.trim().uppercase()) {

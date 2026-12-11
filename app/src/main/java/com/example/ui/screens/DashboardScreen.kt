@@ -66,10 +66,13 @@ import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.localizePaymentMethod
+import com.example.core.security.DriveBackupStatusSnapshot
+import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.data.local.ReportSnapshot
 import com.example.data.local.SaleEntity
+import com.example.ui.components.DashboardDriveBackupBanner
 import com.example.ui.components.KpiCard
 import com.example.ui.components.LanguageSelectorPill
 import com.example.ui.components.RoleStatusChip
@@ -95,7 +98,10 @@ fun DashboardScreen(
     onRoleChipClick: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onLoadSampleData: () -> Unit,
-    onOpenReceipt: (Long) -> Unit
+    onOpenReceipt: (Long) -> Unit,
+    driveBackupStatus: DriveBackupStatusSnapshot = DriveBackupStatusSnapshot(),
+    canManageDriveBackup: Boolean = true,
+    onDriveBackupBannerClick: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val cur = settings.currency
@@ -307,6 +313,19 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+        }
+
+        val showDriveBanner = canManageDriveBackup && (
+            (driveBackupStatus.enabled && driveBackupStatus.syncStatus == DriveBackupSyncStatus.NEEDS_PERMISSION) ||
+                (!driveBackupStatus.enabled && activeProductCount > 0)
+            )
+        if (showDriveBanner) {
+            item {
+                DashboardDriveBackupBanner(
+                    status = driveBackupStatus,
+                    onActionClick = onDriveBackupBannerClick
+                )
             }
         }
 

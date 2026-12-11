@@ -212,7 +212,8 @@ fun ShopOnboardingScreen(
         referredAgent: CloudAgent?,
         manualAgentCode: String
     ) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onRestoreFromGoogleDrive: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val availableTypes = remember(shopTypes) {
@@ -415,6 +416,17 @@ fun ShopOnboardingScreen(
                         Icon(Icons.Default.CheckCircle, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(strings.completeSetupButton)
+                    }
+
+                    if (onRestoreFromGoogleDrive != null) {
+                        OutlinedButton(
+                            onClick = onRestoreFromGoogleDrive,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_restore_drive_button")
+                        ) {
+                            Text(strings.driveRestoreExistingShopButton)
+                        }
                     }
                 }
             }

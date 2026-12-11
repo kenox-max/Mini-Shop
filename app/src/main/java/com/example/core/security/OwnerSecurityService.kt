@@ -72,6 +72,27 @@ sealed class VerifyPasswordResult {
     data object NotConfigured : VerifyPasswordResult()
 }
 
+enum class DriveBackupSyncStatus {
+    DISABLED,
+    IDLE,
+    BACKING_UP,
+    SUCCESS,
+    OFFLINE_PENDING,
+    NEEDS_PERMISSION,
+    ERROR
+}
+
+data class DriveBackupStatusSnapshot(
+    val enabled: Boolean = false,
+    val accountEmail: String = "",
+    val syncStatus: DriveBackupSyncStatus = DriveBackupSyncStatus.DISABLED,
+    val lastBackupMs: Long = 0L,
+    val lastRecordCount: Int = 0,
+    val lastSizeBytes: Long = 0L,
+    val lastError: String = "",
+    val lastFileId: String = ""
+)
+
 class SecureKeyValueStore(context: Context, prefsName: String = "minishop_secure_prefs") {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -177,6 +198,17 @@ class OwnerSecurityService(
         private const val KEY_ACTIVE_CASHIER_NAME = "active_cashier_name"
         private const val KEY_SHOP_SETTINGS = "shop_settings_json"
         private const val KEY_APP_LAUNCH_LOCK = "owner_app_launch_lock"
+
+        // Google Drive auto-backup keys
+        private const val KEY_DRIVE_AUTO_ENABLED = "drive_auto_backup_enabled"
+        private const val KEY_DRIVE_PASSPHRASE = "drive_auto_backup_passphrase"
+        private const val KEY_DRIVE_ACCOUNT_EMAIL = "drive_auto_backup_email"
+        private const val KEY_DRIVE_SYNC_STATUS = "drive_auto_backup_status"
+        private const val KEY_DRIVE_LAST_MS = "drive_auto_backup_last_ms"
+        private const val KEY_DRIVE_LAST_RECORDS = "drive_auto_backup_last_records"
+        private const val KEY_DRIVE_LAST_BYTES = "drive_auto_backup_last_bytes"
+        private const val KEY_DRIVE_LAST_ERROR = "drive_auto_backup_last_error"
+        private const val KEY_DRIVE_LAST_FILE_ID = "drive_auto_backup_last_file_id"
 
         // Developer first-time device activation keys (never exported in backups)
         private const val KEY_DEV_ACTIVATION_PROOF = "dev_activation_device_proof"
@@ -405,5 +437,64 @@ class OwnerSecurityService(
         } finally {
             spec.clearPassword()
         }
+    }
+
+    // --- Google Drive Auto-Backup Settings & Status ---
+
+    fun getDriveBackupStatus(): DriveBackupStatusSnapshot {
+        val enabled = store.getBoolean(KEY_DRIVE_AUTO_ENABLED, false)
+        val rawStatus = store.getString(KEY_DRIVE_SYNC_STATUS)
+        val status = runCatching {
+            if (rawStatus.isNullOrBlank()) null else DriveBackupSyncStatus.valueOf(rawStatus)
+        }.getOrNull() ?: if (enabled) DriveBackupSyncStatus.IDLE else DriveBackupSyncStatus.DISABLED
+
+        return DriveBackupStatusSnapshot(
+            enabled = enabled,
+            accountEmail = store.getString(KEY_DRIVE_ACCOUNT_EMAIL).orEmpty(),
+            syncStatus = if (!enabled) DriveBackupSyncStatus.DISABLED else status,
+            lastBackupMs = store.getLong(KEY_DRIVE_LAST_MS, 0L),
+            lastRecordCount = store.getInt(KEY_DRIVE_LAST_RECORDS, 0),
+            lastSizeBytes = store.getLong(KEY_DRIVE_LAST_BYTES, 0L),
+            lastError = store.getString(KEY_DRIVE_LAST_ERROR).orEmpty(),
+            lastFileId = store.getString(KEY_DRIVE_LAST_FILE_ID).orEmpty()
+        )
+    }
+
+    fun enableDriveAutoBackup(passphrase: String, accountEmail: String) {
+        require(passphrase.length >= 6) { "Backup password must be at least 6 characters" }
+        store.putBoolean(KEY_DRIVE_AUTO_ENABLED, true)
+        store.putString(KEY_DRIVE_PASSPHRASE, passphrase)
+        if (accountEmail.isNotBlank()) {
+            store.putString(KEY_DRIVE_ACCOUNT_EMAIL, accountEmail.trim())
+        }
+        store.putString(KEY_DRIVE_SYNC_STATUS, DriveBackupSyncStatus.IDLE.name)
+        store.putString(KEY_DRIVE_LAST_ERROR, "")
+    }
+
+    fun disableDriveAutoBackup() {
+        store.putBoolean(KEY_DRIVE_AUTO_ENABLED, false)
+        store.remove(KEY_DRIVE_PASSPHRASE)
+        store.putString(KEY_DRIVE_SYNC_STATUS, DriveBackupSyncStatus.DISABLED.name)
+        store.putString(KEY_DRIVE_LAST_ERROR, "")
+    }
+
+    fun getDriveBackupPassphrase(): String? = store.getString(KEY_DRIVE_PASSPHRASE)?.takeIf { it.length >= 6 }
+
+    fun updateDriveBackupStatus(
+        status: DriveBackupSyncStatus,
+        lastBackupMs: Long? = null,
+        recordCount: Int? = null,
+        sizeBytes: Long? = null,
+        errorMessage: String? = null,
+        fileId: String? = null,
+        accountEmail: String? = null
+    ) {
+        store.putString(KEY_DRIVE_SYNC_STATUS, status.name)
+        if (lastBackupMs != null) store.putLong(KEY_DRIVE_LAST_MS, lastBackupMs)
+        if (recordCount != null) store.putInt(KEY_DRIVE_LAST_RECORDS, recordCount)
+        if (sizeBytes != null) store.putLong(KEY_DRIVE_LAST_BYTES, sizeBytes)
+        if (errorMessage != null) store.putString(KEY_DRIVE_LAST_ERROR, errorMessage)
+        if (fileId != null) store.putString(KEY_DRIVE_LAST_FILE_ID, fileId)
+        if (!accountEmail.isNullOrBlank()) store.putString(KEY_DRIVE_ACCOUNT_EMAIL, accountEmail.trim())
     }
 }

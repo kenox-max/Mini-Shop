@@ -62,6 +62,7 @@ import com.example.core.backup.BackupInspection
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.security.DriveBackupStatusSnapshot
 import com.example.core.security.LicenseVerificationState
 import com.example.core.security.OwnerCredentialType
 import com.example.core.security.OwnerSecurityService
@@ -70,6 +71,8 @@ import com.example.core.security.UserRole
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.ShopTypeEntity
 import com.example.data.local.ShopUserEntity
+import com.example.ui.components.GoogleDriveAutoBackupCard
+import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.theme.JetBrainsMono
 import java.io.File
 import java.text.SimpleDateFormat
@@ -118,7 +121,14 @@ fun SettingsBackupSecurityScreen(
     onActivateOnline: (String, String) -> Unit,
     onRenewOnline: (String, String) -> Unit,
     onClearLicense: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    driveBackupStatus: DriveBackupStatusSnapshot = DriveBackupStatusSnapshot(),
+    isDriveBusy: Boolean = false,
+    onRequestEnableDriveAutoBackup: () -> Unit = {},
+    onBackUpToDriveNow: () -> Unit = {},
+    onDisableDriveAutoBackup: () -> Unit = {},
+    onOpenDriveRestore: () -> Unit = {},
+    renderRestoreDialog: Boolean = true
 ) {
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -434,6 +444,18 @@ fun SettingsBackupSecurityScreen(
             }
 
             item {
+                GoogleDriveAutoBackupCard(
+                    status = driveBackupStatus,
+                    isBusy = isDriveBusy,
+                    onTurnOn = onRequestEnableDriveAutoBackup,
+                    onBackUpNow = onBackUpToDriveNow,
+                    onReconnect = onBackUpToDriveNow,
+                    onTurnOff = onDisableDriveAutoBackup,
+                    onRestoreFromDrive = onOpenDriveRestore
+                )
+            }
+
+            item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -441,7 +463,7 @@ fun SettingsBackupSecurityScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Default.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(strings.backupTitle, style = MaterialTheme.typography.titleMedium)
+                            Text(strings.manualBackupSectionTitle, style = MaterialTheme.typography.titleMedium)
                         }
                         OutlinedTextField(
                             value = backupPassphrase,
@@ -612,51 +634,13 @@ fun SettingsBackupSecurityScreen(
         }
     }
 
-    pendingRestore?.let { inspection ->
-        var confirmed by remember { mutableStateOf(false) }
-        val exportedStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-            .format(Date(inspection.payload.exportedAtEpochMs))
-
-        Dialog(onDismissRequest = onCancelRestore) {
-            Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Text(strings.restoreWarningTitle, style = MaterialTheme.typography.titleLarge)
-                    }
-                    Text(strings.restoreWarningBody, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "${strings.archiveLabel}: ${inspection.payload.shopName} ($exportedStr)\n" +
-                            "${strings.productsTitle}: ${inspection.payload.products.size} • " +
-                            "${strings.completedSales}: ${inspection.payload.sales.size} • " +
-                            "${strings.stockMovements}: ${inspection.payload.stockMovements.size}",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = confirmed,
-                            onCheckedChange = { confirmed = it },
-                            modifier = Modifier.testTag("confirm_restore_checkbox")
-                        )
-                        Text(strings.restoreConfirmCheck, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        OutlinedButton(onClick = onCancelRestore) { Text(strings.cancel) }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = onConfirmRestore,
-                            enabled = confirmed,
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.testTag("confirm_restore_button")
-                        ) {
-                            Text(strings.restoreAction)
-                        }
-                    }
-                }
-            }
+    if (renderRestoreDialog) {
+        pendingRestore?.let { inspection ->
+            RestoreConfirmationDialog(
+                inspection = inspection,
+                onConfirm = onConfirmRestore,
+                onCancel = onCancelRestore
+            )
         }
     }
 }

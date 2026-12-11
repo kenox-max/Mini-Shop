@@ -1,7 +1,10 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -13,6 +16,14 @@ import com.example.core.ai.ProductTranslationService
 import com.example.core.ai.TranslatedProductNames
 import com.example.core.backup.BackupInspection
 import com.example.core.backup.BackupService
+import com.example.core.backup.DriveAuthException
+import com.example.core.backup.DriveAuthOutcome
+import com.example.core.backup.DriveBackupFileMeta
+import com.example.core.backup.DriveSyncExecutionResult
+import com.example.core.backup.GoogleDriveAuthHelper
+import com.example.core.backup.GoogleDriveBackupClient
+import com.example.core.backup.GoogleDriveBackupScheduler
+import com.example.core.backup.GoogleDriveBackupSyncRunner
 import com.example.core.export.ReceiptAndReportExporter
 import com.example.core.finance.UnitConversionCalculator
 import com.example.core.firebase.AccountBootstrapState
@@ -28,6 +39,8 @@ import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalePreferences
 import com.example.core.i18n.stringsFor
+import com.example.core.security.DriveBackupStatusSnapshot
+import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.LicenseService
 import com.example.core.security.LicenseVerificationState
 import com.example.core.security.OwnerCredentialType
@@ -127,6 +140,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val contactConfigStore = ContactConfigStore(application)
     private val localePreferences = LocalePreferences(application)
     private val translationService = ProductTranslationService()
+    private val driveBackupClient = GoogleDriveBackupClient()
 
     val language: StateFlow<AppLanguage> = localePreferences.languageFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppLanguage.ENGLISH)
@@ -276,6 +290,34 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _driveBackupStatus = MutableStateFlow(securityService.getDriveBackupStatus())
+    val driveBackupStatus: StateFlow<DriveBackupStatusSnapshot> = _driveBackupStatus.asStateFlow()
+
+    private val _isDriveBusy = MutableStateFlow(false)
+    val isDriveBusy: StateFlow<Boolean> = _isDriveBusy.asStateFlow()
+
+    private val _driveBackupsList = MutableStateFlow<List<DriveBackupFileMeta>>(emptyList())
+    val driveBackupsList: StateFlow<List<DriveBackupFileMeta>> = _driveBackupsList.asStateFlow()
+
+    private val _showDriveSetupPasswordDialog = MutableStateFlow(false)
+    val showDriveSetupPasswordDialog: StateFlow<Boolean> = _showDriveSetupPasswordDialog.asStateFlow()
+
+    private val _showDriveRestoreDialog = MutableStateFlow(false)
+    val showDriveRestoreDialog: StateFlow<Boolean> = _showDriveRestoreDialog.asStateFlow()
+
+    private val _driveRestoreError = MutableStateFlow<String?>(null)
+    val driveRestoreError: StateFlow<String?> = _driveRestoreError.asStateFlow()
+
+    private val _freshInstallDrivePromptBackup = MutableStateFlow<DriveBackupFileMeta?>(null)
+    val freshInstallDrivePromptBackup: StateFlow<DriveBackupFileMeta?> = _freshInstallDrivePromptBackup.asStateFlow()
+
+    private val _pendingDriveConsentIntent = MutableStateFlow<IntentSender?>(null)
+    val pendingDriveConsentIntent: StateFlow<IntentSender?> = _pendingDriveConsentIntent.asStateFlow()
+
+    private var cachedDriveAccessToken: String? = null
+    private var pendingDriveConsentCallback: ((String) -> Unit)? = null
+    private var hasCheckedFreshInstallDrive = false
+
     private var refreshReportsJob: Job? = null
     private var cloudSyncJobs: MutableList<Job> = mutableListOf()
     private var messageObserverJob: Job? = null
@@ -285,6 +327,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repository.ensureDefaultCatalogsSeeded()
+        }
+        if (_driveBackupStatus.value.enabled) {
+            runCatching { GoogleDriveBackupScheduler.ensureDailyBackupScheduled(getApplication()) }
         }
         refreshReports()
     }
@@ -365,6 +410,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 summary = "Updated shop settings (${settings.shopName}, ${settings.currency}, tax=${settings.taxRateBps}bps)",
                 actorRole = _currentRole.value.name
             )
+            notifyDriveBackupDirty()
         }
     }
 
@@ -376,7 +422,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveShopUser(user: ShopUserEntity) {
         viewModelScope.launch {
             runCatching { repository.upsertShopUser(user, _currentRole.value.name) }
-                .onSuccess { _statusMessage.value = "${s().msgSavedUser}: ${user.name}" }
+                .onSuccess {
+                    _statusMessage.value = "${s().msgSavedUser}: ${user.name}"
+                    notifyDriveBackupDirty()
+                }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -745,6 +794,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     _cart.value = emptyList()
                     _activeIdempotencyKey.value = UUID.randomUUID().toString()
                     refreshReports()
+                    notifyDriveBackupDirty()
                     onCompleted(receipt)
                 }.onFailure { err ->
                     _statusMessage.value = err.message ?: s().msgCheckoutFailed
@@ -767,6 +817,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 repository.refundSale(saleId, reason, _currentRole.value.name)
             }.onSuccess {
                 refreshReports()
+                notifyDriveBackupDirty()
                 _statusMessage.value = s().msgSaleRefunded
             }.onFailure {
                 _statusMessage.value = it.message ?: s().msgRefundFailed
@@ -810,6 +861,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.upsertProduct(prepared, _currentRole.value.name) }
                 .onSuccess { savedId ->
                     refreshReports()
+                    notifyDriveBackupDirty()
                     _statusMessage.value = "${s().msgSavedProduct}: ${prepared.displayName(activeLang.code)}"
                     val needsAi = prepared.nameEn.isBlank() || prepared.nameAm.isBlank() || prepared.nameOm.isBlank()
                     if (needsAi) {
@@ -834,6 +886,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.setProductActive(product.id, !product.isActive, _currentRole.value.name)
             refreshReports()
+            notifyDriveBackupDirty()
         }
     }
 
@@ -841,6 +894,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         if (name.isBlank()) return
         viewModelScope.launch {
             repository.upsertCategory(CategoryEntity(name = name.trim(), colorHex = colorHex))
+            notifyDriveBackupDirty()
         }
     }
 
@@ -861,6 +915,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess {
                 refreshReports()
+                notifyDriveBackupDirty()
                 _statusMessage.value = s().msgStockUpdated
             }.onFailure {
                 _statusMessage.value = it.message ?: s().msgStockAdjustFailed
@@ -880,6 +935,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess {
                 refreshReports()
+                notifyDriveBackupDirty()
                 _statusMessage.value = s().msgStockReconciled
                 onSuccess()
             }.onFailure {
@@ -891,7 +947,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveSupplier(supplier: SupplierEntity) {
         viewModelScope.launch {
             runCatching { repository.upsertSupplier(supplier) }
-                .onSuccess { _statusMessage.value = s().msgSupplierSaved }
+                .onSuccess {
+                    notifyDriveBackupDirty()
+                    _statusMessage.value = s().msgSupplierSaved
+                }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -899,7 +958,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun createPurchaseOrder(supplierId: Long, items: List<PurchaseOrderDraftItem>, note: String) {
         viewModelScope.launch {
             runCatching { repository.createPurchaseOrder(supplierId, items, note) }
-                .onSuccess { _statusMessage.value = s().msgPoCreated }
+                .onSuccess {
+                    notifyDriveBackupDirty()
+                    _statusMessage.value = s().msgPoCreated
+                }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -916,6 +978,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess {
                 refreshReports()
+                notifyDriveBackupDirty()
                 _statusMessage.value = s().msgStockReceived
             }.onFailure { _statusMessage.value = it.message }
         }
@@ -926,6 +989,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.recordSupplierPayment(supplierId, amountCents, method, note) }
                 .onSuccess {
                     refreshReports()
+                    notifyDriveBackupDirty()
                     _statusMessage.value = s().msgSupplierPaymentRecorded
                 }
                 .onFailure { _statusMessage.value = it.message }
@@ -935,7 +999,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveCustomer(customer: CustomerEntity) {
         viewModelScope.launch {
             runCatching { repository.upsertCustomer(customer) }
-                .onSuccess { _statusMessage.value = s().msgCustomerSaved }
+                .onSuccess {
+                    notifyDriveBackupDirty()
+                    _statusMessage.value = s().msgCustomerSaved
+                }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -955,6 +1022,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.recordCustomerRepayment(customerId, amountCents, method, note) }
                 .onSuccess {
                     refreshReports()
+                    notifyDriveBackupDirty()
                     _statusMessage.value = s().msgRepaymentRecorded
                 }
                 .onFailure { _statusMessage.value = it.message }
@@ -976,6 +1044,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess {
                 refreshReports()
+                notifyDriveBackupDirty()
                 _statusMessage.value = s().msgExpenseRecorded
             }.onFailure { _statusMessage.value = it.message }
         }
@@ -985,6 +1054,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.loadSampleShopData()
             refreshReports()
+            notifyDriveBackupDirty()
             _statusMessage.value = s().msgSampleCatalogLoaded
         }
     }
@@ -1046,7 +1116,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun createEncryptedBackup(passphrase: String, onCreated: (File) -> Unit = {}) {
         viewModelScope.launch {
             runCatching {
-                val payload = repository.exportBackupSnapshot(_shopSettings.value.shopName)
+                val settings = _shopSettings.value
+                val payload = repository.exportBackupSnapshot(settings.shopName, settings)
                 withContext(Dispatchers.IO) {
                     backupService.saveEncryptedBackupToAppStorage(passphrase, payload)
                 }
@@ -1063,7 +1134,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun exportEncryptedBackupToUri(passphrase: String, uri: Uri) {
         viewModelScope.launch {
             runCatching {
-                val payload = repository.exportBackupSnapshot(_shopSettings.value.shopName)
+                val settings = _shopSettings.value
+                val payload = repository.exportBackupSnapshot(settings.shopName, settings)
                 withContext(Dispatchers.IO) {
                     val encrypted = backupService.encryptBackup(passphrase, payload)
                     backupService.writeTextToUri(uri, encrypted)
@@ -1114,9 +1186,32 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val inspection = _pendingRestoreInspection.value ?: return
         viewModelScope.launch {
             runCatching {
-                repository.restoreBackupSnapshotTransactional(inspection.payload, _currentRole.value.name)
+                val verification = repository.restoreBackupSnapshotTransactional(inspection.payload, _currentRole.value.name)
+                inspection.payload.shopSettings?.let { restoredSettings ->
+                    val signedEmail = _firebaseUser.value?.email.orEmpty()
+                    val merged = restoredSettings.copy(
+                        onboardingCompleted = true,
+                        ownerEmail = signedEmail.ifBlank { restoredSettings.ownerEmail }
+                    )
+                    withContext(Dispatchers.IO) {
+                        securityService.saveShopSettings(merged)
+                    }
+                    _shopSettings.value = merged
+                    val user = _firebaseUser.value
+                    if (user != null) {
+                        runCatching {
+                            firestoreRepo.saveOnboardingAndShopProfile(user.uid, user.email.orEmpty(), merged)
+                        }
+                        val currentBoot = _accountBootstrapState.value
+                        if (currentBoot != null && !currentBoot.onboardingCompleted) {
+                            _accountBootstrapState.value = currentBoot.copy(onboardingCompleted = true)
+                        }
+                    }
+                }
+                verification
             }.onSuccess { verification ->
                 _pendingRestoreInspection.value = null
+                _freshInstallDrivePromptBackup.value = null
                 refreshReports()
                 _statusMessage.value = if (verification.verified) {
                     "${s().msgRestoreVerified}: ${verification.actualTotalRecords}/${verification.expectedTotalRecords}"
@@ -1125,6 +1220,257 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onFailure {
                 _statusMessage.value = "${s().msgRestoreFailed}: ${it.message}"
+            }
+        }
+    }
+
+    // --- Google Drive Auto-Backup ($0 Server Cost) ---
+
+    private fun notifyDriveBackupDirty(immediate: Boolean = false) {
+        val status = securityService.getDriveBackupStatus()
+        if (!status.enabled) return
+        val app = getApplication<Application>()
+        runCatching {
+            GoogleDriveBackupScheduler.ensureDailyBackupScheduled(app)
+            GoogleDriveBackupScheduler.scheduleDebouncedBackup(app, immediate = immediate)
+        }
+    }
+
+    private fun authorizeDriveAndRun(
+        allowUiConsent: Boolean = true,
+        onAuthorized: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isDriveBusy.value = true
+            when (val auth = GoogleDriveAuthHelper.requestDriveAccessToken(getApplication())) {
+                is DriveAuthOutcome.Authorized -> {
+                    cachedDriveAccessToken = auth.accessToken
+                    _isDriveBusy.value = false
+                    onAuthorized(auth.accessToken)
+                }
+                is DriveAuthOutcome.NeedsUserConsent -> {
+                    _isDriveBusy.value = false
+                    if (allowUiConsent) {
+                        pendingDriveConsentCallback = onAuthorized
+                        _pendingDriveConsentIntent.value = auth.intentSender
+                    } else {
+                        securityService.updateDriveBackupStatus(DriveBackupSyncStatus.NEEDS_PERMISSION)
+                        _driveBackupStatus.value = securityService.getDriveBackupStatus()
+                    }
+                }
+                is DriveAuthOutcome.Error -> {
+                    _isDriveBusy.value = false
+                    _statusMessage.value = auth.message
+                }
+            }
+        }
+    }
+
+    fun handleDriveConsentActivityResult(resultCode: Int, data: Intent?) {
+        _pendingDriveConsentIntent.value = null
+        val callback = pendingDriveConsentCallback
+        pendingDriveConsentCallback = null
+        if (resultCode != Activity.RESULT_OK) {
+            return
+        }
+        GoogleDriveAuthHelper.extractAccessTokenFromIntent(getApplication(), data)
+            .onSuccess { token ->
+                cachedDriveAccessToken = token
+                if (securityService.getDriveBackupStatus().enabled) {
+                    securityService.updateDriveBackupStatus(DriveBackupSyncStatus.IDLE, errorMessage = "")
+                    _driveBackupStatus.value = securityService.getDriveBackupStatus()
+                }
+                callback?.invoke(token)
+            }
+            .onFailure { err ->
+                _statusMessage.value = err.message ?: s().msgBackupFailed
+            }
+    }
+
+    fun requestEnableDriveAutoBackup() {
+        authorizeDriveAndRun(allowUiConsent = true) {
+            _showDriveSetupPasswordDialog.value = true
+        }
+    }
+
+    fun dismissDriveSetupPasswordDialog() {
+        _showDriveSetupPasswordDialog.value = false
+    }
+
+    fun confirmEnableDriveAutoBackup(passphrase: String) {
+        val email = _firebaseUser.value?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
+        viewModelScope.launch {
+            runCatching {
+                securityService.enableDriveAutoBackup(passphrase, email)
+            }.onSuccess {
+                _showDriveSetupPasswordDialog.value = false
+                _driveBackupStatus.value = securityService.getDriveBackupStatus()
+                runCatching { GoogleDriveBackupScheduler.ensureDailyBackupScheduled(getApplication()) }
+                backUpToGoogleDriveNow()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: s().msgBackupFailed
+            }
+        }
+    }
+
+    fun backUpToGoogleDriveNow() {
+        val existingToken = cachedDriveAccessToken
+        if (!existingToken.isNullOrBlank()) {
+            executeForegroundDriveUpload(existingToken, allowRetryAuth = true)
+        } else {
+            authorizeDriveAndRun(allowUiConsent = true) { token ->
+                executeForegroundDriveUpload(token, allowRetryAuth = false)
+            }
+        }
+    }
+
+    private fun executeForegroundDriveUpload(token: String, allowRetryAuth: Boolean) {
+        viewModelScope.launch {
+            _isDriveBusy.value = true
+            _driveBackupStatus.value = securityService.getDriveBackupStatus()
+                .copy(syncStatus = DriveBackupSyncStatus.BACKING_UP)
+            val result = GoogleDriveBackupSyncRunner.executeUpload(
+                context = getApplication(),
+                repository = repository,
+                securityService = securityService,
+                backupService = backupService,
+                driveClient = driveBackupClient,
+                preAuthorizedToken = token
+            )
+            _isDriveBusy.value = false
+            _driveBackupStatus.value = securityService.getDriveBackupStatus()
+            when (result) {
+                is DriveSyncExecutionResult.Uploaded -> {
+                    _statusMessage.value = s().driveBackupSuccessMsg
+                }
+                DriveSyncExecutionResult.SkippedDisabledOrEmpty -> Unit
+                is DriveSyncExecutionResult.NeedsPermission -> {
+                    cachedDriveAccessToken = null
+                    if (allowRetryAuth) {
+                        authorizeDriveAndRun(allowUiConsent = true) { freshToken ->
+                            executeForegroundDriveUpload(freshToken, allowRetryAuth = false)
+                        }
+                    }
+                }
+                is DriveSyncExecutionResult.RetryableFailure -> {
+                    _statusMessage.value = result.reason
+                }
+                is DriveSyncExecutionResult.PermanentFailure -> {
+                    _statusMessage.value = result.reason
+                }
+            }
+        }
+    }
+
+    fun disableDriveAutoBackup() {
+        securityService.disableDriveAutoBackup()
+        _driveBackupStatus.value = securityService.getDriveBackupStatus()
+        runCatching { GoogleDriveBackupScheduler.cancelAll(getApplication()) }
+        _statusMessage.value = s().driveBackupDisabledMsg
+    }
+
+    fun openDriveRestoreFlow() {
+        _driveRestoreError.value = null
+        _showDriveRestoreDialog.value = true
+        val existing = _freshInstallDrivePromptBackup.value
+        _freshInstallDrivePromptBackup.value = null
+        if (existing != null && _driveBackupsList.value.isEmpty()) {
+            _driveBackupsList.value = listOf(existing)
+        }
+        authorizeDriveAndRun(allowUiConsent = true) { token ->
+            loadDriveBackupsList(token, allowRetryAuth = true)
+        }
+    }
+
+    fun dismissDriveRestoreDialog() {
+        _showDriveRestoreDialog.value = false
+        _driveRestoreError.value = null
+    }
+
+    private fun loadDriveBackupsList(token: String, allowRetryAuth: Boolean) {
+        viewModelScope.launch {
+            _isDriveBusy.value = true
+            _driveRestoreError.value = null
+            runCatching {
+                driveBackupClient.listBackups(token)
+            }.onSuccess { files ->
+                _isDriveBusy.value = false
+                _driveBackupsList.value = files
+            }.onFailure { err ->
+                _isDriveBusy.value = false
+                if (err is DriveAuthException && allowRetryAuth) {
+                    cachedDriveAccessToken = null
+                    authorizeDriveAndRun(allowUiConsent = true) { fresh ->
+                        loadDriveBackupsList(fresh, allowRetryAuth = false)
+                    }
+                } else {
+                    _driveRestoreError.value = err.message ?: s().driveDownloadFailedMsg
+                }
+            }
+        }
+    }
+
+    fun unlockAndInspectDriveBackup(meta: DriveBackupFileMeta, passphrase: String) {
+        _driveRestoreError.value = null
+        val token = cachedDriveAccessToken
+        if (token.isNullOrBlank()) {
+            authorizeDriveAndRun(allowUiConsent = true) { fresh ->
+                downloadAndInspectDriveBackup(fresh, meta, passphrase)
+            }
+        } else {
+            downloadAndInspectDriveBackup(token, meta, passphrase)
+        }
+    }
+
+    private fun downloadAndInspectDriveBackup(
+        token: String,
+        meta: DriveBackupFileMeta,
+        passphrase: String
+    ) {
+        viewModelScope.launch {
+            _isDriveBusy.value = true
+            _driveRestoreError.value = null
+            runCatching {
+                val raw = driveBackupClient.downloadBackup(token, meta.id)
+                withContext(Dispatchers.IO) {
+                    backupService.decryptAndInspectBackup(passphrase, raw)
+                }
+            }.onSuccess { inspection ->
+                _isDriveBusy.value = false
+                _showDriveRestoreDialog.value = false
+                _pendingRestoreInspection.value = inspection
+            }.onFailure { err ->
+                _isDriveBusy.value = false
+                if (err is DriveAuthException) {
+                    cachedDriveAccessToken = null
+                }
+                _driveRestoreError.value = "${s().msgDecryptFailed}: ${err.localizedMessage ?: s().driveDownloadFailedMsg}"
+            }
+        }
+    }
+
+    fun dismissFreshInstallDrivePrompt() {
+        _freshInstallDrivePromptBackup.value = null
+    }
+
+    private fun maybeCheckDriveBackupForFreshInstall() {
+        if (hasCheckedFreshInstallDrive) return
+        hasCheckedFreshInstallDrive = true
+        viewModelScope.launch {
+            val hasData = withContext(Dispatchers.IO) { repository.hasAnyBusinessData() }
+            if (hasData) return@launch
+            when (val auth = GoogleDriveAuthHelper.requestDriveAccessToken(getApplication())) {
+                is DriveAuthOutcome.Authorized -> {
+                    cachedDriveAccessToken = auth.accessToken
+                    runCatching { driveBackupClient.listBackups(auth.accessToken) }
+                        .onSuccess { files ->
+                            _driveBackupsList.value = files
+                            files.firstOrNull()?.let { latest ->
+                                _freshInstallDrivePromptBackup.value = latest
+                            }
+                        }
+                }
+                else -> Unit
             }
         }
     }
@@ -1456,6 +1802,13 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             GoogleAuthHelper.signOut(context) {
                 firestoreRepo.removeAllListeners()
             }
+            runCatching { GoogleDriveBackupScheduler.cancelAll(context) }
+            cachedDriveAccessToken = null
+            hasCheckedFreshInstallDrive = false
+            _freshInstallDrivePromptBackup.value = null
+            _driveBackupsList.value = emptyList()
+            _showDriveSetupPasswordDialog.value = false
+            _showDriveRestoreDialog.value = false
             _firebaseUser.value = null
             _accountBootstrapState.value = null
             _adminUsers.value = emptyList()
@@ -1578,9 +1931,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     withContext(Dispatchers.IO) { firestoreRepo.seedCloudCatalogsIfEmpty(user.email.orEmpty()) }
                 }
                 startCloudListeners(user.uid)
+                maybeCheckDriveBackupForFreshInstall()
             }.onFailure { err ->
                 _signInError.value = err.message
                 startCloudListeners(user.uid)
+                maybeCheckDriveBackupForFreshInstall()
             }
         }
     }

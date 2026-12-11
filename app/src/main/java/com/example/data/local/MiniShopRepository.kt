@@ -1523,7 +1523,20 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         )
     }
 
-    suspend fun exportBackupSnapshot(shopName: String = "Fen Shop"): MiniShopBackupPayload {
+    suspend fun hasAnyBusinessData(): Boolean {
+        return db.withTransaction {
+            productDao.getAll().isNotEmpty() ||
+                saleDao.getAllSales().isNotEmpty() ||
+                customerDao.getAll().isNotEmpty() ||
+                supplierDao.getAll().isNotEmpty() ||
+                expenseDao.getAll().isNotEmpty()
+        }
+    }
+
+    suspend fun exportBackupSnapshot(
+        shopName: String = "Fen Shop",
+        shopSettings: com.example.core.security.ShopSettings? = null
+    ): MiniShopBackupPayload {
         return db.withTransaction {
             MiniShopBackupPayload(
                 formatVersion = 3,
@@ -1543,7 +1556,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 expenses = expenseDao.getAll(),
                 auditLogs = auditLogDao.getAll(),
                 shopUsers = shopUserDao.getAll(),
-                inventoryLots = inventoryLotDao.getAll()
+                inventoryLots = inventoryLotDao.getAll(),
+                shopSettings = shopSettings
             )
         }
     }

@@ -7,11 +7,15 @@ import com.example.data.local.MiniShopBackupPayload
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -37,13 +41,28 @@ data class BackupInspection(
 
 class BackupService(private val context: Context) {
     companion object {
-        private const val FORMAT_MAGIC = "MINISHOP_BAK_V1"
+        private const val FORMAT_MAGIC_V1 = "MINISHOP_BAK_V1"
+        private const val FORMAT_MAGIC_V2_GZIP = "MINISHOP_BAK_V2"
+        private const val MAX_DECOMPRESSED_BYTES = 25 * 1024 * 1024
         private const val ITERATIONS = 120_000
         private const val KEY_BITS = 256
         private val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
         }
+
+        fun countRecords(payload: MiniShopBackupPayload): Int =
+            payload.categories.size +
+                payload.products.size +
+                payload.sales.size +
+                payload.saleItems.size +
+                payload.payments.size +
+                payload.stockMovements.size +
+                payload.suppliers.size +
+                payload.purchaseOrders.size +
+                payload.purchaseItems.size +
+                payload.customers.size +
+                payload.expenses.size
     }
 
     fun getLocalBackupDir(): File {
@@ -57,9 +76,20 @@ class BackupService(private val context: Context) {
             ?: emptyList()
     }
 
-    fun encryptBackup(passphrase: String, payload: MiniShopBackupPayload): String {
+    fun encryptBackup(passphrase: String, payload: MiniShopBackupPayload): String =
+        encryptBackupInternal(passphrase, payload, compress = false)
+
+    fun encryptBackupCompressed(passphrase: String, payload: MiniShopBackupPayload): String =
+        encryptBackupInternal(passphrase, payload, compress = true)
+
+    private fun encryptBackupInternal(
+        passphrase: String,
+        payload: MiniShopBackupPayload,
+        compress: Boolean
+    ): String {
         require(passphrase.length >= 6) { "Backup passphrase must be at least 6 characters" }
-        val plainBytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
+        val rawJsonBytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
+        val plainBytes = if (compress) gzipBytes(rawJsonBytes) else rawJsonBytes
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val aesKey = deriveAesKey(passphrase, salt, ITERATIONS)
@@ -69,6 +99,7 @@ class BackupService(private val context: Context) {
         val ciphertext = cipher.doFinal(plainBytes)
 
         val envelope = EncryptedBackupEnvelope(
+            format = if (compress) FORMAT_MAGIC_V2_GZIP else FORMAT_MAGIC_V1,
             saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP),
             ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP),
             ciphertextB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP),
@@ -88,7 +119,9 @@ class BackupService(private val context: Context) {
     fun decryptAndInspectBackup(passphrase: String, rawEnvelopeJson: String): BackupInspection {
         require(passphrase.isNotEmpty()) { "Passphrase is required" }
         val envelope = json.decodeFromString<EncryptedBackupEnvelope>(rawEnvelopeJson)
-        require(envelope.format == FORMAT_MAGIC) { "Unsupported backup file format" }
+        require(envelope.format == FORMAT_MAGIC_V1 || envelope.format == FORMAT_MAGIC_V2_GZIP) {
+            "Unsupported backup file format"
+        }
 
         val salt = Base64.decode(envelope.saltB64, Base64.NO_WRAP)
         val iv = Base64.decode(envelope.ivB64, Base64.NO_WRAP)
@@ -97,22 +130,37 @@ class BackupService(private val context: Context) {
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(128, iv))
-        val plainBytes = cipher.doFinal(ciphertext)
-        val payload = json.decodeFromString<MiniShopBackupPayload>(String(plainBytes, Charsets.UTF_8))
+        val decryptedBytes = cipher.doFinal(ciphertext)
+        val jsonBytes = if (envelope.format == FORMAT_MAGIC_V2_GZIP) {
+            gunzipBytesBounded(decryptedBytes)
+        } else {
+            decryptedBytes
+        }
+        val payload = json.decodeFromString<MiniShopBackupPayload>(String(jsonBytes, Charsets.UTF_8))
 
-        val totalRecords = payload.categories.size +
-            payload.products.size +
-            payload.sales.size +
-            payload.saleItems.size +
-            payload.payments.size +
-            payload.stockMovements.size +
-            payload.suppliers.size +
-            payload.purchaseOrders.size +
-            payload.purchaseItems.size +
-            payload.customers.size +
-            payload.expenses.size
+        return BackupInspection(payload = payload, totalRecords = countRecords(payload))
+    }
 
-        return BackupInspection(payload = payload, totalRecords = totalRecords)
+    private fun gzipBytes(input: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(input) }
+        return out.toByteArray()
+    }
+
+    private fun gunzipBytesBounded(input: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPInputStream(ByteArrayInputStream(input)).use { gis ->
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = gis.read(buf)
+                if (read <= 0) break
+                total += read
+                require(total <= MAX_DECOMPRESSED_BYTES) { "Backup archive exceeds maximum safe size" }
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toByteArray()
     }
 
     fun writeTextToUri(uri: Uri, content: String) {

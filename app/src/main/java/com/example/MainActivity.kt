@@ -3,8 +3,11 @@ package com.example
 import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,12 +58,17 @@ import com.example.core.firebase.GoogleAuthHelper
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.stringsFor
+import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.UserRole
 import com.example.core.security.configureAppCheck
 import com.example.ui.MiniShopViewModel
 import com.example.ui.components.CalculatorDialog
+import com.example.ui.components.DriveRestoreDialog
+import com.example.ui.components.EnableDriveBackupPasswordDialog
+import com.example.ui.components.FreshInstallDriveBackupDialog
 import com.example.ui.components.OwnerUnlockDialog
 import com.example.ui.components.ReceiptPreviewDialog
+import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.navigation.AppRoute
 import com.example.ui.navigation.requiresOwnerRole
 import com.example.ui.screens.AdminConsoleScreen
@@ -116,11 +124,35 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val ownerCredentialType by vm.ownerCredentialType.collectAsStateWithLifecycle()
     val lastReceipt by vm.lastReceipt.collectAsStateWithLifecycle()
     val statusMessage by vm.statusMessage.collectAsStateWithLifecycle()
+    val driveBackupStatus by vm.driveBackupStatus.collectAsStateWithLifecycle()
+    val isDriveBusy by vm.isDriveBusy.collectAsStateWithLifecycle()
+    val driveBackupsList by vm.driveBackupsList.collectAsStateWithLifecycle()
+    val showDriveSetupPasswordDialog by vm.showDriveSetupPasswordDialog.collectAsStateWithLifecycle()
+    val showDriveRestoreDialog by vm.showDriveRestoreDialog.collectAsStateWithLifecycle()
+    val driveRestoreError by vm.driveRestoreError.collectAsStateWithLifecycle()
+    val freshInstallPromptBackup by vm.freshInstallDrivePromptBackup.collectAsStateWithLifecycle()
+    val pendingDriveConsentIntent by vm.pendingDriveConsentIntent.collectAsStateWithLifecycle()
+    val pendingRestoreGlobal by vm.pendingRestoreInspection.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val firebaseReady = remember(context) { GoogleAuthHelper.isFirebaseReady(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        vm.handleDriveConsentActivityResult(result.resultCode, result.data)
+    }
+
+    LaunchedEffect(pendingDriveConsentIntent) {
+        val intentSender = pendingDriveConsentIntent ?: return@LaunchedEffect
+        runCatching {
+            driveConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        }.onFailure {
+            vm.handleDriveConsentActivityResult(Activity.RESULT_CANCELED, null)
+        }
+    }
 
     var resumeRoute by remember { mutableStateOf<AppRoute>(AppRoute.Dashboard) }
     var pendingProtectedRoute by remember { mutableStateOf<AppRoute?>(null) }
@@ -220,7 +252,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     shopTypes = shopTypes,
                     activeAgents = activeAgents,
                     onCompleteSetup = vm::completeShopOnboarding,
-                    onSignOut = { vm.signOut(context) }
+                    onSignOut = { vm.signOut(context) },
+                    onRestoreFromGoogleDrive = vm::openDriveRestoreFlow
                 )
             } else {
             key(firebaseUser?.uid ?: "local") {
@@ -397,7 +430,18 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         },
                                         onNavigate = ::navigateWithRbac,
                                         onLoadSampleData = vm::loadSampleShopData,
-                                        onOpenReceipt = vm::openReceipt
+                                        onOpenReceipt = vm::openReceipt,
+                                        driveBackupStatus = driveBackupStatus,
+                                        canManageDriveBackup = !isOwnerPasswordSet || currentRole == UserRole.OWNER,
+                                        onDriveBackupBannerClick = {
+                                            if (driveBackupStatus.enabled &&
+                                                driveBackupStatus.syncStatus == DriveBackupSyncStatus.NEEDS_PERMISSION
+                                            ) {
+                                                vm.backUpToGoogleDriveNow()
+                                            } else {
+                                                vm.requestEnableDriveAutoBackup()
+                                            }
+                                        }
                                     )
                                 }
 
@@ -595,7 +639,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onActivateOnline = vm::activateLicenseOnline,
                                         onRenewOnline = vm::renewLicenseOnline,
                                         onClearLicense = vm::clearLicense,
-                                        onBack = { navController.popBackStack() }
+                                        onBack = { navController.popBackStack() },
+                                        driveBackupStatus = driveBackupStatus,
+                                        isDriveBusy = isDriveBusy,
+                                        onRequestEnableDriveAutoBackup = vm::requestEnableDriveAutoBackup,
+                                        onBackUpToDriveNow = vm::backUpToGoogleDriveNow,
+                                        onDisableDriveAutoBackup = vm::disableDriveAutoBackup,
+                                        onOpenDriveRestore = vm::openDriveRestoreFlow,
+                                        renderRestoreDialog = false
                                     )
                                 }
 
@@ -706,6 +757,40 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                 }
             }
             }
+            }
+
+            if (showDriveSetupPasswordDialog) {
+                EnableDriveBackupPasswordDialog(
+                    isBusy = isDriveBusy,
+                    onConfirm = vm::confirmEnableDriveAutoBackup,
+                    onDismiss = vm::dismissDriveSetupPasswordDialog
+                )
+            }
+
+            if (showDriveRestoreDialog) {
+                DriveRestoreDialog(
+                    backups = driveBackupsList,
+                    isBusy = isDriveBusy,
+                    errorMessage = driveRestoreError,
+                    onUnlockAndRestore = vm::unlockAndInspectDriveBackup,
+                    onDismiss = vm::dismissDriveRestoreDialog
+                )
+            }
+
+            freshInstallPromptBackup?.let { latestDriveBackup ->
+                FreshInstallDriveBackupDialog(
+                    latestBackup = latestDriveBackup,
+                    onRestoreNow = vm::openDriveRestoreFlow,
+                    onDismiss = vm::dismissFreshInstallDrivePrompt
+                )
+            }
+
+            pendingRestoreGlobal?.let { inspection ->
+                RestoreConfirmationDialog(
+                    inspection = inspection,
+                    onConfirm = vm::confirmAndRestorePendingBackup,
+                    onCancel = vm::cancelPendingRestore
+                )
             }
         }
     }
