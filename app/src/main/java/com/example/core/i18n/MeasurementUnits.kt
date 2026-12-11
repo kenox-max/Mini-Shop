@@ -125,6 +125,16 @@ object MeasurementUnitsCatalog {
         return spec?.localizedName(language) ?: unitOrId.ifBlank { canonical }
     }
 
+    fun symbolFor(
+        unitOrId: String,
+        customUnits: List<LocalizedUnitSpec> = emptyList()
+    ): String {
+        val canonical = normalizeToUnitId(unitOrId, customUnits)
+        val spec = customUnits.firstOrNull { it.unitId == canonical }
+            ?: defaultUnits.firstOrNull { it.unitId == canonical }
+        return spec?.symbol?.takeIf { it.isNotBlank() } ?: unitOrId.ifBlank { canonical }
+    }
+
     fun isConvertibleBulkUnit(unitId: String): Boolean {
         val canonical = normalizeToUnitId(unitId)
         return canonical in setOf("package", "box", "carton", "dozen", "bag", "roll")

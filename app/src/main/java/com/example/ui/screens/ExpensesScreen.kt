@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.core.export.formatMoney
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.i18n.localizeExpenseCategory
+import com.example.core.i18n.localizePaymentMethod
 import com.example.data.local.ExpenseEntity
 import com.example.ui.theme.JetBrainsMono
 import java.text.SimpleDateFormat
@@ -102,7 +104,7 @@ fun ExpensesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(exp.category, style = MaterialTheme.typography.titleMedium)
+                            Text(strings.localizeExpenseCategory(exp.category), style = MaterialTheme.typography.titleMedium)
                             if (exp.description.isNotBlank()) {
                                 Text(exp.description, style = MaterialTheme.typography.bodyMedium)
                             }
@@ -114,7 +116,7 @@ fun ExpensesScreen(
                                 )
                             }
                             Text(
-                                "$dateStr • ${exp.paymentMethod}",
+                                "$dateStr • ${strings.localizePaymentMethod(exp.paymentMethod)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -134,9 +136,16 @@ fun ExpensesScreen(
     }
 
     if (showAdd) {
-        val presets = listOf("Rent", "Utilities", "Transport", "Wages", "Supplies", "Other")
+        val presets = listOf(
+            "Rent" to strings.expenseRent,
+            "Utilities" to strings.expenseUtilities,
+            "Transport" to strings.expenseTransport,
+            "Wages" to strings.expenseWages,
+            "Supplies" to strings.expenseSupplies,
+            "Other" to strings.expenseOther
+        )
         val methods = listOf("CASH" to strings.methodCash, "TELEBIRR" to strings.methodTelebirr, "BANK_TRANSFER" to strings.methodBank)
-        var category by remember { mutableStateOf(presets.first()) }
+        var category by remember { mutableStateOf(presets.first().first) }
         var method by remember { mutableStateOf("CASH") }
         var description by remember { mutableStateOf("") }
         var notes by remember { mutableStateOf("") }
@@ -153,11 +162,11 @@ fun ExpensesScreen(
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(strings.addExpense, style = MaterialTheme.typography.titleLarge)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(presets) { preset ->
+                        items(presets) { (code, label) ->
                             FilterChip(
-                                selected = category == preset,
-                                onClick = { category = preset },
-                                label = { Text(preset) }
+                                selected = category == code,
+                                onClick = { category = code },
+                                label = { Text(label) }
                             )
                         }
                     }
@@ -198,7 +207,7 @@ fun ExpensesScreen(
                     ) {
                         Icon(Icons.Default.CalendarMonth, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Date: $dateFmt")
+                        Text("${strings.expenseDatePrefix}: $dateFmt")
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         OutlinedButton(onClick = { showAdd = false }) { Text(strings.cancel) }

@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SupportTicketEntity::class,
         ComplaintMessageEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class MiniShopDatabase : RoomDatabase() {
@@ -145,6 +145,49 @@ abstract class MiniShopDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN stockQtyMilli INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE products SET stockQtyMilli = stockQty * 1000")
+                db.execSQL("ALTER TABLE products ADD COLUMN defaultPortionLabel TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN defaultPortionQtyMilli INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE inventory_lots ADD COLUMN originalQtyMilli INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE inventory_lots ADD COLUMN remainingQtyMilli INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE inventory_lots SET originalQtyMilli = originalQtyUnits * 1000, remainingQtyMilli = remainingQtyUnits * 1000")
+
+                db.execSQL("ALTER TABLE stock_movements ADD COLUMN deltaQtyMilli INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE stock_movements ADD COLUMN balanceAfterMilli INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE stock_movements SET deltaQtyMilli = deltaQty * 1000, balanceAfterMilli = balanceAfter * 1000")
+
+                db.execSQL("ALTER TABLE sales ADD COLUMN hasFlexibleItems INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sales ADD COLUMN hasManualPriceOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sales ADD COLUMN hasUnresolvedItems INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sales ADD COLUMN profitCalculable INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN quantityMilli INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN standardUnitPriceCentsSnapshot INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN lineCostCents INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN isFlexibleSale INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN isManualPriceOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN isQuantityKnown INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN portionLabel TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN costCalculable INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN profitCalculable INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN reconciliationStatus TEXT NOT NULL DEFAULT 'RESOLVED'")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN reconciledAt INTEGER")
+                db.execSQL("ALTER TABLE sale_items ADD COLUMN reconciledBy TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    UPDATE sale_items
+                    SET quantityMilli = quantity * 1000,
+                        standardUnitPriceCentsSnapshot = unitPriceCentsSnapshot,
+                        lineCostCents = unitCostCentsSnapshot * quantity
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniShopDatabase? = null
 
@@ -161,7 +204,8 @@ abstract class MiniShopDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()

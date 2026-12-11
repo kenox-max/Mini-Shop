@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -106,6 +107,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val signInError by vm.signInError.collectAsStateWithLifecycle()
     val measurementUnits by vm.measurementUnits.collectAsStateWithLifecycle()
     val shopTypes by vm.shopTypes.collectAsStateWithLifecycle()
+    val activeAgents by vm.activeAgents.collectAsStateWithLifecycle()
     val unreadSupportCount by vm.unreadSupportCount.collectAsStateWithLifecycle()
     val contactConfig by vm.contactConfig.collectAsStateWithLifecycle()
     val shopSettings by vm.shopSettings.collectAsStateWithLifecycle()
@@ -162,7 +164,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     }
 
     CompositionLocalProvider(LocalAppStrings provides strings) {
-        MiniShopTheme(darkTheme = useDarkTheme) {
+        MiniShopTheme(darkTheme = useDarkTheme, language = language) {
             if (!isDeviceActivated) {
                 DeveloperActivationScreen(
                     deviceActivationId = remember { vm.securityService.getDeviceActivationId() },
@@ -192,15 +194,21 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     onToggleTheme = ::toggleQuickTheme,
                     onSignInClick = { vm.signInWithGoogle(context) }
                 )
-            } else if (accountBootstrapState?.isDeactivated == true) {
+            } else if (accountBootstrapState?.isRestricted == true) {
                 DeactivatedAccountScreen(
                     email = firebaseUser?.email.orEmpty(),
+                    accountStatus = accountBootstrapState?.accountStatus.orEmpty(),
+                    statusReason = accountBootstrapState?.statusReason.orEmpty(),
                     onSignOut = { vm.signOut(context) }
                 )
             } else if (
-                firebaseReady &&
-                !(accountBootstrapState?.onboardingCompleted ?: false) &&
-                !shopSettings.onboardingCompleted
+                if (firebaseReady) {
+                    val sameOwnerLocalDone = shopSettings.onboardingCompleted &&
+                        shopSettings.ownerEmail.equals(firebaseUser?.email, ignoreCase = true)
+                    !(accountBootstrapState?.onboardingCompleted ?: false) && !sameOwnerLocalDone
+                } else {
+                    !shopSettings.onboardingCompleted
+                }
             ) {
                 ShopOnboardingScreen(
                     email = firebaseUser?.email.orEmpty(),
@@ -210,6 +218,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     initialCity = shopSettings.city,
                     initialPhone = shopSettings.phone,
                     shopTypes = shopTypes,
+                    activeAgents = activeAgents,
                     onCompleteSetup = vm::completeShopOnboarding,
                     onSignOut = { vm.signOut(context) }
                 )
@@ -302,7 +311,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                             }
                                         },
                                         icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         modifier = Modifier.testTag("nav_${route::class.simpleName}")
                                     )
                                 }
@@ -337,7 +353,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                             }
                                         },
                                         icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label) }
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     )
                                 }
                             }
@@ -383,6 +406,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val categories by vm.categories.collectAsStateWithLifecycle()
                                     val customers by vm.customers.collectAsStateWithLifecycle()
                                     val cart by vm.cart.collectAsStateWithLifecycle()
+                                    val canUseFlexible = !isOwnerPasswordSet ||
+                                        currentRole == UserRole.OWNER ||
+                                        shopSettings.allowCashierFlexibleSelling
                                     PosScreen(
                                         settings = shopSettings,
                                         currentRole = currentRole,
@@ -392,8 +418,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         customers = customers,
                                         cart = cart,
                                         measurementUnits = measurementUnits,
+                                        canUseFlexibleSelling = canUseFlexible,
+                                        onRequestOwnerUnlock = { showOwnerUnlockDialog = true },
                                         onAddProduct = vm::addToCart,
                                         onUpdateCartQty = vm::updateCartQty,
+                                        onToggleFlexible = vm::toggleLineFlexibleMode,
+                                        onUpdateFlexibleLine = vm::updateFlexibleLine,
+                                        onAddFlexibleLine = vm::addFlexibleLineToCart,
+                                        onRemoveCartLine = vm::removeCartLine,
                                         onClearCart = vm::clearCart,
                                         onScanBarcode = { code -> vm.scanAndAddToCart(code) },
                                         onCheckout = { discount, method, paid, custId, notes, dueMs, legs ->
@@ -421,7 +453,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onSaveProduct = vm::saveProduct,
                                         onToggleActive = vm::toggleProductActive,
                                         onSaveCategory = vm::saveCategory,
-                                        onAdjustStock = vm::adjustStock
+                                        onAdjustStock = vm::adjustStock,
+                                        onAdjustStockMilli = vm::adjustStockMilli
                                     )
                                 }
 
@@ -484,11 +517,23 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
 
                                 composable<AppRoute.Reports> {
                                     val reportPeriod by vm.reportPeriod.collectAsStateWithLifecycle()
+                                    val reportCalendarMode by vm.reportCalendarMode.collectAsStateWithLifecycle()
                                     val reportSnapshot by vm.reportSnapshot.collectAsStateWithLifecycle()
+                                    val pendingReconciliations by vm.pendingReconciliationItems.collectAsStateWithLifecycle()
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
                                     ReportsScreen(
                                         settings = shopSettings,
                                         period = reportPeriod,
                                         snapshot = reportSnapshot,
+                                        currentLanguage = language,
+                                        calendarMode = reportCalendarMode,
+                                        measurementUnits = measurementUnits,
+                                        pendingReconciliations = pendingReconciliations,
+                                        products = allProducts,
+                                        onSelectCalendarMode = vm::setReportCalendarMode,
+                                        onReconcileItem = { itemId, qtyMilli ->
+                                            vm.reconcileFlexibleSaleItem(itemId, qtyMilli)
+                                        },
                                         onSelectPeriod = vm::selectReportPeriod,
                                         onExportCsv = { snap ->
                                             vm.shareReportCsv(snap, strings.exportCsv)
@@ -590,17 +635,20 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
 
                                 composable<AppRoute.AdminConsole> {
                                     val adminUsers by vm.adminUsers.collectAsStateWithLifecycle()
+                                    val adminAgents by vm.adminAgents.collectAsStateWithLifecycle()
                                     val adminComplaints by vm.adminComplaints.collectAsStateWithLifecycle()
                                     val adminLoading by vm.adminLoading.collectAsStateWithLifecycle()
                                     AdminConsoleScreen(
                                         users = adminUsers,
+                                        agents = adminAgents,
                                         complaints = adminComplaints,
                                         units = measurementUnits,
                                         shopTypes = shopTypes,
                                         contactConfig = contactConfig,
                                         isLoading = adminLoading,
                                         onRefresh = vm::loadAdminConsoleData,
-                                        onToggleUserActive = vm::toggleUserActiveAdmin,
+                                        onChangeUserStatus = vm::changeUserStatusAdmin,
+                                        onSaveAgent = vm::saveAgentAdmin,
                                         onUpdateComplaint = vm::updateComplaintAdmin,
                                         onSaveUnit = vm::saveMeasurementUnitAdmin,
                                         onSaveShopType = vm::saveShopTypeAdmin,
@@ -639,6 +687,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                 }
 
                 lastReceipt?.let { receipt ->
+                    val allProductsForReceipt by vm.allProducts.collectAsStateWithLifecycle()
                     ReceiptPreviewDialog(
                         settings = shopSettings,
                         receipt = receipt,
@@ -650,7 +699,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                             vm.shareReceiptPdf(receipt, strings.receiptTitle)
                         },
                         onRefund = { reason -> vm.refundSale(receipt.sale.id, reason) },
-                        onDismiss = vm::dismissReceipt
+                        onDismiss = vm::dismissReceipt,
+                        currentLanguage = language,
+                        products = allProductsForReceipt
                     )
                 }
             }

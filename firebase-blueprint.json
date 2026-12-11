@@ -1,11 +1,24 @@
 {
   "projectId": "gen-lang-client-0868578748",
-  "databaseId": "ai-studio-android-minishop-90327d62-cb70-413e-92fd-45c30a4682de",
+  "databaseId": "ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514",
   "auth": {
     "providers": ["google.com"],
     "bootstrapAdminEmail": "lako65582@gmail.com"
   },
   "entities": {
+    "Agent": {
+      "collection": "/agents/{agentId}",
+      "description": "Authorized distribution agents who refer or register Fen Shop merchants.",
+      "fields": {
+        "agentCode": "string",
+        "name": "string",
+        "phone": "string",
+        "notes": "string",
+        "active": "boolean",
+        "createdAt": "timestamp",
+        "updatedAt": "timestamp"
+      }
+    },
     "UserAccount": {
       "collection": "/users/{userId}",
       "description": "Registered Mini Shop owner accounts synchronized for Admin Dashboard and onboarding verification.",
@@ -16,8 +29,14 @@
         "shopType": "string",
         "city": "string",
         "phone": "string",
-        "status": "enum(ACTIVE, INACTIVE)",
+        "status": "enum(ACTIVE, INACTIVE, SUSPENDED)",
+        "statusChangedAt": "timestamp?",
+        "statusChangedBy": "string",
+        "statusReason": "string",
         "onboardingCompleted": "boolean",
+        "referredByAgentId": "string",
+        "referredByAgentCode": "string",
+        "referredByAgentName": "string",
         "createdAt": "timestamp",
         "updatedAt": "timestamp",
         "lastActiveAt": "timestamp"
@@ -37,6 +56,9 @@
         "taxRateBps": "int",
         "costingMethod": "string",
         "allowNegativeStock": "boolean",
+        "referredByAgentId": "string",
+        "referredByAgentCode": "string",
+        "referredByAgentName": "string",
         "createdAt": "timestamp",
         "updatedAt": "timestamp"
       }

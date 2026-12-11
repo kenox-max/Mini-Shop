@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.core.i18n.AppLanguage
 
 private val MiniShopLightColorScheme = lightColorScheme(
     primary = ShopGreenPrimary,
@@ -79,6 +80,7 @@ val MiniShopShapes = Shapes(
 fun MiniShopTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    language: AppLanguage = AppLanguage.ENGLISH,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -92,7 +94,7 @@ fun MiniShopTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = MiniShopTypography,
+        typography = typographyForLanguage(language),
         shapes = MiniShopShapes,
         content = content
     )

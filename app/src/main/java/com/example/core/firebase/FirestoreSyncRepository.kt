@@ -27,9 +27,14 @@ data class AccountBootstrapState(
     val account: CloudUserAccount?,
     val shopProfile: CloudShopProfile?,
     val isAdmin: Boolean,
-    val isDeactivated: Boolean,
-    val onboardingCompleted: Boolean
-)
+    val accountStatus: String = "ACTIVE",
+    val isDeactivated: Boolean = false,
+    val isSuspended: Boolean = false,
+    val statusReason: String = "",
+    val onboardingCompleted: Boolean = false
+) {
+    val isRestricted: Boolean get() = !isAdmin && (isDeactivated || isSuspended)
+}
 
 class FirestoreSyncRepository(private val context: Context) {
     private val appContext = context.applicationContext
@@ -81,21 +86,26 @@ class FirestoreSyncRepository(private val context: Context) {
             ?: return Result.failure(IllegalStateException("Cloud database not initialized"))
         return try {
             val userSnap = db.collection("users").document(uid).get().await()
-            val shopSnap = db.collection("shop_profiles").document(uid).get().await()
             val adminSnap = runCatching { db.collection("admins").document(uid).get().await() }.getOrNull()
 
             val account = userSnap.toObject(CloudUserAccount::class.java, ESTIMATE)
-            val shopProfile = shopSnap.toObject(CloudShopProfile::class.java, ESTIMATE)
             val isBootstrapAdmin = email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && emailVerified
             val isAdmin = isBootstrapAdmin || (adminSnap?.exists() == true)
-            val isDeactivated = account != null && account.status == "INACTIVE" && !isAdmin
+            val rawStatus = account?.status?.uppercase()?.takeIf { it in setOf("ACTIVE", "INACTIVE", "SUSPENDED") } ?: "ACTIVE"
+            val effectiveStatus = if (isAdmin) "ACTIVE" else rawStatus
+            val isDeactivated = effectiveStatus == "INACTIVE"
+            val isSuspended = effectiveStatus == "SUSPENDED"
+            val shopSnap = if (effectiveStatus == "ACTIVE") {
+                runCatching { db.collection("shop_profiles").document(uid).get().await() }.getOrNull()
+            } else null
+            val shopProfile = shopSnap?.toObject(CloudShopProfile::class.java, ESTIMATE)
             val onboardingDone = account?.onboardingCompleted == true &&
                 !account.shopName.isBlank() &&
                 !account.ownerName.isBlank() &&
                 !account.shopType.isBlank() &&
                 !account.city.isBlank()
 
-            if (userSnap.exists()) {
+            if (userSnap.exists() && effectiveStatus == "ACTIVE") {
                 runCatching {
                     db.collection("users").document(uid).update(
                         mapOf("lastActiveAt" to FieldValue.serverTimestamp())
@@ -110,13 +120,35 @@ class FirestoreSyncRepository(private val context: Context) {
                     account = account,
                     shopProfile = shopProfile,
                     isAdmin = isAdmin,
+                    accountStatus = effectiveStatus,
                     isDeactivated = isDeactivated,
+                    isSuspended = isSuspended,
+                    statusReason = account?.statusReason.orEmpty(),
                     onboardingCompleted = onboardingDone
                 )
             )
         } catch (e: Exception) {
             Result.failure(Exception(handleFirestoreError(e, "fetchAccountBootstrapState"), e))
         }
+    }
+
+    fun observeAccountStatus(uid: String): Flow<CloudUserAccount?> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || uid.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = trackListener(
+            db.collection("users").document(uid)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        Log.w(TAG, "user account listener error", err)
+                        return@addSnapshotListener
+                    }
+                    trySend(snap?.toObject(CloudUserAccount::class.java, ESTIMATE))
+                }
+        )
+        awaitClose { reg.remove() }
     }
 
     suspend fun saveOnboardingAndShopProfile(
@@ -129,17 +161,22 @@ class FirestoreSyncRepository(private val context: Context) {
         return try {
             val userRef = db.collection("users").document(uid)
             val shopRef = db.collection("shop_profiles").document(uid)
-            val userExists = userRef.get().await().exists()
+            val existingUserSnap = userRef.get().await()
+            val userExists = existingUserSnap.exists()
+            val existingCompleted = existingUserSnap.getBoolean("onboardingCompleted") == true
             val shopExists = shopRef.get().await().exists()
 
-            val cleanShop = settings.shopName.trim().ifBlank { "Mini Shop" }
+            val cleanShop = settings.shopName.trim().ifBlank { "Fen Shop" }
             val cleanOwner = settings.ownerName.trim().ifBlank { email.substringBefore("@").ifBlank { "Owner" } }
             val cleanType = settings.shopType.trim().ifBlank { "General Store" }
             val cleanCity = settings.city.trim().ifBlank { "Addis Ababa" }
             val cleanPhone = settings.phone.trim()
+            val agentId = settings.referredByAgentId.trim().take(128)
+            val agentCode = settings.referredByAgentCode.trim().take(64)
+            val agentName = settings.referredByAgentName.trim().take(120)
 
             if (!userExists) {
-                val createUserMap = mapOf(
+                val createUserMap = mutableMapOf<String, Any>(
                     "email" to email,
                     "ownerName" to cleanOwner,
                     "shopName" to cleanShop,
@@ -151,10 +188,15 @@ class FirestoreSyncRepository(private val context: Context) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "lastActiveAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
+                if (agentId.isNotBlank() || agentCode.isNotBlank() || agentName.isNotBlank()) {
+                    createUserMap["referredByAgentId"] = agentId
+                    createUserMap["referredByAgentCode"] = agentCode
+                    createUserMap["referredByAgentName"] = agentName
+                }
                 userRef.set(createUserMap).await()
             } else {
-                val updateUserMap = mapOf(
+                val updateUserMap = mutableMapOf<String, Any>(
                     "ownerName" to cleanOwner,
                     "shopName" to cleanShop,
                     "shopType" to cleanType,
@@ -163,12 +205,17 @@ class FirestoreSyncRepository(private val context: Context) {
                     "onboardingCompleted" to true,
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "lastActiveAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
+                if (!existingCompleted && (agentId.isNotBlank() || agentCode.isNotBlank() || agentName.isNotBlank())) {
+                    updateUserMap["referredByAgentId"] = agentId
+                    updateUserMap["referredByAgentCode"] = agentCode
+                    updateUserMap["referredByAgentName"] = agentName
+                }
                 userRef.update(updateUserMap).await()
             }
 
             if (!shopExists) {
-                val createShopMap = mapOf(
+                val createShopMap = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "shopName" to cleanShop,
                     "ownerName" to cleanOwner,
@@ -182,6 +229,11 @@ class FirestoreSyncRepository(private val context: Context) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (agentId.isNotBlank() || agentCode.isNotBlank() || agentName.isNotBlank()) {
+                    createShopMap["referredByAgentId"] = agentId
+                    createShopMap["referredByAgentCode"] = agentCode
+                    createShopMap["referredByAgentName"] = agentName
+                }
                 shopRef.set(createShopMap).await()
             } else {
                 val updateShopMap = mapOf(
@@ -201,6 +253,85 @@ class FirestoreSyncRepository(private val context: Context) {
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(Exception(handleFirestoreError(e, "saveOnboardingAndShopProfile"), e))
+        }
+    }
+
+    suspend fun fetchActiveAgents(): Result<List<CloudAgent>> {
+        val db = firestoreOrNull() ?: return Result.success(emptyList())
+        return try {
+            val snap = db.collection("agents").get().await()
+            val agents = snap.documents.mapNotNull { it.toObject(CloudAgent::class.java, ESTIMATE) }
+                .filter { it.active && it.name.isNotBlank() }
+                .sortedBy { it.name.lowercase() }
+            Result.success(agents)
+        } catch (e: Exception) {
+            Result.failure(Exception(handleFirestoreError(e, "fetchActiveAgents"), e))
+        }
+    }
+
+    suspend fun fetchAllAgentsForAdmin(): Result<List<CloudAgent>> {
+        val db = firestoreOrNull() ?: return Result.failure(IllegalStateException("Cloud database not initialized"))
+        return try {
+            val snap = db.collection("agents").get().await()
+            val agents = snap.documents.mapNotNull { it.toObject(CloudAgent::class.java, ESTIMATE) }
+                .sortedBy { it.name.lowercase() }
+            Result.success(agents)
+        } catch (e: Exception) {
+            Result.failure(Exception(handleFirestoreError(e, "fetchAllAgentsForAdmin"), e))
+        }
+    }
+
+    suspend fun upsertAgentForAdmin(
+        agent: CloudAgent,
+        adminEmail: String
+    ): Result<Unit> {
+        val db = firestoreOrNull() ?: return Result.failure(IllegalStateException("Cloud database not initialized"))
+        return try {
+            val cleanName = agent.name.trim()
+            val cleanCode = agent.agentCode.trim().uppercase()
+            require(cleanName.isNotBlank()) { "Agent name is required" }
+            require(cleanCode.matches(Regex("^[A-Z0-9_-]{2,32}$"))) {
+                "Agent code must be 2–32 letters, numbers, '-' or '_'"
+            }
+            val docId = sanitizeDocId(agent.id.ifBlank { "agent_${cleanCode.lowercase()}" })
+
+            val existingAgents = db.collection("agents").get().await().documents
+                .mapNotNull { it.toObject(CloudAgent::class.java, ESTIMATE) }
+            val duplicateCode = existingAgents.any {
+                it.id != docId && it.agentCode.equals(cleanCode, ignoreCase = true)
+            }
+            require(!duplicateCode) { "Agent code $cleanCode is already assigned to another agent" }
+
+            val docRef = db.collection("agents").document(docId)
+            val exists = docRef.get().await().exists()
+            if (!exists) {
+                docRef.set(
+                    mapOf(
+                        "agentCode" to cleanCode,
+                        "name" to cleanName.take(120),
+                        "phone" to agent.phone.trim().take(40),
+                        "notes" to agent.notes.trim().take(500),
+                        "active" to agent.active,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "agentCode" to cleanCode,
+                        "name" to cleanName.take(120),
+                        "phone" to agent.phone.trim().take(40),
+                        "notes" to agent.notes.trim().take(500),
+                        "active" to agent.active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            writeAdminAuditLog(db, adminEmail, "AGENT_UPSERT", docId, "Saved agent $cleanCode ($cleanName, active=${agent.active})")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(Exception(handleFirestoreError(e, "upsertAgentForAdmin"), e))
         }
     }
 
@@ -315,7 +446,7 @@ class FirestoreSyncRepository(private val context: Context) {
                 "ticketCode" to ticket.ticketCode,
                 "userId" to uid,
                 "userEmail" to userEmail,
-                "shopName" to ticket.shopName.ifBlank { "Mini Shop" },
+                "shopName" to ticket.shopName.ifBlank { "Fen Shop" },
                 "deviceId" to ticket.deviceId,
                 "category" to ticket.category,
                 "subject" to ticket.subject.take(200),
@@ -477,19 +608,42 @@ class FirestoreSyncRepository(private val context: Context) {
 
     suspend fun setUserStatusForAdmin(
         targetUid: String,
-        active: Boolean,
+        newStatus: String,
+        reason: String,
         adminEmail: String
     ): Result<Unit> {
         val db = firestoreOrNull() ?: return Result.failure(IllegalStateException("Cloud database not initialized"))
         return try {
-            val newStatus = if (active) "ACTIVE" else "INACTIVE"
+            val normalized = newStatus.trim().uppercase()
+            require(normalized in setOf("ACTIVE", "INACTIVE", "SUSPENDED")) {
+                "Unsupported account status: $newStatus"
+            }
+            val targetSnap = db.collection("users").document(targetUid).get().await()
+            val targetEmail = targetSnap.getString("email").orEmpty()
+            val adminAllowSnap = runCatching { db.collection("admins").document(targetUid).get().await() }.getOrNull()
+            val isTargetAdmin = targetEmail.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) ||
+                (adminAllowSnap?.exists() == true)
+            require(!isTargetAdmin || normalized == "ACTIVE") {
+                "Administrator accounts are protected and cannot be suspended or deactivated."
+            }
+
+            val cleanReason = reason.trim().take(300)
             db.collection("users").document(targetUid).update(
                 mapOf(
-                    "status" to newStatus,
+                    "status" to normalized,
+                    "statusChangedAt" to FieldValue.serverTimestamp(),
+                    "statusChangedBy" to adminEmail.take(200),
+                    "statusReason" to cleanReason,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            writeAdminAuditLog(db, adminEmail, "USER_STATUS", targetUid, "Set user status to $newStatus")
+            val actionName = when (normalized) {
+                "SUSPENDED" -> "USER_SUSPENDED"
+                "INACTIVE" -> "USER_DEACTIVATED"
+                else -> "USER_ACTIVATED"
+            }
+            val summarySuffix = if (cleanReason.isNotBlank()) " — Reason: $cleanReason" else ""
+            writeAdminAuditLog(db, adminEmail, actionName, targetUid, "Set user status to $normalized$summarySuffix")
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(Exception(handleFirestoreError(e, "setUserStatusForAdmin"), e))

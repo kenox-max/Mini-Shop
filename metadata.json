@@ -1,6 +1,6 @@
 {
-  "name": "Mini Shop",
-  "description": "Offline-first neighborhood retail POS, inventory, suppliers, customer credit, reports, and encrypted backup manager.",
+  "name": "Fen Shop",
+  "description": "Fen Shop — Offline-first retail POS, inventory, unit conversions, flexible selling, suppliers, customer credit, reports, and encrypted backup manager.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

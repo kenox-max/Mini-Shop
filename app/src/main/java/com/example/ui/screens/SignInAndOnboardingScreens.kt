@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,11 +26,16 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,11 +52,12 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,12 +68,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.firebase.CloudAgent
 import com.example.core.firebase.CloudComplaintTicket
 import com.example.core.firebase.CloudUserAccount
 import com.example.core.firebase.ContactConfig
+import com.example.core.firebase.GoogleAuthHelper
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
@@ -74,6 +89,10 @@ import com.example.data.local.MeasurementUnitEntity
 import com.example.data.local.ShopTypeEntity
 import com.example.ui.components.LanguageSelectorPill
 import com.example.ui.components.ThemeToggleButton
+import com.example.ui.theme.JetBrainsMono
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun GoogleSignInScreen(
@@ -113,11 +132,13 @@ fun GoogleSignInScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Storefront,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(56.dp)
+                    Image(
+                        painter = painterResource(id = R.drawable.fen_shop_icon_1796753084439),
+                        contentDescription = strings.appName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(18.dp))
                     )
                     Text(
                         text = strings.signInTitle,
@@ -181,14 +202,23 @@ fun ShopOnboardingScreen(
     initialCity: String,
     initialPhone: String,
     shopTypes: List<ShopTypeEntity>,
-    onCompleteSetup: (shopName: String, ownerName: String, shopType: String, city: String, phone: String) -> Unit,
+    activeAgents: List<CloudAgent> = emptyList(),
+    onCompleteSetup: (
+        shopName: String,
+        ownerName: String,
+        shopType: String,
+        city: String,
+        phone: String,
+        referredAgent: CloudAgent?,
+        manualAgentCode: String
+    ) -> Unit,
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val availableTypes = remember(shopTypes) {
         if (shopTypes.isNotEmpty()) shopTypes.map { it.name } else MeasurementUnitsCatalog.defaultShopTypes
     }
-    var shopName by remember { mutableStateOf(if (initialShopName == "Mini Shop") "" else initialShopName) }
+    var shopName by remember { mutableStateOf(if (initialShopName == "Fen Shop" || initialShopName == "Mini Shop") "" else initialShopName) }
     var ownerName by remember { mutableStateOf(initialOwnerName) }
     var shopType by remember(availableTypes) {
         mutableStateOf(initialShopType.takeIf { it in availableTypes } ?: availableTypes.firstOrNull() ?: "General Store")
@@ -196,6 +226,10 @@ fun ShopOnboardingScreen(
     var city by remember { mutableStateOf(initialCity) }
     var phone by remember { mutableStateOf(initialPhone) }
     var typeExpanded by remember { mutableStateOf(false) }
+
+    var agentExpanded by remember { mutableStateOf(false) }
+    var selectedAgent by remember { mutableStateOf<CloudAgent?>(null) }
+    var manualAgentCode by remember { mutableStateOf("") }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -291,8 +325,87 @@ fun ShopOnboardingScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("onboarding_phone_input")
                     )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    Text(
+                        text = strings.agentReferralQuestion,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = strings.agentReferralHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (activeAgents.isNotEmpty()) {
+                        ExposedDropdownMenuBox(expanded = agentExpanded, onExpandedChange = { agentExpanded = it }) {
+                            OutlinedTextField(
+                                value = selectedAgent?.let { "${it.name} (${it.agentCode})" } ?: strings.noAgentOption,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text(strings.referringAgentLabel) },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = agentExpanded) },
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+                                    .fillMaxWidth()
+                                    .testTag("onboarding_agent_dropdown")
+                            )
+                            ExposedDropdownMenu(expanded = agentExpanded, onDismissRequest = { agentExpanded = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.noAgentOption) },
+                                    onClick = {
+                                        selectedAgent = null
+                                        manualAgentCode = ""
+                                        agentExpanded = false
+                                    }
+                                )
+                                activeAgents.forEach { ag ->
+                                    DropdownMenuItem(
+                                        text = { Text("${ag.name} (${ag.agentCode})") },
+                                        onClick = {
+                                            selectedAgent = ag
+                                            manualAgentCode = ag.agentCode
+                                            agentExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = manualAgentCode,
+                        onValueChange = { next ->
+                            manualAgentCode = next
+                            val trimmed = next.trim()
+                            selectedAgent = if (trimmed.isBlank()) {
+                                null
+                            } else {
+                                activeAgents.firstOrNull {
+                                    it.agentCode.equals(trimmed, ignoreCase = true) ||
+                                        it.name.equals(trimmed, ignoreCase = true)
+                                }
+                            }
+                        },
+                        label = { Text(strings.agentCodeLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("onboarding_agent_code_input")
+                    )
+
                     Button(
-                        onClick = { onCompleteSetup(shopName, ownerName, shopType, city, phone) },
+                        onClick = {
+                            onCompleteSetup(
+                                shopName,
+                                ownerName,
+                                shopType,
+                                city,
+                                phone,
+                                selectedAgent,
+                                manualAgentCode
+                            )
+                        },
                         enabled = shopName.isNotBlank() && ownerName.isNotBlank() && city.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -312,9 +425,15 @@ fun ShopOnboardingScreen(
 @Composable
 fun DeactivatedAccountScreen(
     email: String,
+    accountStatus: String = "INACTIVE",
+    statusReason: String = "",
     onSignOut: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isSuspended = accountStatus.uppercase() == "SUSPENDED"
+    val title = if (isSuspended) strings.accountSuspendedTitle else strings.accountDeactivatedTitle
+    val subtitle = if (isSuspended) strings.accountSuspendedSubtitle else strings.accountDeactivatedSubtitle
+
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -336,17 +455,43 @@ fun DeactivatedAccountScreen(
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(48.dp)
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = if (isSuspended) strings.statusSuspendedLabel else strings.statusInactiveLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                     Text(
-                        text = strings.accountSuspendedTitle,
+                        text = title,
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${strings.accountSuspendedSubtitle}\n($email)",
+                        text = if (email.isNotBlank()) "$subtitle\n($email)" else subtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
+                    if (statusReason.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${strings.statusReasonPrefix}: $statusReason",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     Button(
                         onClick = onSignOut,
                         modifier = Modifier.fillMaxWidth().testTag("suspended_sign_out_button")
@@ -361,17 +506,25 @@ fun DeactivatedAccountScreen(
     }
 }
 
+private data class PendingStatusChange(
+    val user: CloudUserAccount,
+    val nextStatus: String,
+    val actionLabel: String
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AdminConsoleScreen(
     users: List<CloudUserAccount>,
+    agents: List<CloudAgent> = emptyList(),
     complaints: List<CloudComplaintTicket>,
     units: List<MeasurementUnitEntity>,
     shopTypes: List<ShopTypeEntity>,
     contactConfig: ContactConfig,
     isLoading: Boolean,
     onRefresh: () -> Unit,
-    onToggleUserActive: (uid: String, active: Boolean) -> Unit,
+    onChangeUserStatus: (uid: String, newStatus: String, reason: String) -> Unit,
+    onSaveAgent: (CloudAgent) -> Unit = {},
     onUpdateComplaint: (ticketDocId: String, status: String, priority: String, adminResponse: String) -> Unit,
     onSaveUnit: (MeasurementUnitEntity) -> Unit,
     onSaveShopType: (typeId: String, name: String, active: Boolean, sortOrder: Int) -> Unit,
@@ -380,7 +533,14 @@ fun AdminConsoleScreen(
 ) {
     val strings = LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Users", "Complaints", "Units", "Types", "Contact")
+    val tabs = listOf(
+        strings.usersTabLabel,
+        strings.agentsTabLabel,
+        strings.complaintsTabLabel,
+        strings.unitsTabLabel,
+        strings.shopTypesTabLabel,
+        strings.contactTabLabel
+    )
 
     LaunchedEffect(Unit) { onRefresh() }
 
@@ -400,16 +560,20 @@ fun AdminConsoleScreen(
                 },
                 actions = {
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Default.Refresh, contentDescription = strings.refreshLabel)
                     }
                 }
             )
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            TabRow(selectedTabIndex = selectedTab) {
+            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 8.dp) {
                 tabs.forEachIndexed { idx, label ->
-                    Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(label) })
+                    Tab(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
                 }
             }
             if (isLoading) {
@@ -418,43 +582,437 @@ fun AdminConsoleScreen(
                 }
             }
             when (selectedTab) {
-                0 -> AdminUsersTab(users = users, onToggleUserActive = onToggleUserActive)
-                1 -> AdminComplaintsTab(complaints = complaints, onUpdateComplaint = onUpdateComplaint)
-                2 -> AdminUnitsTab(units = units, onSaveUnit = onSaveUnit)
-                3 -> AdminShopTypesTab(shopTypes = shopTypes, onSaveShopType = onSaveShopType)
+                0 -> AdminUsersTab(users = users, agents = agents, onChangeUserStatus = onChangeUserStatus)
+                1 -> AdminAgentsTab(agents = agents, users = users, onSaveAgent = onSaveAgent)
+                2 -> AdminComplaintsTab(complaints = complaints, onUpdateComplaint = onUpdateComplaint)
+                3 -> AdminUnitsTab(units = units, onSaveUnit = onSaveUnit)
+                4 -> AdminShopTypesTab(shopTypes = shopTypes, onSaveShopType = onSaveShopType)
                 else -> AdminContactTab(config = contactConfig, onSaveContactConfig = onSaveContactConfig)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AdminUsersTab(
     users: List<CloudUserAccount>,
-    onToggleUserActive: (String, Boolean) -> Unit
+    agents: List<CloudAgent>,
+    onChangeUserStatus: (String, String, String) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var search by remember { mutableStateOf("") }
-    val filtered = remember(users, search) {
+    var statusFilter by remember { mutableStateOf("ALL") }
+    var agentFilterCode by remember { mutableStateOf("") }
+    var agentFilterExpanded by remember { mutableStateOf(false) }
+    var pendingChange by remember { mutableStateOf<PendingStatusChange?>(null) }
+    var statusReasonInput by remember { mutableStateOf("") }
+
+    val agentOptions = remember(agents, users) {
+        val map = linkedMapOf<String, String>()
+        agents.forEach { ag ->
+            val key = ag.agentCode.uppercase()
+            if (key.isNotBlank()) map[key] = "${ag.name} ($key)"
+        }
+        users.forEach { u ->
+            val code = u.referredByAgentCode.trim().uppercase()
+            if (code.isNotBlank() && !map.containsKey(code)) {
+                val nm = u.referredByAgentName.ifBlank { code }
+                map[code] = "$nm ($code)"
+            }
+        }
+        map.entries.toList()
+    }
+
+    val filtered = remember(users, search, statusFilter, agentFilterCode) {
         val q = search.trim().lowercase()
-        users.filter {
-            q.isEmpty() || it.ownerName.lowercase().contains(q) ||
-                it.shopName.lowercase().contains(q) ||
-                it.city.lowercase().contains(q) ||
-                it.email.lowercase().contains(q)
+        users.filter { u ->
+            val effectiveStatus = u.status.uppercase().takeIf { it in setOf("ACTIVE", "INACTIVE", "SUSPENDED") } ?: "ACTIVE"
+            val matchesStatus = statusFilter == "ALL" || effectiveStatus == statusFilter
+            val matchesAgent = agentFilterCode.isBlank() ||
+                u.referredByAgentCode.equals(agentFilterCode, ignoreCase = true) ||
+                u.referredByAgentId == agentFilterCode
+            val matchesSearch = q.isEmpty() ||
+                u.ownerName.lowercase().contains(q) ||
+                u.shopName.lowercase().contains(q) ||
+                u.city.lowercase().contains(q) ||
+                u.email.lowercase().contains(q) ||
+                u.referredByAgentName.lowercase().contains(q) ||
+                u.referredByAgentCode.lowercase().contains(q)
+            matchesStatus && matchesAgent && matchesSearch
         }
     }
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                label = { Text("Search users / shops / city") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = { Text(strings.searchUsersPlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_users_search")
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        "ALL" to strings.allItems,
+                        "ACTIVE" to strings.statusActiveLabel,
+                        "INACTIVE" to strings.statusInactiveLabel,
+                        "SUSPENDED" to strings.statusSuspendedLabel
+                    ).forEach { (code, label) ->
+                        FilterChip(
+                            selected = statusFilter == code,
+                            onClick = { statusFilter = code },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                ExposedDropdownMenuBox(expanded = agentFilterExpanded, onExpandedChange = { agentFilterExpanded = it }) {
+                    val selectedLabel = if (agentFilterCode.isBlank()) {
+                        strings.allAgentsFilter
+                    } else {
+                        agentOptions.firstOrNull { it.key == agentFilterCode }?.value ?: agentFilterCode
+                    }
+                    OutlinedTextField(
+                        value = selectedLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(strings.referringAgentLabel) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = agentFilterExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+                            .fillMaxWidth()
+                            .testTag("admin_users_agent_filter")
+                    )
+                    ExposedDropdownMenu(expanded = agentFilterExpanded, onDismissRequest = { agentFilterExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text(strings.allAgentsFilter) },
+                            onClick = {
+                                agentFilterCode = ""
+                                agentFilterExpanded = false
+                            }
+                        )
+                        agentOptions.forEach { (code, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    agentFilterCode = code
+                                    agentFilterExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
         items(filtered, key = { it.id }) { user ->
-            val active = user.status != "INACTIVE"
+            val st = user.status.uppercase().takeIf { it in setOf("ACTIVE", "INACTIVE", "SUSPENDED") } ?: "ACTIVE"
+            val isProtectedAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)
+            val badgeContainer = when (st) {
+                "SUSPENDED" -> MaterialTheme.colorScheme.errorContainer
+                "INACTIVE" -> MaterialTheme.colorScheme.surfaceVariant
+                else -> MaterialTheme.colorScheme.primaryContainer
+            }
+            val badgeContent = when (st) {
+                "SUSPENDED" -> MaterialTheme.colorScheme.onErrorContainer
+                "INACTIVE" -> MaterialTheme.colorScheme.onSurfaceVariant
+                else -> MaterialTheme.colorScheme.onPrimaryContainer
+            }
+            val statusLabel = when (st) {
+                "SUSPENDED" -> strings.statusSuspendedLabel
+                "INACTIVE" -> strings.statusInactiveLabel
+                else -> strings.statusActiveLabel
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${user.shopName.ifBlank { strings.unnamedShopLabel }} • ${user.ownerName}",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text("${user.shopType} • ${user.city} • ${user.email}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Surface(color = badgeContainer, shape = RoundedCornerShape(999.dp)) {
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = badgeContent,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (user.referredByAgentCode.isNotBlank() || user.referredByAgentName.isNotBlank()) {
+                        val refName = user.referredByAgentName.ifBlank { user.referredByAgentCode }
+                        val codePart = if (user.referredByAgentCode.isNotBlank()) " (${user.referredByAgentCode})" else ""
+                        Text(
+                            text = "${strings.referringAgentLabel}: $refName$codePart",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    if (user.statusChangedBy.isNotBlank() || user.statusReason.isNotBlank()) {
+                        val timeText = user.statusChangedAt?.toDate()?.let { dateFmt.format(it) }.orEmpty()
+                        val meta = buildString {
+                            if (user.statusChangedBy.isNotBlank()) append(user.statusChangedBy)
+                            if (timeText.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(timeText)
+                            }
+                            if (user.statusReason.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(user.statusReason)
+                            }
+                        }
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (isProtectedAdmin) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Shield,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    strings.adminProtectedBadge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            when (st) {
+                                "ACTIVE" -> {
+                                    OutlinedButton(onClick = {
+                                        statusReasonInput = ""
+                                        pendingChange = PendingStatusChange(user, "INACTIVE", strings.actionDeactivate)
+                                    }) {
+                                        Text(strings.actionDeactivate)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            statusReasonInput = ""
+                                            pendingChange = PendingStatusChange(user, "SUSPENDED", strings.actionSuspend)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                    ) {
+                                        Text(strings.actionSuspend)
+                                    }
+                                }
+                                "INACTIVE" -> {
+                                    Button(onClick = {
+                                        statusReasonInput = ""
+                                        pendingChange = PendingStatusChange(user, "ACTIVE", strings.actionActivate)
+                                    }) {
+                                        Text(strings.actionActivate)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        statusReasonInput = ""
+                                        pendingChange = PendingStatusChange(user, "SUSPENDED", strings.actionSuspend)
+                                    }) {
+                                        Text(strings.actionSuspend)
+                                    }
+                                }
+                                else -> {
+                                    Button(onClick = {
+                                        statusReasonInput = ""
+                                        pendingChange = PendingStatusChange(user, "ACTIVE", strings.actionReactivate)
+                                    }) {
+                                        Text(strings.actionReactivate)
+                                    }
+                                    OutlinedButton(onClick = {
+                                        statusReasonInput = ""
+                                        pendingChange = PendingStatusChange(user, "INACTIVE", strings.actionDeactivate)
+                                    }) {
+                                        Text(strings.actionDeactivate)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingChange?.let { req ->
+        AlertDialog(
+            onDismissRequest = { pendingChange = null },
+            title = { Text("${strings.confirmStatusChangeTitle}: ${req.actionLabel}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val nextStatusLabel = when (req.nextStatus.uppercase()) {
+                        "SUSPENDED" -> strings.statusSuspendedLabel
+                        "INACTIVE" -> strings.statusInactiveLabel
+                        else -> strings.statusActiveLabel
+                    }
+                    Text(
+                        "${req.user.shopName.ifBlank { strings.unnamedShopLabel }} (${req.user.email}) → $nextStatusLabel",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = statusReasonInput,
+                        onValueChange = { statusReasonInput = it },
+                        label = { Text(strings.statusChangeReasonLabel) },
+                        singleLine = false,
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth().testTag("status_change_reason_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onChangeUserStatus(req.user.id, req.nextStatus, statusReasonInput.trim())
+                        pendingChange = null
+                    },
+                    modifier = Modifier.testTag("confirm_status_change_btn")
+                ) {
+                    Text(strings.confirm)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingChange = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminAgentsTab(
+    agents: List<CloudAgent>,
+    users: List<CloudUserAccount>,
+    onSaveAgent: (CloudAgent) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var editingId by remember { mutableStateOf("") }
+    var agentCode by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var active by remember { mutableStateOf(true) }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(strings.addAgentButton, style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = agentCode,
+                            onValueChange = { agentCode = it.uppercase() },
+                            label = { Text("${strings.agentCodeLabel} *") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("admin_agent_code_input")
+                        )
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it },
+                            label = { Text(strings.phoneLabel) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("${strings.agentNameLabel} *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_agent_name_input")
+                    )
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text(strings.description) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.activeStatusLabel, style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = active, onCheckedChange = { active = it })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (editingId.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    editingId = ""
+                                    agentCode = ""
+                                    name = ""
+                                    phone = ""
+                                    notes = ""
+                                    active = true
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(strings.cancel)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onSaveAgent(
+                                    CloudAgent(
+                                        id = editingId,
+                                        agentCode = agentCode.trim().uppercase(),
+                                        name = name.trim(),
+                                        phone = phone.trim(),
+                                        notes = notes.trim(),
+                                        active = active
+                                    )
+                                )
+                                editingId = ""
+                                agentCode = ""
+                                name = ""
+                                phone = ""
+                                notes = ""
+                                active = true
+                            },
+                            enabled = agentCode.trim().length >= 2 && name.trim().isNotBlank(),
+                            modifier = Modifier.weight(1f).testTag("admin_save_agent_btn")
+                        ) {
+                            Text(strings.save)
+                        }
+                    }
+                }
+            }
+        }
+        items(agents, key = { it.id.ifBlank { it.agentCode } }) { ag ->
+            val refCount = users.count {
+                it.referredByAgentCode.equals(ag.agentCode, ignoreCase = true) ||
+                    (ag.id.isNotBlank() && it.referredByAgentId == ag.id)
+            }
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -462,11 +1020,33 @@ private fun AdminUsersTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${user.shopName.ifBlank { "Unnamed Shop" }} • ${user.ownerName}", style = MaterialTheme.typography.titleMedium)
-                        Text("${user.shopType} • ${user.city} • ${user.email}", style = MaterialTheme.typography.bodySmall)
-                        Text("Status: ${user.status}", style = MaterialTheme.typography.labelSmall)
+                        Text("${ag.name} (${ag.agentCode})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            listOfNotNull(
+                                ag.phone.takeIf { it.isNotBlank() },
+                                ag.notes.takeIf { it.isNotBlank() },
+                                "${strings.referralsCountLabel}: $refCount"
+                            ).joinToString(" • "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Switch(checked = active, onCheckedChange = { onToggleUserActive(user.id, it) })
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(onClick = {
+                            editingId = ag.id
+                            agentCode = ag.agentCode
+                            name = ag.name
+                            phone = ag.phone
+                            notes = ag.notes
+                            active = ag.active
+                        }) {
+                            Icon(Icons.Default.Edit, contentDescription = strings.save)
+                        }
+                        Switch(
+                            checked = ag.active,
+                            onCheckedChange = { onSaveAgent(ag.copy(active = it)) }
+                        )
+                    }
                 }
             }
         }
@@ -479,6 +1059,7 @@ private fun AdminComplaintsTab(
     complaints: List<CloudComplaintTicket>,
     onUpdateComplaint: (String, String, String, String) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val statuses = listOf("SUBMITTED", "UNDER_REVIEW", "AWAITING_USER_RESPONSE", "RESOLVED", "CLOSED")
     val priorities = listOf("LOW", "MEDIUM", "HIGH", "URGENT")
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -493,25 +1074,39 @@ private fun AdminComplaintsTab(
                     Text(item.description, style = MaterialTheme.typography.bodyMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         statuses.forEach { st ->
-                            FilterChip(selected = status == st, onClick = { status = st }, label = { Text(st) })
+                            val stLabel = when (st) {
+                                "SUBMITTED" -> strings.ticketStatusSubmitted
+                                "UNDER_REVIEW" -> strings.ticketStatusUnderReview
+                                "AWAITING_USER_RESPONSE" -> strings.ticketStatusAwaitingReply
+                                "RESOLVED" -> strings.ticketStatusResolved
+                                "CLOSED" -> strings.ticketStatusClosed
+                                else -> st
+                            }
+                            FilterChip(selected = status == st, onClick = { status = st }, label = { Text(stLabel) })
                         }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         priorities.forEach { pr ->
-                            FilterChip(selected = priority == pr, onClick = { priority = pr }, label = { Text(pr) })
+                            val prLabel = when (pr) {
+                                "LOW" -> strings.priorityLow
+                                "HIGH" -> strings.priorityHigh
+                                "URGENT" -> strings.priorityUrgent
+                                else -> strings.priorityMedium
+                            }
+                            FilterChip(selected = priority == pr, onClick = { priority = pr }, label = { Text(prLabel) })
                         }
                     }
                     OutlinedTextField(
                         value = replyText,
                         onValueChange = { replyText = it },
-                        label = { Text("Administrator response") },
+                        label = { Text(strings.adminResponseLabel) },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
                         onClick = { onUpdateComplaint(item.id, status, priority, replyText) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Update Ticket") }
+                    ) { Text(strings.updateTicketLabel) }
                 }
             }
         }
@@ -523,6 +1118,7 @@ private fun AdminUnitsTab(
     units: List<MeasurementUnitEntity>,
     onSaveUnit: (MeasurementUnitEntity) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var unitId by remember { mutableStateOf("") }
     var en by remember { mutableStateOf("") }
     var am by remember { mutableStateOf("") }
@@ -532,14 +1128,14 @@ private fun AdminUnitsTab(
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Add / Update Measurement Unit", style = MaterialTheme.typography.titleMedium)
+                    Text(strings.addOrUpdateUnitLabel, style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = unitId, onValueChange = { unitId = it }, label = { Text("Unit ID") }, modifier = Modifier.weight(1f), singleLine = true)
-                        OutlinedTextField(value = sym, onValueChange = { sym = it }, label = { Text("Symbol") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(value = unitId, onValueChange = { unitId = it }, label = { Text(strings.unitIdLabel) }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(value = sym, onValueChange = { sym = it }, label = { Text(strings.symbolLabel) }, modifier = Modifier.weight(1f), singleLine = true)
                     }
-                    OutlinedTextField(value = en, onValueChange = { en = it }, label = { Text("English") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = am, onValueChange = { am = it }, label = { Text("Amharic") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = om, onValueChange = { om = it }, label = { Text("Afaan Oromo") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = en, onValueChange = { en = it }, label = { Text(strings.englishLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = am, onValueChange = { am = it }, label = { Text(strings.amharicLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = om, onValueChange = { om = it }, label = { Text(strings.afaanOromoLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Button(
                         onClick = {
                             onSaveUnit(
@@ -557,14 +1153,14 @@ private fun AdminUnitsTab(
                         },
                         enabled = unitId.isNotBlank() && en.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Save Unit") }
+                    ) { Text(strings.saveUnitLabel) }
                 }
             }
         }
         items(units, key = { it.unitId }) { u ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text("${u.unitId} (${u.symbol})", style = MaterialTheme.typography.titleSmall)
+                    Text("${u.unitId} (${u.symbol})", style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono))
                     Text("EN: ${u.nameEn} • AM: ${u.nameAm} • OM: ${u.nameOm}", style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -577,12 +1173,13 @@ private fun AdminShopTypesTab(
     shopTypes: List<ShopTypeEntity>,
     onSaveShopType: (String, String, Boolean, Int) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var name by remember { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("New Shop Category") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(strings.newShopCategoryLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Button(
                         onClick = {
                             onSaveShopType(name.lowercase().replace(Regex("[^a-z0-9]+"), "_"), name, true, shopTypes.size + 1)
@@ -590,7 +1187,7 @@ private fun AdminShopTypesTab(
                         },
                         enabled = name.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Add Category") }
+                    ) { Text(strings.addCategoryLabel) }
                 }
             }
         }
@@ -614,6 +1211,7 @@ private fun AdminContactTab(
     config: ContactConfig,
     onSaveContactConfig: (ContactConfig) -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var email by remember(config) { mutableStateOf(config.officialEmail) }
     var phone by remember(config) { mutableStateOf(config.supportPhone) }
     var website by remember(config) { mutableStateOf(config.websiteUrl) }
@@ -628,15 +1226,15 @@ private fun AdminContactTab(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Official Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Support Phone") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = website, onValueChange = { website = it }, label = { Text("Website URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = telegram, onValueChange = { telegram = it }, label = { Text("Telegram URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = facebook, onValueChange = { facebook = it }, label = { Text("Facebook URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = tiktok, onValueChange = { tiktok = it }, label = { Text("TikTok URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = xUrl, onValueChange = { xUrl = it }, label = { Text("X (Twitter) URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = instagram, onValueChange = { instagram = it }, label = { Text("Instagram URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(value = youtube, onValueChange = { youtube = it }, label = { Text("YouTube URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text(strings.officialEmailLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text(strings.supportPhoneLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = website, onValueChange = { website = it }, label = { Text(strings.officialWebsiteLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = telegram, onValueChange = { telegram = it }, label = { Text(strings.telegramUrlLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = facebook, onValueChange = { facebook = it }, label = { Text(strings.facebookUrlLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = tiktok, onValueChange = { tiktok = it }, label = { Text(strings.tiktokUrlLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = xUrl, onValueChange = { xUrl = it }, label = { Text(strings.xTwitterUrlLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = instagram, onValueChange = { instagram = it }, label = { Text(strings.instagramUrlLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = youtube, onValueChange = { youtube = it }, label = { Text(strings.youtubeUrlLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         HorizontalDivider()
         Button(
             onClick = {
@@ -655,6 +1253,6 @@ private fun AdminContactTab(
                 )
             },
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Publish Contact Config") }
+        ) { Text(strings.publishContactConfigLabel) }
     }
 }

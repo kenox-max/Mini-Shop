@@ -118,7 +118,7 @@ class SupportSyncService(private val context: Context) {
         salesCount: Int
     ): String {
         return buildString {
-            appendLine("=== Mini Shop Support Request ===")
+            appendLine("=== Fen Shop Support Request ===")
             appendLine("Ticket: ${ticket.ticketCode}")
             appendLine("Shop: ${settings.shopName}")
             if (settings.ownerName.isNotBlank()) appendLine("Owner: ${settings.ownerName}")

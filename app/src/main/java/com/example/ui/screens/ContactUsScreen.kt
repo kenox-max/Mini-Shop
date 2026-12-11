@@ -64,13 +64,13 @@ fun ContactUsScreen(
     val strings = LocalAppStrings.current
     val context = LocalContext.current
 
-    val channels = remember(contactConfig) {
+    val channels = remember(contactConfig, strings) {
         buildList {
             if (contactConfig.officialEmail.isNotBlank()) {
                 add(
                     ContactChannelItem(
                         id = "email",
-                        label = "Official Email",
+                        label = strings.officialEmailLabel,
                         value = contactConfig.officialEmail,
                         icon = Icons.Default.Email,
                         uriString = "mailto:${contactConfig.officialEmail.trim()}"
@@ -81,7 +81,7 @@ fun ContactUsScreen(
                 add(
                     ContactChannelItem(
                         id = "phone",
-                        label = "Customer Support Phone",
+                        label = strings.supportPhoneLabel,
                         value = contactConfig.supportPhone,
                         icon = Icons.Default.Phone,
                         uriString = "tel:${contactConfig.supportPhone.trim()}"
@@ -92,7 +92,7 @@ fun ContactUsScreen(
                 add(
                     ContactChannelItem(
                         id = "website",
-                        label = "Official Website",
+                        label = strings.officialWebsiteLabel,
                         value = contactConfig.websiteUrl,
                         icon = Icons.Default.Language,
                         uriString = ContactValidator.normalizeUrl(contactConfig.websiteUrl)
@@ -216,7 +216,7 @@ fun ContactUsScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { launchContactUri(context, item.uriString) }
+                            .clickable { launchContactUri(context, item.uriString, strings.noAppForLinkMsg) }
                             .testTag("contact_channel_${item.id}")
                     ) {
                         Row(
@@ -237,7 +237,7 @@ fun ContactUsScreen(
                             }
                             Icon(
                                 Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Open ${item.label}",
+                                contentDescription = "${strings.openPrefix} ${item.label}",
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         }
@@ -248,13 +248,13 @@ fun ContactUsScreen(
     }
 }
 
-private fun launchContactUri(context: Context, uriString: String) {
+private fun launchContactUri(context: Context, uriString: String, noAppMsg: String) {
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }.onFailure {
-        Toast.makeText(context, "No application available to open link", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, noAppMsg, Toast.LENGTH_SHORT).show()
     }
 }

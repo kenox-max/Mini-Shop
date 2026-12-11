@@ -15,7 +15,11 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import androidx.core.content.FileProvider
+import com.example.core.finance.UnitConversionCalculator
+import com.example.core.i18n.AppLanguage
+import com.example.core.i18n.MeasurementUnitsCatalog
 import com.example.core.security.ShopSettings
+import com.example.core.time.EthiopianCalendar
 import com.example.data.local.CompletedSaleReceipt
 import com.example.data.local.CustomerStatement
 import com.example.data.local.ReportSnapshot
@@ -102,13 +106,26 @@ class ReceiptAndReportExporter(private val context: Context) {
 
         val cur = settings.currency
         for (item in receipt.items) {
-            val lineLabel = "${item.quantity}x ${item.productNameSnapshot.take(20)}"
+            val unitSym = MeasurementUnitsCatalog.symbolFor(item.sellingUnitId)
+            val qtyPrefix = if (item.isQuantityKnown) {
+                "${UnitConversionCalculator.formatScaledMilli(item.quantityMilli)} $unitSym"
+            } else {
+                item.portionLabel.ifBlank { "portion" }
+            }
+            val lineLabel = "$qtyPrefix ${item.productNameSnapshot.take(17)}"
             val priceLabel = formatMoney(item.lineTotalCents, cur)
             canvas.drawText(lineLabel, 16f, y, bodyPaint)
             val pWidth = bodyPaint.measureText(priceLabel)
             canvas.drawText(priceLabel, width - 16f - pWidth, y, bodyPaint)
             y += 14f
-            canvas.drawText("   @ ${formatMoney(item.unitPriceCentsSnapshot, cur)}", 16f, y, bodyPaint)
+            val subInfo = if (!item.isQuantityKnown) {
+                "   Qty pending reconciliation"
+            } else if (item.isFlexibleSale) {
+                "   Flex @ ${formatMoney(item.unitPriceCentsSnapshot, cur)}/$unitSym"
+            } else {
+                "   @ ${formatMoney(item.unitPriceCentsSnapshot, cur)}/$unitSym"
+            }
+            canvas.drawText(subInfo, 16f, y, bodyPaint)
             y += 14f
         }
 
@@ -247,12 +264,19 @@ class ReceiptAndReportExporter(private val context: Context) {
         printManager.print(jobName, adapter, null)
     }
 
-    fun generateReportCsv(settings: ShopSettings, snapshot: ReportSnapshot): File {
+    fun generateReportCsv(
+        settings: ShopSettings,
+        snapshot: ReportSnapshot,
+        useEthiopianCalendar: Boolean = false,
+        language: AppLanguage = AppLanguage.ENGLISH
+    ): File {
         val cur = settings.currency
         val sb = StringBuilder("\uFEFF") // UTF-8 BOM for Excel compatibility
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        sb.appendLine("Mini Shop Financial Report - ${settings.shopName} ($cur)")
-        sb.appendLine("Period,${sdf.format(Date(snapshot.startMs))},${sdf.format(Date(snapshot.endMs))}")
+        val startDateLabel = formatPeriodDate(snapshot.startMs, useEthiopianCalendar, language, sdf)
+        val endDateLabel = formatPeriodDate(snapshot.endMs, useEthiopianCalendar, language, sdf)
+        sb.appendLine("Fen Shop Financial Report - ${settings.shopName} ($cur)")
+        sb.appendLine("Period ($startDateLabel to $endDateLabel),$startDateLabel,$endDateLabel")
         sb.appendLine("Metric,Amount ($cur)")
         sb.appendLine("Gross Sales,${formatPlainMoney(snapshot.grossSalesCents)}")
         sb.appendLine("Discounts,${formatPlainMoney(snapshot.totalDiscountsCents)}")
@@ -264,6 +288,14 @@ class ReceiptAndReportExporter(private val context: Context) {
         sb.appendLine("Net Profit,${formatPlainMoney(snapshot.netProfitCents)}")
         sb.appendLine("Completed Sales Count,${snapshot.completedSalesCount}")
         sb.appendLine("Refunded Sales Count,${snapshot.refundedSalesCount}")
+        sb.appendLine("Normal Sales Revenue,${formatPlainMoney(snapshot.normalSalesRevenueCents)}")
+        sb.appendLine("Flexible Sales Revenue,${formatPlainMoney(snapshot.flexibleSalesRevenueCents)}")
+        sb.appendLine("Flexible Sales Count,${snapshot.flexibleSalesCount}")
+        sb.appendLine("Unresolved Items Count,${snapshot.unresolvedItemsCount}")
+        sb.appendLine("Unresolved Revenue Pending Cost,${formatPlainMoney(snapshot.unresolvedRevenueCents)}")
+        sb.appendLine("Stock Movements Count,${snapshot.stockMovementsCount}")
+        sb.appendLine("Stock In Qty,+${UnitConversionCalculator.formatScaledMilli(snapshot.stockInMilli)}")
+        sb.appendLine("Stock Out Qty,-${UnitConversionCalculator.formatScaledMilli(snapshot.stockOutMilli)}")
         sb.appendLine("Purchases Count,${snapshot.purchasesCount}")
         sb.appendLine("Purchases Total,${formatPlainMoney(snapshot.purchasesTotalCents)}")
         sb.appendLine("Purchases Paid,${formatPlainMoney(snapshot.purchasesPaidCents)}")
@@ -280,16 +312,23 @@ class ReceiptAndReportExporter(private val context: Context) {
             sb.appendLine("$method,${formatPlainMoney(amt)}")
         }
         sb.appendLine()
-        sb.appendLine("Product,Units Sold,Revenue ($cur),COGS ($cur),Profit ($cur),Margin %")
+        sb.appendLine("Product,Qty Sold,Unit,Revenue ($cur),COGS ($cur),Profit ($cur),Margin %,Pending Unresolved Items")
         for (p in snapshot.productProfits) {
-            sb.appendLine("\"${p.productName.replace("\"", "\"\"")}\",${p.unitsSold},${formatPlainMoney(p.revenueCents)},${formatPlainMoney(p.cogsCents)},${formatPlainMoney(p.profitCents)},${String.format(Locale.US, "%.1f", p.marginPercent)}")
+            val unitSym = MeasurementUnitsCatalog.symbolFor(p.sellingUnitId)
+            val qtyStr = UnitConversionCalculator.formatScaledMilli(p.unitsSoldMilli)
+            sb.appendLine("\"${p.productName.replace("\"", "\"\"")}\",$qtyStr,$unitSym,${formatPlainMoney(p.revenueCents)},${formatPlainMoney(p.cogsCents)},${formatPlainMoney(p.profitCents)},${String.format(Locale.US, "%.1f", p.marginPercent)},${p.unresolvedCount}")
         }
         val file = File(getExportsDir(), "minishop_report_${System.currentTimeMillis()}.csv")
         file.writeText(sb.toString(), Charsets.UTF_8)
         return file
     }
 
-    fun generateReportPdf(settings: ShopSettings, snapshot: ReportSnapshot): File {
+    fun generateReportPdf(
+        settings: ShopSettings,
+        snapshot: ReportSnapshot,
+        useEthiopianCalendar: Boolean = false,
+        language: AppLanguage = AppLanguage.ENGLISH
+    ): File {
         val cur = settings.currency
         val doc = PdfDocument()
         val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
@@ -310,14 +349,17 @@ class ReceiptAndReportExporter(private val context: Context) {
         }
 
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val startDateLabel = formatPeriodDate(snapshot.startMs, useEthiopianCalendar, language, sdf)
+        val endDateLabel = formatPeriodDate(snapshot.endMs, useEthiopianCalendar, language, sdf)
         var y = 44f
         canvas.drawText("${settings.shopName} — Financial & Inventory Report", 36f, y, headerPaint)
         y += 18f
-        canvas.drawText("Period: ${sdf.format(Date(snapshot.startMs))} to ${sdf.format(Date(snapshot.endMs))} | Currency: $cur", 36f, y, subPaint)
+        canvas.drawText("Period: $startDateLabel to $endDateLabel | Currency: $cur", 36f, y, subPaint)
         y += 24f
 
-        val lines = listOf(
+        val lines = mutableListOf(
             "Net Sales" to formatMoney(snapshot.netSalesCents, cur),
+            "Normal / Flexible Sales" to "${formatMoney(snapshot.normalSalesRevenueCents, cur)} / ${formatMoney(snapshot.flexibleSalesRevenueCents, cur)}",
             "Tax Collected" to formatMoney(snapshot.taxCollectedCents, cur),
             "Cost of Goods Sold" to formatMoney(snapshot.cogsCents, cur),
             "Realized Gross Profit" to formatMoney(snapshot.grossProfitCents, cur),
@@ -326,9 +368,13 @@ class ReceiptAndReportExporter(private val context: Context) {
             "Expected Inventory Profit" to formatMoney(snapshot.expectedInventoryProfitCents, cur),
             "Completed / Refunded Sales" to "${snapshot.completedSalesCount} / ${snapshot.refundedSalesCount}",
             "Purchases (${snapshot.purchasesCount} POs)" to formatMoney(snapshot.purchasesTotalCents, cur),
+            "Inventory Movements (In / Out)" to "${snapshot.stockMovementsCount} (+${UnitConversionCalculator.formatScaledMilli(snapshot.stockInMilli)} / -${UnitConversionCalculator.formatScaledMilli(snapshot.stockOutMilli)})",
             "Inventory Valuation (Cost / Retail)" to "${formatMoney(snapshot.inventoryCostValuationCents, cur)} / ${formatMoney(snapshot.inventoryRetailValuationCents, cur)}",
             "Customer Debt / Supplier Payables" to "${formatMoney(snapshot.customerReceivablesCents, cur)} / ${formatMoney(snapshot.supplierPayablesCents, cur)}"
         )
+        if (snapshot.hasUnresolvedProfit) {
+            lines += "Pending Reconciliation" to "${snapshot.unresolvedItemsCount} items (${formatMoney(snapshot.unresolvedRevenueCents, cur)})"
+        }
         for ((k, v) in lines) {
             canvas.drawText(k, 36f, y, bodyPaint)
             canvas.drawText(v, 330f, y, boldPaint)
@@ -350,7 +396,10 @@ class ReceiptAndReportExporter(private val context: Context) {
         canvas.drawText("Top Product Profit Breakdown", 36f, y, headerPaint.apply { textSize = 14f })
         y += 18f
         for (p in snapshot.productProfits.take(12)) {
-            canvas.drawText("${p.productName.take(28)} (${p.unitsSold} u)", 36f, y, bodyPaint)
+            val unitSym = MeasurementUnitsCatalog.symbolFor(p.sellingUnitId)
+            val qtyStr = UnitConversionCalculator.formatScaledMilli(p.unitsSoldMilli)
+            val pendingNote = if (!p.isProfitComplete) "*" else ""
+            canvas.drawText("${p.productName.take(24)} ($qtyStr $unitSym)$pendingNote", 36f, y, bodyPaint)
             canvas.drawText("Profit: ${formatMoney(p.profitCents, cur)}", 330f, y, bodyPaint)
             y += 16f
             if (y > 800f) break
@@ -378,6 +427,19 @@ class ReceiptAndReportExporter(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
+    }
+
+    private fun formatPeriodDate(
+        epochMs: Long,
+        useEthiopianCalendar: Boolean,
+        language: AppLanguage,
+        sdf: SimpleDateFormat
+    ): String {
+        return if (useEthiopianCalendar) {
+            EthiopianCalendar.formatEthiopian(EthiopianCalendar.epochMillisToEthiopian(epochMs), language)
+        } else {
+            sdf.format(Date(epochMs))
+        }
     }
 
     private fun drawKeyValue(

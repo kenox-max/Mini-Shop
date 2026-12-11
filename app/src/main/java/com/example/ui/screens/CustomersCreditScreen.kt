@@ -189,7 +189,7 @@ fun CustomersCreditScreen(
             Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(strings.addCustomer, style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("customer_name_input"))
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(strings.nameLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("customer_name_input"))
                     OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text(strings.phoneLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(strings.addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text(strings.saleNotes) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -281,12 +281,12 @@ fun CustomersCreditScreen(
                         color = if (statement.customer.creditBalanceCents > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                     )
                     HorizontalDivider()
-                    Text("Sales & Credit Invoices", style = MaterialTheme.typography.labelLarge)
+                    Text(strings.invoicesTitle, style = MaterialTheme.typography.labelLarge)
                     if (statement.creditSales.isEmpty()) {
-                        Text("No invoices yet.", style = MaterialTheme.typography.bodyMedium)
+                        Text(strings.noInvoicesYet, style = MaterialTheme.typography.bodyMedium)
                     } else {
                         statement.creditSales.take(20).forEach { sale ->
-                            val dueStr = sale.creditDueDateMs?.let { " • Due ${sdf.format(Date(it))}" } ?: ""
+                            val dueStr = sale.creditDueDateMs?.let { " • ${strings.dueDateLabel} ${sdf.format(Date(it))}" } ?: ""
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
                                     "${sale.receiptNumber} (${sdf.format(Date(sale.createdAt))}$dueStr)",
@@ -301,10 +301,10 @@ fun CustomersCreditScreen(
                         }
                     }
                     HorizontalDivider()
-                    Text("Repayments", style = MaterialTheme.typography.labelLarge)
+                    Text(strings.repaymentsTitle, style = MaterialTheme.typography.labelLarge)
                     val repaymentsOnly = statement.repayments.filter { it.method == "CREDIT_REPAYMENT" }
                     if (repaymentsOnly.isEmpty()) {
-                        Text("No repayments yet.", style = MaterialTheme.typography.bodyMedium)
+                        Text(strings.noRepaymentsYet, style = MaterialTheme.typography.bodyMedium)
                     } else {
                         repaymentsOnly.take(20).forEach { pay ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -3,8 +3,10 @@ package com.example.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,11 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -54,11 +59,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.export.formatMoney
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.i18n.localizePaymentMethod
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.data.local.ReportSnapshot
@@ -96,9 +103,9 @@ fun DashboardScreen(
     val heroGradient = remember {
         Brush.horizontalGradient(
             colors = listOf(
-                Color(0xE80A0D0B),
-                Color(0xC00B5D3A),
-                Color(0x330F7A4D)
+                Color(0xD9071A40),
+                Color(0x990B2A63),
+                Color(0x1A0B2A63)
             )
         )
     }
@@ -115,6 +122,15 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.fen_shop_icon_1796753084439),
+                        contentDescription = strings.appName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = settings.shopName,
@@ -135,71 +151,106 @@ fun DashboardScreen(
                         Icon(Icons.Default.Calculate, contentDescription = strings.calculatorTitle)
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LanguageSelectorPill(
-                        currentLanguage = currentLanguage,
-                        onSelectLanguage = onSelectLanguage
-                    )
-                    ThemeToggleButton(
-                        themeMode = themeMode,
-                        onToggle = onToggleTheme
-                    )
-                    Spacer(Modifier.weight(1f))
-                    RoleStatusChip(role = currentRole, onClick = onRoleChipClick)
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .widthIn(min = maxWidth),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LanguageSelectorPill(
+                                currentLanguage = currentLanguage,
+                                onSelectLanguage = onSelectLanguage
+                            )
+                            ThemeToggleButton(
+                                themeMode = themeMode,
+                                onToggle = onToggleTheme
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        RoleStatusChip(role = currentRole, onClick = onRoleChipClick)
+                    }
                 }
             }
         }
 
         item {
+            val salesText = formatMoney(todaySnapshot?.netSalesCents ?: 0L, cur)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(152.dp)
+                    .heightIn(min = 152.dp)
                     .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_shop_hero_1796410842778),
+                    painter = painterResource(id = R.drawable.fen_shop_hero_1796753068048),
                     contentDescription = strings.appName,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.matchParentSize()
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(heroGradient)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 152.dp)
                         .padding(18.dp),
-                    contentAlignment = Alignment.BottomStart
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.todaySales,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color(0xFFB7F7D4)
+                        Text(
+                            text = strings.todaySales,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFFFD199),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val baseStyle = MaterialTheme.typography.displaySmall.copy(
+                                fontFamily = JetBrainsMono
                             )
+                            val fittedSize = when {
+                                salesText.length > 18 || maxWidth < 250.dp -> 22.sp
+                                salesText.length > 14 -> 26.sp
+                                else -> baseStyle.fontSize
+                            }
                             Text(
-                                text = formatMoney(todaySnapshot?.netSalesCents ?: 0L, cur),
-                                style = MaterialTheme.typography.displaySmall.copy(
-                                    fontFamily = JetBrainsMono
+                                text = salesText,
+                                style = baseStyle.copy(
+                                    fontSize = fittedSize,
+                                    lineHeight = fittedSize * 1.15f
                                 ),
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("hero_today_sales_amount")
                             )
                         }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
                         Button(
                             onClick = { onNavigate(AppRoute.Pos) },
                             modifier = Modifier.testTag("hero_new_sale_button")
                         ) {
                             Icon(Icons.Default.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.newSale)
+                            Text(strings.newSale, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -223,13 +274,49 @@ fun DashboardScreen(
             }
         }
 
+        if ((todaySnapshot?.unresolvedItemsCount ?: 0) > 0) {
+            item {
+                Card(
+                    onClick = { onNavigate(AppRoute.Reports) },
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_reconciliation_alert")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${strings.pendingReconciliationTitle} (${todaySnapshot?.unresolvedItemsCount})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = strings.unresolvedProfitWarning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 KpiCard(
-                    title = strings.todayProfit,
+                    title = if (todaySnapshot?.hasUnresolvedProfit == true) "${strings.todayProfit}*" else strings.todayProfit,
                     value = formatMoney(todaySnapshot?.netProfitCents ?: 0L, cur),
                     icon = Icons.AutoMirrored.Filled.TrendingUp,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -410,12 +497,13 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val saleStatusLabel = if (sale.status == "REFUNDED") strings.saleStatusRefunded else strings.saleStatusCompleted
                             Text(
-                                text = "${sale.receiptNumber} (${sale.status})",
+                                text = "${sale.receiptNumber} ($saleStatusLabel)",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMono)
                             )
                             Text(
-                                text = "$timeStr • ${sale.paymentMethod}",
+                                text = "$timeStr • ${strings.localizePaymentMethod(sale.paymentMethod)}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -461,14 +549,14 @@ private fun QuickActionTile(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(horizontal = 10.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
@@ -476,20 +564,21 @@ private fun QuickActionTile(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(lineHeight = 16.sp),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             if (locked) {
+                val strings = LocalAppStrings.current
                 Icon(
                     imageVector = Icons.Default.Security,
-                    contentDescription = "Owner locked",
+                    contentDescription = strings.ownerLockedDesc,
                     modifier = Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.secondary
                 )

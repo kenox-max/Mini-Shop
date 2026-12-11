@@ -197,12 +197,12 @@ fun SupportScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Cloud support inbox sync active",
+                                    text = "${strings.statusPrefix}: ${strings.statusActiveLabel}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 TextButton(onClick = { showLegacyPortal = !showLegacyPortal }) {
-                                    Text(if (showLegacyPortal) "Hide Portal URL" else "Portal URL")
+                                    Text(if (showLegacyPortal) strings.hidePortalUrlLabel else strings.portalUrlLabel)
                                 }
                             }
                         }
@@ -239,6 +239,27 @@ fun SupportScreen(
                     ) {
                         Text(strings.submitSupportRequest, style = MaterialTheme.typography.titleMedium)
 
+                        val categoryLabel: (String) -> String = { code ->
+                            when (code.uppercase()) {
+                                "COMPLAINT" -> strings.catComplaint
+                                "BUG" -> strings.catBug
+                                "CALCULATION_ERROR" -> strings.catCalcError
+                                "ASSISTANCE" -> strings.catAssistance
+                                "FEATURE_REQUEST" -> strings.catFeatureRequest
+                                "LICENSE" -> strings.catLicense
+                                "BACKUP" -> strings.catBackup
+                                else -> strings.catOther
+                            }
+                        }
+                        val priorityLabel: (String) -> String = { code ->
+                            when (code.uppercase()) {
+                                "LOW" -> strings.priorityLow
+                                "HIGH" -> strings.priorityHigh
+                                "URGENT" -> strings.priorityUrgent
+                                else -> strings.priorityMedium
+                            }
+                        }
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -247,7 +268,7 @@ fun SupportScreen(
                                 FilterChip(
                                     selected = selectedCategory == cat,
                                     onClick = { selectedCategory = cat },
-                                    label = { Text(cat.replace("_", " ")) },
+                                    label = { Text(categoryLabel(cat)) },
                                     modifier = Modifier.testTag("support_cat_$cat")
                                 )
                             }
@@ -262,7 +283,7 @@ fun SupportScreen(
                                 FilterChip(
                                     selected = selectedPriority == prio,
                                     onClick = { selectedPriority = prio },
-                                    label = { Text(prio) },
+                                    label = { Text(priorityLabel(prio)) },
                                     modifier = Modifier.testTag("support_prio_$prio")
                                 )
                             }
@@ -310,7 +331,7 @@ fun SupportScreen(
                                         },
                                         label = { Text(attachmentName.take(20)) },
                                         trailingIcon = {
-                                            Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                            Icon(Icons.Default.Close, contentDescription = strings.removeLabel, modifier = Modifier.size(14.dp))
                                         }
                                     )
                                 }
@@ -373,6 +394,14 @@ fun SupportScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val localizedStatus = when (ticket.status.uppercase()) {
+                            "SUBMITTED" -> strings.ticketStatusSubmitted
+                            "UNDER_REVIEW" -> strings.ticketStatusUnderReview
+                            "AWAITING_USER_RESPONSE" -> strings.ticketStatusAwaitingReply
+                            "SOLVED", "RESOLVED" -> strings.ticketStatusResolved
+                            "CLOSED" -> strings.ticketStatusClosed
+                            else -> ticket.status.replace("_", " ")
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -385,15 +414,33 @@ fun SupportScreen(
                                         Badge { Text(strings.newAdminReplyBadge) }
                                     }
                                 }
+                                val localizedCat = when (ticket.category.uppercase()) {
+                                    "COMPLAINT" -> strings.catComplaint
+                                    "BUG" -> strings.catBug
+                                    "CALCULATION_ERROR" -> strings.catCalcError
+                                    "ASSISTANCE" -> strings.catAssistance
+                                    "FEATURE_REQUEST" -> strings.catFeatureRequest
+                                    "LICENSE" -> strings.catLicense
+                                    "BACKUP" -> strings.catBackup
+                                    "OTHER" -> strings.catOther
+                                    else -> ticket.category.replace("_", " ")
+                                }
+                                val localizedPrio = when (ticket.priority.uppercase()) {
+                                    "LOW" -> strings.priorityLow
+                                    "MEDIUM" -> strings.priorityMedium
+                                    "HIGH" -> strings.priorityHigh
+                                    "URGENT" -> strings.priorityUrgent
+                                    else -> ticket.priority
+                                }
                                 Text(
-                                    text = "${ticket.ticketCode} • ${ticket.category} • ${ticket.priority} • ${dateFormat.format(Date(ticket.updatedAt))}",
+                                    text = "${ticket.ticketCode} • $localizedCat • $localizedPrio • ${dateFormat.format(Date(ticket.updatedAt))}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             AssistChip(
                                 onClick = {},
-                                label = { Text(ticket.status.replace("_", " ")) }
+                                label = { Text(localizedStatus) }
                             )
                         }
 
@@ -458,7 +505,7 @@ fun SupportScreen(
                             ) {
                                 Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Thread (${ticketThread.size})")
+                                Text("${strings.threadLabel} (${ticketThread.size})")
                             }
                             OutlinedButton(
                                 onClick = { onShareTicket(ticket) },
@@ -486,7 +533,7 @@ fun SupportScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (ticketThread.isEmpty()) {
                                     Text(
-                                        "No conversation replies yet.",
+                                        strings.noRepliesYet,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -503,8 +550,9 @@ fun SupportScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(10.dp)) {
+                                                val roleLabel = if (isAdminMsg) strings.adminRoleLabel else strings.userRoleLabel
                                                 Text(
-                                                    text = "${msg.senderName.ifBlank { msg.senderRole }} (${msg.senderRole}) • ${dateFormat.format(Date(msg.createdAt))}",
+                                                    text = "${msg.senderName.ifBlank { roleLabel }} ($roleLabel) • ${dateFormat.format(Date(msg.createdAt))}",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold
                                                 )

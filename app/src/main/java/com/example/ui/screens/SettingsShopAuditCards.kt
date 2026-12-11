@@ -88,6 +88,7 @@ fun ShopProfileSettingsCard(
     var receiptHeader by remember(settings) { mutableStateOf(settings.receiptHeader) }
     var receiptFooter by remember(settings) { mutableStateOf(settings.receiptFooter) }
     var allowNegativeStock by remember(settings) { mutableStateOf(settings.allowNegativeStock) }
+    var allowCashierFlexibleSelling by remember(settings) { mutableStateOf(settings.allowCashierFlexibleSelling) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -176,6 +177,23 @@ fun ShopProfileSettingsCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (settings.referredByAgentName.isNotBlank() || settings.referredByAgentCode.isNotBlank()) {
+                val displayAgent = buildString {
+                    append(settings.referredByAgentName.ifBlank { settings.referredByAgentCode })
+                    if (settings.referredByAgentCode.isNotBlank() && settings.referredByAgentName.isNotBlank()) {
+                        append(" (${settings.referredByAgentCode})")
+                    }
+                }
+                OutlinedTextField(
+                    value = displayAgent,
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = { Text(strings.referringAgentLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = currency,
@@ -198,13 +216,13 @@ fun ShopProfileSettingsCard(
                 FilterChip(
                     selected = costingMethod != "WEIGHTED_AVG",
                     onClick = { costingMethod = "FIFO" },
-                    label = { Text("FIFO") },
+                    label = { Text(strings.fifoLabel) },
                     modifier = Modifier.testTag("costing_fifo_chip")
                 )
                 FilterChip(
                     selected = costingMethod == "WEIGHTED_AVG",
                     onClick = { costingMethod = "WEIGHTED_AVG" },
-                    label = { Text("Weighted Avg") },
+                    label = { Text(strings.weightedAvgLabel) },
                     modifier = Modifier.testTag("costing_wavg_chip")
                 )
             }
@@ -213,13 +231,13 @@ fun ShopProfileSettingsCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Tax Inclusive Pricing", style = MaterialTheme.typography.bodyMedium)
+                Text(strings.taxInclusiveLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Switch(checked = taxInclusive, onCheckedChange = { taxInclusive = it })
             }
             OutlinedTextField(
                 value = receiptHeader,
                 onValueChange = { receiptHeader = it },
-                label = { Text("Receipt Header") },
+                label = { Text(strings.receiptHeaderLabel) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -246,12 +264,28 @@ fun ShopProfileSettingsCard(
                     modifier = Modifier.testTag("allow_negative_stock_switch")
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    strings.allowCashierFlexibleSellingLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = allowCashierFlexibleSelling,
+                    onCheckedChange = { allowCashierFlexibleSelling = it },
+                    modifier = Modifier.testTag("allow_cashier_flexible_switch")
+                )
+            }
             Button(
                 onClick = {
                     val bps = ((taxPercentText.toDoubleOrNull() ?: 0.0) * 100.0).roundToInt().coerceIn(0, 5000)
                     onSaveShopSettings(
                         settings.copy(
-                            shopName = shopName.trim().ifBlank { "Mini Shop" },
+                            shopName = shopName.trim().ifBlank { "Fen Shop" },
                             ownerName = ownerName.trim(),
                             shopType = shopType.trim().ifBlank { "General Store" },
                             city = city.trim(),
@@ -263,6 +297,7 @@ fun ShopProfileSettingsCard(
                             receiptHeader = receiptHeader.trim(),
                             receiptFooter = receiptFooter.trim(),
                             allowNegativeStock = allowNegativeStock,
+                            allowCashierFlexibleSelling = allowCashierFlexibleSelling,
                             costingMethod = costingMethod
                         )
                     )
@@ -302,12 +337,12 @@ fun StaffAndCashiersCard(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Add")
+                    Text(strings.addButton)
                 }
             }
-            Text("Active Cashier: $activeCashierName", style = MaterialTheme.typography.labelLarge)
+            Text("${strings.activeCashierPrefix}: $activeCashierName", style = MaterialTheme.typography.labelLarge)
             if (shopUsers.isEmpty()) {
-                Text("No staff profiles yet.", style = MaterialTheme.typography.bodyMedium)
+                Text(strings.noStaffProfiles, style = MaterialTheme.typography.bodyMedium)
             } else {
                 shopUsers.forEach { user ->
                     Row(
@@ -316,13 +351,15 @@ fun StaffAndCashiersCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val roleLabel = if (user.role == "OWNER") strings.roleOwner else strings.roleCashier
+                            val stateLabel = if (user.isActive) strings.statusActiveLabel else strings.staffDisabledLabel
                             Text(user.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            Text("${user.role} • ${if (user.isActive) "Active" else "Disabled"}", style = MaterialTheme.typography.labelSmall)
+                            Text("$roleLabel • $stateLabel", style = MaterialTheme.typography.labelSmall)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (user.isActive && user.role == "CASHIER") {
                                 OutlinedButton(onClick = { onSelectActiveCashier(user.name) }) {
-                                    Text(if (activeCashierName == user.name) "Selected" else "Use")
+                                    Text(if (activeCashierName == user.name) strings.selectedLabel else strings.useLabel)
                                 }
                             }
                             Switch(
@@ -346,7 +383,7 @@ fun StaffAndCashiersCard(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Name") },
+                        label = { Text(strings.nameLabel) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("staff_name_input")
                     )
@@ -384,7 +421,7 @@ fun AuditLogsCard(auditLogs: List<AuditLogEntity>) {
                 Text(strings.auditLogsTitle, style = MaterialTheme.typography.titleMedium)
             }
             if (auditLogs.isEmpty()) {
-                Text("No sensitive events recorded yet.", style = MaterialTheme.typography.bodyMedium)
+                Text(strings.noAuditLogs, style = MaterialTheme.typography.bodyMedium)
             } else {
                 auditLogs.take(25).forEachIndexed { idx, log ->
                     if (idx > 0) HorizontalDivider()

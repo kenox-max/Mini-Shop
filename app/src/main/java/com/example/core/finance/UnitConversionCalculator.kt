@@ -68,6 +68,66 @@ object UnitConversionCalculator {
         )
     }
 
+    fun calculateFromTotalPurchase(
+        packageQuantity: BigDecimal,
+        piecesPerPackage: BigDecimal,
+        totalPurchaseCostCents: Long,
+        sellingPricePerPieceCents: Long
+    ): PackageConversionResult {
+        val safeQty = if (packageQuantity > BigDecimal.ZERO) packageQuantity else BigDecimal.ZERO
+        val safePiecesPerPkg = if (piecesPerPackage > BigDecimal.ZERO) piecesPerPackage else BigDecimal.ONE
+        val safeTotalCostCents = totalPurchaseCostCents.coerceAtLeast(0L)
+        val safeSellPriceCents = sellingPricePerPieceCents.coerceAtLeast(0L)
+
+        val totalPieces = safeQty.multiply(safePiecesPerPkg)
+        val totalSellingUnitsInt = totalPieces.setScale(0, RoundingMode.HALF_UP).toInt().coerceAtLeast(0)
+
+        val totalCostBd = BigDecimal(safeTotalCostCents)
+        val packageCostCents = if (safeQty > BigDecimal.ZERO) {
+            totalCostBd.divide(safeQty, 0, RoundingMode.HALF_UP).toLong()
+        } else {
+            safeTotalCostCents
+        }
+
+        val exactCostPerPiece = if (totalPieces > BigDecimal.ZERO) {
+            totalCostBd.divide(totalPieces, 6, RoundingMode.HALF_UP)
+        } else {
+            totalCostBd.divide(safePiecesPerPkg, 6, RoundingMode.HALF_UP)
+        }
+        val costPerPieceRounded = exactCostPerPiece.setScale(0, RoundingMode.HALF_UP).toLong()
+
+        val sellPriceBd = BigDecimal(safeSellPriceCents)
+        val exactProfitPerPiece = sellPriceBd.subtract(exactCostPerPiece)
+        val profitPerPieceRounded = exactProfitPerPiece.setScale(0, RoundingMode.HALF_UP).toLong()
+
+        val expectedTotalProfitCents = if (totalPieces > BigDecimal.ZERO) {
+            totalPieces.multiply(sellPriceBd)
+                .subtract(totalCostBd)
+                .setScale(0, RoundingMode.HALF_UP)
+                .toLong()
+        } else {
+            safePiecesPerPkg.multiply(sellPriceBd)
+                .subtract(totalCostBd)
+                .setScale(0, RoundingMode.HALF_UP)
+                .toLong()
+        }
+
+        return PackageConversionResult(
+            packageQuantity = safeQty,
+            piecesPerPackage = safePiecesPerPkg,
+            totalPiecesPurchased = totalPieces.stripTrailingZeros(),
+            totalSellingUnitsRounded = totalSellingUnitsInt,
+            purchasePricePerPackageCents = packageCostCents,
+            totalPurchaseCostCents = safeTotalCostCents,
+            exactCostPerPieceCents = exactCostPerPiece,
+            costPerPieceCentsRounded = costPerPieceRounded,
+            sellingPricePerPieceCents = safeSellPriceCents,
+            exactProfitPerPieceCents = exactProfitPerPiece,
+            profitPerPieceCentsRounded = profitPerPieceRounded,
+            expectedTotalProfitCents = expectedTotalProfitCents
+        )
+    }
+
     fun calculateFromDecimalStrings(
         packageQtyStr: String,
         piecesPerPackageStr: String,
@@ -84,13 +144,38 @@ object UnitConversionCalculator {
         return calculate(qty, ppp, pkgCostCents, sellCents)
     }
 
+    fun calculateFromTotalPurchaseStrings(
+        packageQtyStr: String,
+        piecesPerPackageStr: String,
+        totalPurchasePriceStr: String,
+        sellingPricePerPieceStr: String
+    ): PackageConversionResult? {
+        val qty = packageQtyStr.trim().toBigDecimalOrNull() ?: return null
+        val ppp = piecesPerPackageStr.trim().toBigDecimalOrNull() ?: return null
+        val totalCost = totalPurchasePriceStr.trim().toBigDecimalOrNull() ?: return null
+        val sellPrice = sellingPricePerPieceStr.trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
+        if (qty < BigDecimal.ZERO || ppp <= BigDecimal.ZERO || totalCost < BigDecimal.ZERO) return null
+        val totalCostCents = totalCost.multiply(HUNDRED).setScale(0, RoundingMode.HALF_UP).toLong()
+        val sellCents = sellPrice.multiply(HUNDRED).setScale(0, RoundingMode.HALF_UP).toLong().coerceAtLeast(0L)
+        return calculateFromTotalPurchase(qty, ppp, totalCostCents, sellCents)
+    }
+
     fun parseScaledMilli(value: String, defaultMilli: Long = 1000L): Long {
         val bd = value.trim().toBigDecimalOrNull() ?: return defaultMilli
         if (bd <= BigDecimal.ZERO) return defaultMilli
         return bd.multiply(BigDecimal(1000)).setScale(0, RoundingMode.HALF_UP).toLong().coerceAtLeast(1L)
     }
 
+    fun parseDecimalToMilli(value: String): Long? {
+        val bd = value.trim().toBigDecimalOrNull() ?: return null
+        return bd.multiply(BigDecimal(1000)).setScale(0, RoundingMode.HALF_UP).toLong()
+    }
+
+    fun toCompatInt(scaledMilli: Long): Int =
+        BigDecimal(scaledMilli).divide(BigDecimal(1000), 0, RoundingMode.HALF_UP).toInt()
+
     fun formatScaledMilli(scaledMilli: Long): String {
+        if (scaledMilli == 0L) return "0"
         val bd = BigDecimal(scaledMilli).divide(BigDecimal(1000), 3, RoundingMode.HALF_UP).stripTrailingZeros()
         return bd.toPlainString()
     }

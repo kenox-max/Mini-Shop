@@ -9,6 +9,19 @@ import kotlinx.serialization.Serializable
 
 @Keep
 @IgnoreExtraProperties
+data class CloudAgent(
+    @DocumentId val id: String = "",
+    val agentCode: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val notes: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class CloudUserAccount(
     @DocumentId val id: String = "",
     val email: String = "",
@@ -18,7 +31,13 @@ data class CloudUserAccount(
     val city: String = "",
     val phone: String = "",
     val status: String = "ACTIVE",
+    val statusChangedAt: Timestamp? = null,
+    val statusChangedBy: String = "",
+    val statusReason: String = "",
     val onboardingCompleted: Boolean = false,
+    val referredByAgentId: String = "",
+    val referredByAgentCode: String = "",
+    val referredByAgentName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
     @ServerTimestamp val lastActiveAt: Timestamp? = null
@@ -38,6 +57,9 @@ data class CloudShopProfile(
     val taxRateBps: Int = 0,
     val costingMethod: String = "FIFO",
     val allowNegativeStock: Boolean = false,
+    val referredByAgentId: String = "",
+    val referredByAgentCode: String = "",
+    val referredByAgentName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

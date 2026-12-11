@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,16 +57,21 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.core.export.formatMoney
+import com.example.core.finance.UnitConversionCalculator
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.i18n.MeasurementUnitsCatalog
+import com.example.core.i18n.localizePaymentMethod
 import com.example.core.security.OwnerCredentialType
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.core.security.VerifyPasswordResult
 import com.example.data.local.CompletedSaleReceipt
+import com.example.data.local.ProductEntity
 import com.example.ui.theme.JetBrainsMono
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -96,9 +102,9 @@ fun KpiCard(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 16.sp),
                     color = contentColor.copy(alpha = 0.85f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -109,15 +115,28 @@ fun KpiCard(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge.copy(
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val baseStyle = MaterialTheme.typography.titleLarge.copy(
                     fontFamily = JetBrainsMono,
                     fontWeight = FontWeight.Bold
-                ),
-                color = contentColor,
-                maxLines = 1
-            )
+                )
+                val fittedSize = when {
+                    value.length > 14 || maxWidth < 120.dp -> 14.sp
+                    value.length > 10 -> 17.sp
+                    else -> baseStyle.fontSize
+                }
+                Text(
+                    text = value,
+                    style = baseStyle.copy(
+                        fontSize = fittedSize,
+                        lineHeight = fittedSize * 1.15f
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -151,7 +170,9 @@ fun RoleStatusChip(
             Text(
                 text = if (isOwner) strings.roleOwner else strings.roleCashier,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (isOwner) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                color = if (isOwner) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -186,7 +207,9 @@ fun LanguageSelectorPill(
                 Text(
                     text = currentLanguage.nativeLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -234,7 +257,9 @@ fun ThemeToggleButton(
             Text(
                 text = if (isDark) strings.themeLight else strings.themeDark,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -351,10 +376,13 @@ fun ReceiptPreviewDialog(
     onPrint: () -> Unit,
     onSharePdf: () -> Unit,
     onRefund: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    currentLanguage: AppLanguage = AppLanguage.ENGLISH,
+    products: List<ProductEntity> = emptyList()
 ) {
     val strings = LocalAppStrings.current
     val cur = settings.currency
+    val productsById = remember(products) { products.associateBy { it.id } }
     val dateStr = remember(receipt.sale.createdAt) {
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(receipt.sale.createdAt))
     }
@@ -396,8 +424,9 @@ fun ReceiptPreviewDialog(
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
+                    val saleStatusLabel = if (receipt.sale.status == "REFUNDED") strings.saleStatusRefunded else strings.saleStatusCompleted
                     Text(
-                        text = "#${receipt.sale.receiptNumber}  •  $dateStr • ${receipt.sale.status}",
+                        text = "#${receipt.sale.receiptNumber}  •  $dateStr • $saleStatusLabel",
                         style = MaterialTheme.typography.labelSmall
                     )
                     receipt.sale.customerNameSnapshot?.let {
@@ -408,12 +437,30 @@ fun ReceiptPreviewDialog(
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     receipt.items.forEach { item ->
+                        val unitSym = MeasurementUnitsCatalog.symbolFor(item.sellingUnitId)
+                        val displayName = productsById[item.productId]?.displayName(currentLanguage.code)
+                            ?: item.productNameSnapshot
+                        val lineTitle = when {
+                            !item.isQuantityKnown -> {
+                                val pLabel = item.portionLabel.ifBlank { strings.informalPortionLabel }
+                                "$pLabel • $displayName (${strings.unresolvedSaleBadge})"
+                            }
+                            item.isFlexibleSale -> {
+                                val qtyStr = UnitConversionCalculator.formatScaledMilli(item.quantityMilli)
+                                val portionSuffix = if (item.portionLabel.isNotBlank()) " [${item.portionLabel}]" else ""
+                                "$qtyStr $unitSym $displayName$portionSuffix (${strings.flexibleSaleLabel})"
+                            }
+                            else -> {
+                                val qtyStr = UnitConversionCalculator.formatScaledMilli(item.quantityMilli)
+                                "${qtyStr}x $displayName"
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${item.quantity}x ${item.productNameSnapshot}",
+                                text = lineTitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f)
                             )
@@ -422,6 +469,13 @@ fun ReceiptPreviewDialog(
                                 style = MaterialTheme.typography.labelMedium
                             )
                         }
+                    }
+                    if (receipt.sale.hasUnresolvedItems) {
+                        Text(
+                            text = strings.unresolvedProfitWarning,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -448,7 +502,7 @@ fun ReceiptPreviewDialog(
                         )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(receipt.sale.paymentMethod, style = MaterialTheme.typography.labelSmall)
+                        Text(strings.localizePaymentMethod(receipt.sale.paymentMethod), style = MaterialTheme.typography.labelSmall)
                         Text(
                             "${strings.paidAmount}: ${formatMoney(receipt.sale.paidCents, cur)}",
                             style = MaterialTheme.typography.labelSmall
@@ -456,7 +510,7 @@ fun ReceiptPreviewDialog(
                     }
                     receipt.payments.forEach { leg ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("  • ${leg.method}", style = MaterialTheme.typography.labelSmall)
+                            Text("  • ${strings.localizePaymentMethod(leg.method)}", style = MaterialTheme.typography.labelSmall)
                             Text(formatMoney(leg.amountCents, cur), style = MaterialTheme.typography.labelSmall)
                         }
                     }

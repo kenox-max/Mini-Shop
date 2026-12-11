@@ -33,7 +33,7 @@ enum class OwnerCredentialType {
 
 @Serializable
 data class ShopSettings(
-    val shopName: String = "Mini Shop",
+    val shopName: String = "Fen Shop",
     val ownerName: String = "",
     val ownerEmail: String = "",
     val shopType: String = "General Store",
@@ -46,8 +46,12 @@ data class ShopSettings(
     val receiptHeader: String = "",
     val receiptFooter: String = "Thank you for shopping with us!",
     val allowNegativeStock: Boolean = false,
+    val allowCashierFlexibleSelling: Boolean = false,
     val costingMethod: String = "FIFO", // FIFO or WEIGHTED_AVG
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val referredByAgentId: String = "",
+    val referredByAgentCode: String = "",
+    val referredByAgentName: String = ""
 )
 
 data class PasswordStrengthResult(
@@ -295,7 +299,7 @@ class OwnerSecurityService(
 
     fun saveShopSettings(settings: ShopSettings) {
         val cleaned = settings.copy(
-            shopName = settings.shopName.trim().ifBlank { "Mini Shop" },
+            shopName = settings.shopName.trim().ifBlank { "Fen Shop" },
             currency = settings.currency.trim().ifBlank { "ETB" },
             taxRateBps = settings.taxRateBps.coerceIn(0, 5000)
         )

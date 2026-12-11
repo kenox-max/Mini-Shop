@@ -348,7 +348,7 @@ fun CalculatorDialog(
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Filled.Backspace,
-                                                contentDescription = "Backspace",
+                                                contentDescription = strings.backspaceDesc,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }

@@ -23,3 +23,13 @@
 
 # Room Entities & DAOs
 -keep class com.example.data.local.** { *; }
+
+# ViewModel reflective instantiation by ViewModelProvider
+-keepclassmembers class * extends androidx.lifecycle.AndroidViewModel {
+    public <init>(android.app.Application);
+}
+-keepclassmembers class * extends androidx.lifecycle.ViewModel {
+    public <init>();
+}
+-keep class com.example.ui.MiniShopViewModel { *; }
+

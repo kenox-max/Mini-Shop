@@ -17,6 +17,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isActiveAccount() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function isProtectedAdminUser(uid) {
+      return exists(/databases/$(database)/documents/admins/$(uid)) ||
+        resource.data.email == 'lako65582@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
@@ -40,6 +50,38 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    // Authorized distribution agents for referral attribution
+    match /agents/{agentId} {
+      allow get: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow list: if isAdmin() || (isSignedIn() && isActiveAccount());
+
+      allow create: if isAdmin() && isValidId(agentId) &&
+        request.resource.data.keys().hasOnly([
+          'agentCode', 'name', 'phone', 'notes', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(request.resource.data.agentCode, 32) &&
+        isNonEmptyStr(request.resource.data.name, 120) &&
+        (!('phone' in request.resource.data) || isOptStr(request.resource.data.phone, 40)) &&
+        (!('notes' in request.resource.data) || isOptStr(request.resource.data.notes, 500)) &&
+        request.resource.data.active is bool &&
+        isSafeTimestamp(request.resource.data.createdAt) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+
+      allow update: if isAdmin() && isValidId(agentId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'agentCode', 'name', 'phone', 'notes', 'active', 'updatedAt'
+        ]) &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        isNonEmptyStr(request.resource.data.agentCode, 32) &&
+        isNonEmptyStr(request.resource.data.name, 120) &&
+        (!('phone' in request.resource.data) || isOptStr(request.resource.data.phone, 40)) &&
+        (!('notes' in request.resource.data) || isOptStr(request.resource.data.notes, 500)) &&
+        request.resource.data.active is bool &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+
+      allow delete: if isAdmin();
+    }
+
     // Registered user & owner accounts
     match /users/{uid} {
       allow get: if isOwner(uid) || isAdmin();
@@ -51,6 +93,7 @@ service cloud.firestore {
           request.resource.data.keys().hasOnly([
             'email', 'ownerName', 'shopName', 'shopType', 'city',
             'phone', 'status', 'onboardingCompleted',
+            'referredByAgentId', 'referredByAgentCode', 'referredByAgentName',
             'createdAt', 'updatedAt', 'lastActiveAt'
           ]) &&
           isNonEmptyStr(request.resource.data.email, 200) &&
@@ -60,6 +103,9 @@ service cloud.firestore {
           isOptStr(request.resource.data.shopType, 80) &&
           isOptStr(request.resource.data.city, 120) &&
           (!('phone' in request.resource.data) || isOptStr(request.resource.data.phone, 40)) &&
+          (!('referredByAgentId' in request.resource.data) || isOptStr(request.resource.data.referredByAgentId, 128)) &&
+          (!('referredByAgentCode' in request.resource.data) || isOptStr(request.resource.data.referredByAgentCode, 64)) &&
+          (!('referredByAgentName' in request.resource.data) || isOptStr(request.resource.data.referredByAgentName, 120)) &&
           request.resource.data.status == 'ACTIVE' &&
           request.resource.data.onboardingCompleted is bool &&
           isSafeTimestamp(request.resource.data.createdAt) &&
@@ -68,12 +114,31 @@ service cloud.firestore {
         )
       );
 
-      allow update: if isAdmin() || (
+      allow update: if (
+        isAdmin() &&
+        request.resource.data.status in ['ACTIVE', 'INACTIVE', 'SUSPENDED'] &&
+        (!isProtectedAdminUser(uid) || request.resource.data.status == 'ACTIVE') &&
+        (!('statusReason' in request.resource.data) || isOptStr(request.resource.data.statusReason, 300)) &&
+        (!('statusChangedBy' in request.resource.data) || isOptStr(request.resource.data.statusChangedBy, 200)) &&
+        isSafeTimestamp(request.resource.data.updatedAt)
+      ) || (
         isOwner(uid) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'ownerName', 'shopName', 'shopType', 'city', 'phone',
-          'onboardingCompleted', 'updatedAt', 'lastActiveAt'
-        ]) &&
+        isActiveAccount() &&
+        (
+          (
+            resource.data.onboardingCompleted != true &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'ownerName', 'shopName', 'shopType', 'city', 'phone',
+              'onboardingCompleted',
+              'referredByAgentId', 'referredByAgentCode', 'referredByAgentName',
+              'updatedAt', 'lastActiveAt'
+            ])
+          ) ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'ownerName', 'shopName', 'shopType', 'city', 'phone',
+            'onboardingCompleted', 'updatedAt', 'lastActiveAt'
+          ])
+        ) &&
         request.resource.data.email == resource.data.email &&
         request.resource.data.status == resource.data.status &&
         request.resource.data.createdAt == resource.data.createdAt &&
@@ -82,6 +147,9 @@ service cloud.firestore {
         isNonEmptyStr(request.resource.data.shopType, 80) &&
         isNonEmptyStr(request.resource.data.city, 120) &&
         (!('phone' in request.resource.data) || isOptStr(request.resource.data.phone, 40)) &&
+        (!('referredByAgentId' in request.resource.data) || isOptStr(request.resource.data.referredByAgentId, 128)) &&
+        (!('referredByAgentCode' in request.resource.data) || isOptStr(request.resource.data.referredByAgentCode, 64)) &&
+        (!('referredByAgentName' in request.resource.data) || isOptStr(request.resource.data.referredByAgentName, 120)) &&
         request.resource.data.onboardingCompleted is bool &&
         isSafeTimestamp(request.resource.data.updatedAt) &&
         isSafeTimestamp(request.resource.data.lastActiveAt)
@@ -92,14 +160,16 @@ service cloud.firestore {
 
     // Shop profiles (1:1 with user uid)
     match /shop_profiles/{shopId} {
-      allow get: if isOwner(shopId) || isAdmin();
+      allow get: if isAdmin() || (isOwner(shopId) && isActiveAccount());
       allow list: if isAdmin();
 
-      allow create: if isValidId(shopId) && (isOwner(shopId) || isAdmin()) &&
+      allow create: if isValidId(shopId) && (isAdmin() || (isOwner(shopId) && isActiveAccount())) &&
         request.resource.data.keys().hasOnly([
           'userId', 'shopName', 'ownerName', 'shopType', 'city',
           'phone', 'currency', 'taxRateBps', 'costingMethod',
-          'allowNegativeStock', 'createdAt', 'updatedAt'
+          'allowNegativeStock',
+          'referredByAgentId', 'referredByAgentCode', 'referredByAgentName',
+          'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.userId == shopId &&
         isNonEmptyStr(request.resource.data.shopName, 120) &&
@@ -113,10 +183,13 @@ service cloud.firestore {
         request.resource.data.taxRateBps <= 5000 &&
         request.resource.data.costingMethod in ['FIFO', 'WEIGHTED_AVG'] &&
         request.resource.data.allowNegativeStock is bool &&
+        (!('referredByAgentId' in request.resource.data) || isOptStr(request.resource.data.referredByAgentId, 128)) &&
+        (!('referredByAgentCode' in request.resource.data) || isOptStr(request.resource.data.referredByAgentCode, 64)) &&
+        (!('referredByAgentName' in request.resource.data) || isOptStr(request.resource.data.referredByAgentName, 120)) &&
         isSafeTimestamp(request.resource.data.createdAt) &&
         isSafeTimestamp(request.resource.data.updatedAt);
 
-      allow update: if (isOwner(shopId) || isAdmin()) &&
+      allow update: if (isAdmin() || (isOwner(shopId) && isActiveAccount())) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'shopName', 'ownerName', 'shopType', 'city',
           'phone', 'currency', 'taxRateBps', 'costingMethod',
@@ -135,7 +208,8 @@ service cloud.firestore {
 
     // Selectable shop categories
     match /shop_types/{typeId} {
-      allow read: if isSignedIn();
+      allow get: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow list: if isAdmin() || (isSignedIn() && isActiveAccount());
       allow create, update: if isAdmin() && isValidId(typeId) &&
         request.resource.data.keys().hasOnly(['name', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
         isNonEmptyStr(request.resource.data.name, 80) &&
@@ -147,7 +221,8 @@ service cloud.firestore {
 
     // Centralized multilingual measurement units
     match /measurement_units/{unitId} {
-      allow read: if isSignedIn();
+      allow get: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow list: if isAdmin() || (isSignedIn() && isActiveAccount());
       allow create, update: if isAdmin() && isValidId(unitId) &&
         request.resource.data.keys().hasOnly([
           'unitId', 'nameEn', 'nameAm', 'nameOm', 'symbol',
@@ -166,7 +241,8 @@ service cloud.firestore {
 
     // Contact Us & Social Media configuration
     match /app_config/{configId} {
-      allow read: if isSignedIn();
+      allow get: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow list: if isAdmin() || (isSignedIn() && isActiveAccount());
       allow create, update: if isAdmin() && isValidId(configId) &&
         request.resource.data.keys().hasOnly([
           'officialEmail', 'supportPhone', 'websiteUrl', 'telegramUrl',
@@ -188,10 +264,10 @@ service cloud.firestore {
 
     // Complaint & support tickets
     match /complaints/{ticketId} {
-      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid && isActiveAccount());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid && isActiveAccount());
 
-      allow create: if isSignedIn() && isValidId(ticketId) &&
+      allow create: if isSignedIn() && isActiveAccount() && isValidId(ticketId) &&
         request.resource.data.keys().hasOnly([
           'ticketCode', 'userId', 'userEmail', 'shopName', 'deviceId',
           'category', 'subject', 'description',
@@ -228,6 +304,7 @@ service cloud.firestore {
         isSafeTimestamp(request.resource.data.updatedAt)
       ) || (
         isSignedIn() &&
+        isActiveAccount() &&
         resource.data.userId == request.auth.uid &&
         resource.data.status != 'CLOSED' &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -243,11 +320,13 @@ service cloud.firestore {
       allow delete: if isAdmin();
 
       match /messages/{messageId} {
-        allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+        allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid && isActiveAccount());
+        allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid && isActiveAccount());
 
         allow create: if isValidId(messageId) && (
           isAdmin() || (
             isSignedIn() &&
+            isActiveAccount() &&
             request.resource.data.keys().hasOnly([
               'ticketId', 'userId', 'senderId', 'senderName',
               'senderRole', 'body', 'createdAt'

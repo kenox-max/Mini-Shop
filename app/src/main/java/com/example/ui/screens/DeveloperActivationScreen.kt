@@ -173,7 +173,7 @@ fun DeveloperActivationScreen(
                             IconButton(onClick = { showPassword = !showPassword }) {
                                 Icon(
                                     imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                    contentDescription = if (showPassword) strings.hidePasswordDesc else strings.showPasswordDesc
                                 )
                             }
                         },

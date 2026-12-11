@@ -67,12 +67,18 @@ data class ProductEntity(
     val costPriceCents: Long,
     val sellPriceCents: Long,
     val stockQty: Int,
+    @ColumnInfo(defaultValue = "0")
+    val stockQtyMilli: Long = stockQty.toLong() * 1000L,
     val lowStockThreshold: Int = 5,
     val unit: String = "piece",
     @ColumnInfo(defaultValue = "package")
     val purchaseUnitId: String = "package",
     @ColumnInfo(defaultValue = "1000")
     val piecesPerPackageScaled: Long = 1000L, // milli-scale: 1000 = 1.0, 24000 = 24.0
+    @ColumnInfo(defaultValue = "")
+    val defaultPortionLabel: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val defaultPortionQtyMilli: Long = 0L,
     val expiryDateMs: Long? = null,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
@@ -83,6 +89,8 @@ data class ProductEntity(
         "om" -> nameOm.ifBlank { name }
         else -> nameEn.ifBlank { name }
     }
+
+    fun isLowStock(): Boolean = stockQtyMilli <= lowStockThreshold.toLong() * 1000L
 }
 
 @Serializable
@@ -98,6 +106,10 @@ data class InventoryLotEntity(
     val conversionFactorScaled: Long = 1000L,
     val originalQtyUnits: Int,
     val remainingQtyUnits: Int,
+    @ColumnInfo(defaultValue = "0")
+    val originalQtyMilli: Long = originalQtyUnits.toLong() * 1000L,
+    @ColumnInfo(defaultValue = "0")
+    val remainingQtyMilli: Long = remainingQtyUnits.toLong() * 1000L,
     val unitCostCents: Long,
     val totalCostCents: Long,
     val sellingPriceAtPurchaseCents: Long = 0L,
@@ -134,6 +146,14 @@ data class SaleEntity(
     val refundedAt: Long? = null,
     @ColumnInfo(defaultValue = "")
     val refundReason: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val hasFlexibleItems: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val hasManualPriceOverride: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val hasUnresolvedItems: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val profitCalculable: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -154,7 +174,30 @@ data class SaleItemEntity(
     @ColumnInfo(defaultValue = "piece")
     val sellingUnitId: String = "piece",
     @ColumnInfo(defaultValue = "FIFO")
-    val costingMethod: String = "FIFO"
+    val costingMethod: String = "FIFO",
+    @ColumnInfo(defaultValue = "0")
+    val quantityMilli: Long = quantity.toLong() * 1000L,
+    @ColumnInfo(defaultValue = "0")
+    val standardUnitPriceCentsSnapshot: Long = unitPriceCentsSnapshot,
+    @ColumnInfo(defaultValue = "0")
+    val lineCostCents: Long = unitCostCentsSnapshot * quantity,
+    @ColumnInfo(defaultValue = "0")
+    val isFlexibleSale: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val isManualPriceOverride: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val isQuantityKnown: Boolean = true,
+    @ColumnInfo(defaultValue = "")
+    val portionLabel: String = "",
+    @ColumnInfo(defaultValue = "1")
+    val costCalculable: Boolean = true,
+    @ColumnInfo(defaultValue = "1")
+    val profitCalculable: Boolean = true,
+    @ColumnInfo(defaultValue = "RESOLVED")
+    val reconciliationStatus: String = "RESOLVED",
+    val reconciledAt: Long? = null,
+    @ColumnInfo(defaultValue = "")
+    val reconciledBy: String = ""
 )
 
 @Serializable
@@ -191,7 +234,11 @@ data class StockMovementEntity(
     val productNameSnapshot: String,
     val deltaQty: Int,
     val balanceAfter: Int,
-    val reason: String, // SALE, REFUND, ADJUSTMENT_ADD, ADJUSTMENT_REMOVE, PURCHASE_RECEIVE, BACKUP_RESTORE
+    @ColumnInfo(defaultValue = "0")
+    val deltaQtyMilli: Long = deltaQty.toLong() * 1000L,
+    @ColumnInfo(defaultValue = "0")
+    val balanceAfterMilli: Long = balanceAfter.toLong() * 1000L,
+    val reason: String, // SALE, REFUND, ADJUSTMENT_ADD, ADJUSTMENT_REMOVE, PURCHASE_RECEIVE, BACKUP_RESTORE, FLEXIBLE_RECONCILIATION
     val referenceId: String = "",
     val actorRole: String = "OWNER",
     val note: String = "",
@@ -363,8 +410,8 @@ data class ComplaintMessageEntity(
 @Serializable
 data class MiniShopBackupPayload(
     val formatVersion: Int = 3,
-    val schemaVersion: Int = 7,
-    val shopName: String = "Mini Shop",
+    val schemaVersion: Int = 8,
+    val shopName: String = "Fen Shop",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val categories: List<CategoryEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),

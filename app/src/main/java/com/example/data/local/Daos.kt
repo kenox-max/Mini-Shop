@@ -93,11 +93,11 @@ interface ProductDao {
     @Update
     suspend fun update(product: ProductEntity)
 
-    @Query("UPDATE products SET stockQty = :newQty, updatedAt = :updatedAt WHERE id = :productId")
-    suspend fun updateStock(productId: Long, newQty: Int, updatedAt: Long)
+    @Query("UPDATE products SET stockQty = :newQty, stockQtyMilli = :newQtyMilli, updatedAt = :updatedAt WHERE id = :productId")
+    suspend fun updateStock(productId: Long, newQty: Int, newQtyMilli: Long, updatedAt: Long)
 
-    @Query("UPDATE products SET stockQty = :newQty, costPriceCents = :newCostCents, updatedAt = :updatedAt WHERE id = :productId")
-    suspend fun updateStockAndCost(productId: Long, newQty: Int, newCostCents: Long, updatedAt: Long)
+    @Query("UPDATE products SET stockQty = :newQty, stockQtyMilli = :newQtyMilli, costPriceCents = :newCostCents, updatedAt = :updatedAt WHERE id = :productId")
+    suspend fun updateStockAndCost(productId: Long, newQty: Int, newQtyMilli: Long, newCostCents: Long, updatedAt: Long)
 
     @Query("UPDATE products SET isActive = :isActive, updatedAt = :updatedAt WHERE id = :productId")
     suspend fun setActive(productId: Long, isActive: Boolean, updatedAt: Long)
@@ -108,10 +108,10 @@ interface ProductDao {
 
 @Dao
 interface InventoryLotDao {
-    @Query("SELECT * FROM inventory_lots WHERE productId = :productId AND remainingQtyUnits > 0 ORDER BY createdAt ASC, id ASC")
+    @Query("SELECT * FROM inventory_lots WHERE productId = :productId AND remainingQtyMilli > 0 ORDER BY createdAt ASC, id ASC")
     suspend fun getAvailableLotsForProduct(productId: Long): List<InventoryLotEntity>
 
-    @Query("SELECT * FROM inventory_lots WHERE remainingQtyUnits > 0 ORDER BY createdAt ASC")
+    @Query("SELECT * FROM inventory_lots WHERE remainingQtyMilli > 0 ORDER BY createdAt ASC")
     suspend fun getAllOpenLots(): List<InventoryLotEntity>
 
     @Query("SELECT * FROM inventory_lots ORDER BY createdAt DESC")
@@ -123,8 +123,8 @@ interface InventoryLotDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<InventoryLotEntity>)
 
-    @Query("UPDATE inventory_lots SET remainingQtyUnits = :remaining WHERE id = :lotId")
-    suspend fun updateRemaining(lotId: Long, remaining: Int)
+    @Query("UPDATE inventory_lots SET remainingQtyUnits = :remaining, remainingQtyMilli = :remainingMilli WHERE id = :lotId")
+    suspend fun updateRemaining(lotId: Long, remaining: Int, remainingMilli: Long)
 
     @Query("DELETE FROM inventory_lots")
     suspend fun deleteAll()
@@ -168,14 +168,34 @@ interface SaleDao {
     @Query("SELECT * FROM sale_items WHERE saleId = :saleId")
     suspend fun getItemsForSale(saleId: Long): List<SaleItemEntity>
 
+    @Query("SELECT * FROM sale_items WHERE id = :itemId LIMIT 1")
+    suspend fun getSaleItemById(itemId: Long): SaleItemEntity?
+
     @Query("SELECT * FROM sale_items")
     suspend fun getAllSaleItems(): List<SaleItemEntity>
 
     @Query("SELECT si.* FROM sale_items si INNER JOIN sales s ON si.saleId = s.id WHERE s.status = 'COMPLETED' AND s.createdAt BETWEEN :startMs AND :endMs")
     suspend fun getCompletedSaleItemsBetween(startMs: Long, endMs: Long): List<SaleItemEntity>
 
+    @Query(
+        """
+        SELECT si.id AS saleItemId, si.saleId AS saleId, s.receiptNumber AS receiptNumber, s.createdAt AS saleCreatedAt,
+               s.cashierName AS cashierName, si.productId AS productId, si.productNameSnapshot AS productName,
+               si.sellingUnitId AS sellingUnitId, si.lineTotalCents AS lineTotalCents,
+               si.portionLabel AS portionLabel, si.reconciliationStatus AS reconciliationStatus
+        FROM sale_items si
+        INNER JOIN sales s ON si.saleId = s.id
+        WHERE s.status = 'COMPLETED' AND si.reconciliationStatus = 'NEEDS_RECONCILIATION'
+        ORDER BY s.createdAt DESC, si.id DESC
+        """
+    )
+    fun observePendingReconciliationItems(): Flow<List<PendingReconciliationItem>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSaleItems(items: List<SaleItemEntity>)
+
+    @Update
+    suspend fun updateSaleItem(item: SaleItemEntity)
 
     @Query("DELETE FROM sale_items")
     suspend fun deleteAllSaleItems()
@@ -183,6 +203,20 @@ interface SaleDao {
     @Query("DELETE FROM sales")
     suspend fun deleteAllSales()
 }
+
+data class PendingReconciliationItem(
+    val saleItemId: Long,
+    val saleId: Long,
+    val receiptNumber: String,
+    val saleCreatedAt: Long,
+    val cashierName: String,
+    val productId: Long,
+    val productName: String,
+    val sellingUnitId: String,
+    val lineTotalCents: Long,
+    val portionLabel: String,
+    val reconciliationStatus: String
+)
 
 @Dao
 interface PaymentDao {
@@ -218,6 +252,9 @@ interface StockMovementDao {
 
     @Query("SELECT * FROM stock_movements ORDER BY createdAt DESC")
     suspend fun getAll(): List<StockMovementEntity>
+
+    @Query("SELECT * FROM stock_movements WHERE createdAt BETWEEN :startMs AND :endMs ORDER BY createdAt DESC")
+    suspend fun getBetween(startMs: Long, endMs: Long): List<StockMovementEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(movement: StockMovementEntity): Long

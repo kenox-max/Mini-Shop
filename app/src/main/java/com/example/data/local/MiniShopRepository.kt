@@ -12,7 +12,12 @@ import java.util.UUID
 
 data class CartRequestItem(
     val productId: Long,
-    val quantity: Int
+    val quantity: Int = 1,
+    val quantityMilli: Long? = quantity.toLong() * 1000L,
+    val isFlexibleSale: Boolean = false,
+    val customTotalPriceCents: Long? = null,
+    val isQuantityKnown: Boolean = true,
+    val portionLabel: String = ""
 )
 
 data class PaymentLeg(
@@ -40,10 +45,16 @@ data class ProductProfitSummary(
     val productName: String,
     val unitsSold: Int,
     val revenueCents: Long,
-    val cogsCents: Long
+    val cogsCents: Long,
+    val sellingUnitId: String = "piece",
+    val unitsSoldMilli: Long = unitsSold.toLong() * 1000L,
+    val unresolvedRevenueCents: Long = 0L,
+    val unresolvedCount: Int = 0
 ) {
-    val profitCents: Long get() = revenueCents - cogsCents
-    val marginPercent: Double get() = if (revenueCents > 0) (profitCents * 100.0) / revenueCents else 0.0
+    val calculableRevenueCents: Long get() = (revenueCents - unresolvedRevenueCents).coerceAtLeast(0L)
+    val profitCents: Long get() = calculableRevenueCents - cogsCents
+    val marginPercent: Double get() = if (calculableRevenueCents > 0) (profitCents * 100.0) / calculableRevenueCents else 0.0
+    val isProfitComplete: Boolean get() = unresolvedCount == 0
 }
 
 data class ExpenseCategorySummary(
@@ -77,7 +88,7 @@ data class ReportSnapshot(
     val taxCollectedCents: Long,
     val netSalesCents: Long,
     val cogsCents: Long,
-    val grossProfitCents: Long, // Realized gross profit from completed sales net of discounts/tax/refunds
+    val grossProfitCents: Long, // Realized gross profit from cost-resolved sales net of discounts/tax/refunds
     val expensesCents: Long,
     val netProfitCents: Long,   // Realized net profit (realized gross profit - operating expenses)
     val expectedInventoryProfitCents: Long = 0L, // Potential unrealized profit from active stock lots/inventory
@@ -97,11 +108,31 @@ data class ReportSnapshot(
     val productProfits: List<ProductProfitSummary>,
     val expenseByCategory: List<ExpenseCategorySummary>,
     val lowStockProducts: List<ProductEntity>,
-    val expiringProducts: List<ProductEntity>
-)
+    val expiringProducts: List<ProductEntity>,
+    val normalSalesRevenueCents: Long = 0L,
+    val flexibleSalesRevenueCents: Long = 0L,
+    val flexibleSalesCount: Int = 0,
+    val manualPriceOverrideCount: Int = 0,
+    val unresolvedSalesCount: Int = 0,
+    val unresolvedItemsCount: Int = 0,
+    val unresolvedRevenueCents: Long = 0L,
+    val stockMovementsCount: Int = 0,
+    val stockInMilli: Long = 0L,
+    val stockOutMilli: Long = 0L,
+    val recentMovements: List<StockMovementEntity> = emptyList()
+) {
+    val hasUnresolvedProfit: Boolean get() = unresolvedItemsCount > 0
+}
 
-class InsufficientStockException(val productName: String, val available: Int, val requested: Int) :
-    IllegalStateException("Insufficient stock for $productName: available=$available, requested=$requested")
+class InsufficientStockException(
+    val productName: String,
+    val available: Int,
+    val requested: Int,
+    val availableMilli: Long = available.toLong() * 1000L,
+    val requestedMilli: Long = requested.toLong() * 1000L
+) : IllegalStateException(
+    "Insufficient stock for $productName: available=${UnitConversionCalculator.formatScaledMilli(availableMilli)}, requested=${UnitConversionCalculator.formatScaledMilli(requestedMilli)}"
+)
 
 class MiniShopRepository(private val db: MiniShopDatabase) {
     private val categoryDao = db.categoryDao()
@@ -140,6 +171,7 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
     val supportTickets: Flow<List<SupportTicketEntity>> = supportTicketDao.observeAll()
     val unreadSupportCount: Flow<Int> = supportTicketDao.observeUnreadReplyCount()
     val complaintMessages: Flow<List<ComplaintMessageEntity>> = supportTicketDao.observeAllMessages()
+    val pendingReconciliationItems: Flow<List<PendingReconciliationItem>> = saleDao.observePendingReconciliationItems()
 
     suspend fun ensureDefaultCatalogsSeeded() {
         val existingUnits = measurementUnitDao.getAll()
@@ -238,7 +270,12 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
     suspend fun upsertProduct(product: ProductEntity, actorRole: String = "OWNER"): Long {
         require(product.name.isNotBlank()) { "Product name required" }
         require(product.costPriceCents >= 0 && product.sellPriceCents >= 0) { "Prices cannot be negative" }
-        require(product.stockQty >= 0) { "Stock cannot be negative" }
+        val effectiveStockMilli = if (product.stockQtyMilli == 0L && product.stockQty != 0) {
+            product.stockQty.toLong() * 1000L
+        } else {
+            product.stockQtyMilli
+        }
+        require(effectiveStockMilli >= 0L) { "Stock cannot be negative" }
         val existingUnits = measurementUnitDao.getAll().map {
             com.example.core.i18n.LocalizedUnitSpec(
                 unitId = it.unitId,
@@ -251,29 +288,43 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         }
         val normalizedSellingUnit = MeasurementUnitsCatalog.normalizeToUnitId(product.unit, existingUnits)
         val normalizedPurchaseUnit = MeasurementUnitsCatalog.normalizeToUnitId(product.purchaseUnitId, existingUnits)
-        val safeConversion = product.piecesPerPackageScaled.coerceAtLeast(1L)
+        val safeConversion = if (normalizedPurchaseUnit.equals(normalizedSellingUnit, ignoreCase = true)) {
+            1000L
+        } else {
+            product.piecesPerPackageScaled.coerceAtLeast(1L)
+        }
 
         return db.withTransaction {
             val existing = if (product.id > 0) productDao.getById(product.id) else null
             val now = System.currentTimeMillis()
             val prepared = product.copy(
+                stockQty = UnitConversionCalculator.toCompatInt(effectiveStockMilli),
+                stockQtyMilli = effectiveStockMilli,
                 unit = normalizedSellingUnit,
                 purchaseUnitId = normalizedPurchaseUnit,
                 piecesPerPackageScaled = safeConversion,
+                defaultPortionLabel = product.defaultPortionLabel.trim(),
+                defaultPortionQtyMilli = product.defaultPortionQtyMilli.coerceAtLeast(0L),
                 updatedAt = now
             )
             val savedId = productDao.upsert(prepared)
-            if (existing == null && prepared.stockQty > 0) {
+            if (existing == null && effectiveStockMilli > 0L) {
+                val totalCostCents = BigDecimal(prepared.costPriceCents)
+                    .multiply(BigDecimal(effectiveStockMilli))
+                    .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                    .toLong()
                 inventoryLotDao.insert(
                     InventoryLotEntity(
                         productId = savedId,
                         purchaseId = null,
-                        purchaseUnitId = normalizedSellingUnit,
-                        conversionFactorScaled = 1000L,
-                        originalQtyUnits = prepared.stockQty,
-                        remainingQtyUnits = prepared.stockQty,
+                        purchaseUnitId = normalizedPurchaseUnit,
+                        conversionFactorScaled = safeConversion,
+                        originalQtyUnits = UnitConversionCalculator.toCompatInt(effectiveStockMilli),
+                        remainingQtyUnits = UnitConversionCalculator.toCompatInt(effectiveStockMilli),
+                        originalQtyMilli = effectiveStockMilli,
+                        remainingQtyMilli = effectiveStockMilli,
                         unitCostCents = prepared.costPriceCents,
-                        totalCostCents = prepared.costPriceCents * prepared.stockQty,
+                        totalCostCents = totalCostCents,
                         sellingPriceAtPurchaseCents = prepared.sellPriceCents,
                         createdAt = now
                     )
@@ -333,40 +384,75 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         reasonLabel: String = if (deltaQty > 0) "ADJUSTMENT_ADD" else "ADJUSTMENT_REMOVE",
         allowNegativeStock: Boolean = false
     ) {
-        require(deltaQty != 0) { "Adjustment quantity must be non-zero" }
+        adjustStockMilli(
+            productId = productId,
+            deltaQtyMilli = deltaQty.toLong() * 1000L,
+            actorRole = actorRole,
+            note = note,
+            reasonLabel = reasonLabel,
+            allowNegativeStock = allowNegativeStock
+        )
+    }
+
+    suspend fun adjustStockMilli(
+        productId: Long,
+        deltaQtyMilli: Long,
+        actorRole: String,
+        note: String,
+        reasonLabel: String = if (deltaQtyMilli > 0L) "ADJUSTMENT_ADD" else "ADJUSTMENT_REMOVE",
+        allowNegativeStock: Boolean = false
+    ) {
+        require(deltaQtyMilli != 0L) { "Adjustment quantity must be non-zero" }
         db.withTransaction {
             val product = productDao.getById(productId)
                 ?: throw IllegalArgumentException("Product not found")
-            val nextQty = product.stockQty + deltaQty
-            if (nextQty < 0 && !allowNegativeStock) {
-                throw InsufficientStockException(product.name, product.stockQty, -deltaQty)
+            val nextMilli = product.stockQtyMilli + deltaQtyMilli
+            if (nextMilli < 0L && !allowNegativeStock) {
+                throw InsufficientStockException(
+                    productName = product.name,
+                    available = product.stockQty,
+                    requested = UnitConversionCalculator.toCompatInt(-deltaQtyMilli),
+                    availableMilli = product.stockQtyMilli,
+                    requestedMilli = -deltaQtyMilli
+                )
             }
+            val nextCompat = UnitConversionCalculator.toCompatInt(nextMilli)
             val now = System.currentTimeMillis()
-            productDao.updateStock(productId, nextQty, now)
-            if (deltaQty > 0) {
+            productDao.updateStock(productId, nextCompat, nextMilli, now)
+            if (deltaQtyMilli > 0L) {
+                val deltaCompat = UnitConversionCalculator.toCompatInt(deltaQtyMilli)
+                val lotTotalCost = BigDecimal(product.costPriceCents)
+                    .multiply(BigDecimal(deltaQtyMilli))
+                    .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                    .toLong()
                 inventoryLotDao.insert(
                     InventoryLotEntity(
                         productId = productId,
                         purchaseId = null,
                         purchaseUnitId = product.unit,
                         conversionFactorScaled = 1000L,
-                        originalQtyUnits = deltaQty,
-                        remainingQtyUnits = deltaQty,
+                        originalQtyUnits = deltaCompat,
+                        remainingQtyUnits = deltaCompat,
+                        originalQtyMilli = deltaQtyMilli,
+                        remainingQtyMilli = deltaQtyMilli,
                         unitCostCents = product.costPriceCents,
-                        totalCostCents = product.costPriceCents * deltaQty,
+                        totalCostCents = lotTotalCost,
                         sellingPriceAtPurchaseCents = product.sellPriceCents,
                         createdAt = now
                     )
                 )
             } else {
-                consumeFromLotsFifo(productId, -deltaQty, product.costPriceCents)
+                consumeFromLotsFifoMilli(productId, -deltaQtyMilli, product.costPriceCents)
             }
+            val deltaCompat = UnitConversionCalculator.toCompatInt(deltaQtyMilli)
             stockMovementDao.insert(
                 StockMovementEntity(
                     productId = productId,
                     productNameSnapshot = product.name,
-                    deltaQty = deltaQty,
-                    balanceAfter = nextQty,
+                    deltaQty = deltaCompat,
+                    balanceAfter = nextCompat,
+                    deltaQtyMilli = deltaQtyMilli,
+                    balanceAfterMilli = nextMilli,
                     reason = reasonLabel,
                     referenceId = "ADJ-$now",
                     actorRole = actorRole,
@@ -378,41 +464,102 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 action = "STOCK_ADJUSTMENT",
                 entityType = "PRODUCT",
                 entityId = productId.toString(),
-                summary = "${product.name}: $deltaQty ($reasonLabel) -> bal $nextQty",
+                summary = "${product.name}: ${UnitConversionCalculator.formatScaledMilli(deltaQtyMilli)} ($reasonLabel) -> bal ${UnitConversionCalculator.formatScaledMilli(nextMilli)}",
                 actorRole = actorRole
             )
         }
     }
 
-    private suspend fun consumeFromLotsFifo(
+    private suspend fun consumeFromLotsFifoMilli(
         productId: Long,
-        qtyToConsume: Int,
+        qtyToConsumeMilli: Long,
         fallbackUnitCostCents: Long
     ): Long {
+        if (qtyToConsumeMilli <= 0L) return 0L
         val openLots = inventoryLotDao.getAvailableLotsForProduct(productId)
         if (openLots.isEmpty()) {
-            return fallbackUnitCostCents * qtyToConsume
+            return BigDecimal(fallbackUnitCostCents)
+                .multiply(BigDecimal(qtyToConsumeMilli))
+                .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                .toLong()
         }
-        var remainingToConsume = qtyToConsume
+        var remainingToConsume = qtyToConsumeMilli
         var cogsAccumulator = 0L
         for (lot in openLots) {
-            if (remainingToConsume <= 0) break
-            val take = remainingToConsume.coerceAtMost(lot.remainingQtyUnits)
-            // Compute proportional exact cost if lot has totalCostCents and originalQtyUnits > 0
-            val lotCost = if (take == lot.originalQtyUnits && lot.totalCostCents >= 0L) {
+            if (remainingToConsume <= 0L) break
+            val lotAvail = lot.remainingQtyMilli
+            if (lotAvail <= 0L) continue
+            val take = remainingToConsume.coerceAtMost(lotAvail)
+            val lotCost = if (take == lot.originalQtyMilli && lot.totalCostCents >= 0L) {
                 lot.totalCostCents
+            } else if (lot.originalQtyMilli > 0L && lot.totalCostCents > 0L) {
+                BigDecimal(lot.totalCostCents)
+                    .multiply(BigDecimal(take))
+                    .divide(BigDecimal(lot.originalQtyMilli), 0, RoundingMode.HALF_UP)
+                    .toLong()
             } else {
-                lot.unitCostCents * take
+                BigDecimal(lot.unitCostCents)
+                    .multiply(BigDecimal(take))
+                    .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                    .toLong()
             }
             cogsAccumulator += lotCost
-            inventoryLotDao.updateRemaining(lot.id, lot.remainingQtyUnits - take)
+            val nextLotRem = lotAvail - take
+            inventoryLotDao.updateRemaining(lot.id, UnitConversionCalculator.toCompatInt(nextLotRem), nextLotRem)
             remainingToConsume -= take
         }
-        if (remainingToConsume > 0) {
-            cogsAccumulator += fallbackUnitCostCents * remainingToConsume
+        if (remainingToConsume > 0L) {
+            cogsAccumulator += BigDecimal(fallbackUnitCostCents)
+                .multiply(BigDecimal(remainingToConsume))
+                .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                .toLong()
         }
         return cogsAccumulator
     }
+
+    private suspend fun computeLineCostMilli(
+        product: ProductEntity,
+        qtyMilli: Long,
+        costingMethod: String
+    ): Long {
+        if (qtyMilli <= 0L) return 0L
+        return if (costingMethod == "FIFO") {
+            consumeFromLotsFifoMilli(product.id, qtyMilli, product.costPriceCents)
+        } else {
+            val openLots = inventoryLotDao.getAvailableLotsForProduct(product.id)
+            val weightedUnitCost = if (openLots.isNotEmpty()) {
+                val lotMilli = openLots.sumOf { it.remainingQtyMilli }
+                if (lotMilli > 0L) {
+                    val totalLotValScaled = openLots.sumOf {
+                        BigDecimal(it.unitCostCents).multiply(BigDecimal(it.remainingQtyMilli))
+                    }
+                    totalLotValScaled.divide(BigDecimal(lotMilli), 0, RoundingMode.HALF_UP).toLong()
+                } else product.costPriceCents
+            } else product.costPriceCents
+            consumeFromLotsFifoMilli(product.id, qtyMilli, weightedUnitCost)
+            BigDecimal(weightedUnitCost)
+                .multiply(BigDecimal(qtyMilli))
+                .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                .toLong()
+        }
+    }
+
+    private data class ResolvedCartLine(
+        val product: ProductEntity,
+        val qtyMilli: Long,
+        val isFlexibleSale: Boolean,
+        val isManualPriceOverride: Boolean,
+        val isQuantityKnown: Boolean,
+        val portionLabel: String,
+        val unitCostCentsSnapshot: Long,
+        val unitPriceCentsSnapshot: Long,
+        val standardUnitPriceCentsSnapshot: Long,
+        val lineTotalCents: Long,
+        val lineCostCents: Long,
+        val costCalculable: Boolean,
+        val profitCalculable: Boolean,
+        val reconciliationStatus: String
+    )
 
     suspend fun completeSale(
         items: List<CartRequestItem>,
@@ -428,7 +575,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         creditDueDateMs: Long? = null,
         paymentLegs: List<PaymentLeg> = emptyList(),
         allowNegativeStock: Boolean = false,
-        costingMethod: String = "FIFO"
+        costingMethod: String = "FIFO",
+        allowFlexibleOverride: Boolean = true
     ): CompletedSaleReceipt {
         require(items.isNotEmpty()) { "Cart is empty" }
         require(discountCents >= 0) { "Discount cannot be negative" }
@@ -444,36 +592,111 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             val now = System.currentTimeMillis()
             var subtotalCents = 0L
             var totalCostCents = 0L
-            val resolvedProducts = mutableListOf<Triple<ProductEntity, Int, Long>>()
+            val resolvedLines = mutableListOf<ResolvedCartLine>()
+            val pendingQtyByProduct = mutableMapOf<Long, Long>()
 
             for (cartItem in items) {
-                require(cartItem.quantity > 0) { "Quantity must be positive" }
                 val product = productDao.getById(cartItem.productId)
                     ?: throw IllegalArgumentException("Product ${cartItem.productId} not found")
-                if (product.stockQty < cartItem.quantity && !allowNegativeStock) {
-                    throw InsufficientStockException(product.name, product.stockQty, cartItem.quantity)
-                }
-                val itemCogs = if (costingMethod == "FIFO") {
-                    consumeFromLotsFifo(product.id, cartItem.quantity, product.costPriceCents)
-                } else {
-                    val openLots = inventoryLotDao.getAvailableLotsForProduct(product.id)
-                    val weightedUnitCost = if (openLots.isNotEmpty()) {
-                        val lotUnits = openLots.sumOf { it.remainingQtyUnits }
-                        if (lotUnits > 0) {
-                            val totalLotVal = openLots.sumOf { it.unitCostCents * it.remainingQtyUnits }
-                            BigDecimal(totalLotVal).divide(BigDecimal(lotUnits), 0, RoundingMode.HALF_UP).toLong()
-                        } else product.costPriceCents
-                    } else product.costPriceCents
-                    consumeFromLotsFifo(product.id, cartItem.quantity, weightedUnitCost)
-                    weightedUnitCost * cartItem.quantity
-                }
-                val effectiveUnitCost = if (cartItem.quantity > 0) {
-                    BigDecimal(itemCogs).divide(BigDecimal(cartItem.quantity), 0, RoundingMode.HALF_UP).toLong()
-                } else product.costPriceCents
+                val alreadyPending = pendingQtyByProduct[product.id] ?: 0L
 
-                subtotalCents += product.sellPriceCents * cartItem.quantity
-                totalCostCents += itemCogs
-                resolvedProducts += Triple(product, cartItem.quantity, effectiveUnitCost)
+                if (!cartItem.isFlexibleSale) {
+                    val qtyMilli = cartItem.quantityMilli ?: (cartItem.quantity.toLong() * 1000L)
+                    require(qtyMilli > 0L) { "Quantity must be positive" }
+                    if (product.stockQtyMilli - alreadyPending < qtyMilli && !allowNegativeStock) {
+                        throw InsufficientStockException(
+                            productName = product.name,
+                            available = product.stockQty,
+                            requested = UnitConversionCalculator.toCompatInt(alreadyPending + qtyMilli),
+                            availableMilli = product.stockQtyMilli,
+                            requestedMilli = alreadyPending + qtyMilli
+                        )
+                    }
+                    pendingQtyByProduct[product.id] = alreadyPending + qtyMilli
+                    val itemCogs = computeLineCostMilli(product, qtyMilli, costingMethod)
+                    val effectiveUnitCost = BigDecimal(itemCogs)
+                        .multiply(BigDecimal(1000L))
+                        .divide(BigDecimal(qtyMilli), 0, RoundingMode.HALF_UP)
+                        .toLong()
+                    val lineTotal = BigDecimal(product.sellPriceCents)
+                        .multiply(BigDecimal(qtyMilli))
+                        .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                        .toLong()
+
+                    subtotalCents += lineTotal
+                    totalCostCents += itemCogs
+                    resolvedLines += ResolvedCartLine(
+                        product = product,
+                        qtyMilli = qtyMilli,
+                        isFlexibleSale = false,
+                        isManualPriceOverride = false,
+                        isQuantityKnown = true,
+                        portionLabel = "",
+                        unitCostCentsSnapshot = effectiveUnitCost,
+                        unitPriceCentsSnapshot = product.sellPriceCents,
+                        standardUnitPriceCentsSnapshot = product.sellPriceCents,
+                        lineTotalCents = lineTotal,
+                        lineCostCents = itemCogs,
+                        costCalculable = true,
+                        profitCalculable = true,
+                        reconciliationStatus = "RESOLVED"
+                    )
+                } else {
+                    if (!allowFlexibleOverride) {
+                        throw SecurityException("Owner permission required for flexible pricing override")
+                    }
+                    val customLineTotal = cartItem.customTotalPriceCents
+                        ?: throw IllegalArgumentException("Custom selling price required for flexible sale")
+                    require(customLineTotal > 0L) { "Custom selling price must be greater than zero" }
+
+                    val qtyMilli = cartItem.quantityMilli?.takeIf { it > 0L }
+                        ?: (cartItem.quantity.toLong() * 1000L)
+                    require(qtyMilli > 0L) { "Quantity must be positive for flexible sale" }
+                    if (product.stockQtyMilli - alreadyPending < qtyMilli && !allowNegativeStock) {
+                        throw InsufficientStockException(
+                            productName = product.name,
+                            available = product.stockQty,
+                            requested = UnitConversionCalculator.toCompatInt(alreadyPending + qtyMilli),
+                            availableMilli = product.stockQtyMilli,
+                            requestedMilli = alreadyPending + qtyMilli
+                        )
+                    }
+                    pendingQtyByProduct[product.id] = alreadyPending + qtyMilli
+
+                    val itemCogs = computeLineCostMilli(product, qtyMilli, costingMethod)
+                    val effectiveUnitCost = BigDecimal(itemCogs)
+                        .multiply(BigDecimal(1000L))
+                        .divide(BigDecimal(qtyMilli), 0, RoundingMode.HALF_UP)
+                        .toLong()
+                    val effectiveUnitPrice = BigDecimal(customLineTotal)
+                        .multiply(BigDecimal(1000L))
+                        .divide(BigDecimal(qtyMilli), 0, RoundingMode.HALF_UP)
+                        .toLong()
+                    val standardLineTotal = BigDecimal(product.sellPriceCents)
+                        .multiply(BigDecimal(qtyMilli))
+                        .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                        .toLong()
+                    val isOverride = customLineTotal != standardLineTotal
+
+                    subtotalCents += customLineTotal
+                    totalCostCents += itemCogs
+                    resolvedLines += ResolvedCartLine(
+                        product = product,
+                        qtyMilli = qtyMilli,
+                        isFlexibleSale = true,
+                        isManualPriceOverride = isOverride,
+                        isQuantityKnown = true,
+                        portionLabel = "",
+                        unitCostCentsSnapshot = effectiveUnitCost,
+                        unitPriceCentsSnapshot = effectiveUnitPrice,
+                        standardUnitPriceCentsSnapshot = product.sellPriceCents,
+                        lineTotalCents = customLineTotal,
+                        lineCostCents = itemCogs,
+                        costCalculable = true,
+                        profitCalculable = true,
+                        reconciliationStatus = "RESOLVED"
+                    )
+                }
             }
 
             val boundedDiscount = discountCents.coerceAtMost(subtotalCents)
@@ -510,6 +733,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 paymentMethod
             }
 
+            val hasFlexible = resolvedLines.any { it.isFlexibleSale }
+            val hasOverride = resolvedLines.any { it.isManualPriceOverride }
+            val hasUnresolved = resolvedLines.any { !it.profitCalculable }
+
             val receiptNo = "MS-${(now / 1000L) % 1000000L}-${(100..999).random()}"
             val saleId = saleDao.insertSale(
                 SaleEntity(
@@ -528,37 +755,63 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     status = "COMPLETED",
                     notes = notes.trim(),
                     creditDueDateMs = if (unpaidBalance > 0) creditDueDateMs else null,
+                    hasFlexibleItems = hasFlexible,
+                    hasManualPriceOverride = hasOverride,
+                    hasUnresolvedItems = hasUnresolved,
+                    profitCalculable = !hasUnresolved,
                     createdAt = now
                 )
             )
 
             val saleItems = mutableListOf<SaleItemEntity>()
-            for ((product, qty, unitCostApplied) in resolvedProducts) {
-                val nextStock = product.stockQty - qty
-                productDao.updateStock(product.id, nextStock, now)
+            for (line in resolvedLines) {
+                val freshProd = productDao.getById(line.product.id) ?: line.product
+                val qtyCompat = if (line.isQuantityKnown) UnitConversionCalculator.toCompatInt(line.qtyMilli) else 0
+                if (line.isQuantityKnown && line.qtyMilli > 0L) {
+                    val nextStockMilli = freshProd.stockQtyMilli - line.qtyMilli
+                    val nextStockCompat = UnitConversionCalculator.toCompatInt(nextStockMilli)
+                    productDao.updateStock(freshProd.id, nextStockCompat, nextStockMilli, now)
+                    stockMovementDao.insert(
+                        StockMovementEntity(
+                            productId = freshProd.id,
+                            productNameSnapshot = freshProd.name,
+                            deltaQty = -qtyCompat,
+                            balanceAfter = nextStockCompat,
+                            deltaQtyMilli = -line.qtyMilli,
+                            balanceAfterMilli = nextStockMilli,
+                            reason = "SALE",
+                            referenceId = receiptNo,
+                            actorRole = cashierName,
+                            note = if (line.isFlexibleSale) {
+                                "Flexible POS Sale $receiptNo (${UnitConversionCalculator.formatScaledMilli(line.qtyMilli)} ${freshProd.unit})"
+                            } else {
+                                "POS Sale $receiptNo"
+                            },
+                            createdAt = now
+                        )
+                    )
+                }
+
                 saleItems += SaleItemEntity(
                     saleId = saleId,
-                    productId = product.id,
-                    productNameSnapshot = product.name,
-                    unitCostCentsSnapshot = unitCostApplied,
-                    unitPriceCentsSnapshot = product.sellPriceCents,
-                    quantity = qty,
-                    lineTotalCents = product.sellPriceCents * qty,
-                    sellingUnitId = product.unit,
-                    costingMethod = costingMethod
-                )
-                stockMovementDao.insert(
-                    StockMovementEntity(
-                        productId = product.id,
-                        productNameSnapshot = product.name,
-                        deltaQty = -qty,
-                        balanceAfter = nextStock,
-                        reason = "SALE",
-                        referenceId = receiptNo,
-                        actorRole = cashierName,
-                        note = "POS Sale $receiptNo",
-                        createdAt = now
-                    )
+                    productId = freshProd.id,
+                    productNameSnapshot = freshProd.name,
+                    unitCostCentsSnapshot = line.unitCostCentsSnapshot,
+                    unitPriceCentsSnapshot = line.unitPriceCentsSnapshot,
+                    quantity = qtyCompat,
+                    lineTotalCents = line.lineTotalCents,
+                    sellingUnitId = freshProd.unit,
+                    costingMethod = costingMethod,
+                    quantityMilli = line.qtyMilli,
+                    standardUnitPriceCentsSnapshot = line.standardUnitPriceCentsSnapshot,
+                    lineCostCents = line.lineCostCents,
+                    isFlexibleSale = line.isFlexibleSale,
+                    isManualPriceOverride = line.isManualPriceOverride,
+                    isQuantityKnown = line.isQuantityKnown,
+                    portionLabel = line.portionLabel,
+                    costCalculable = line.costCalculable,
+                    profitCalculable = line.profitCalculable,
+                    reconciliationStatus = line.reconciliationStatus
                 )
             }
             saleDao.insertSaleItems(saleItems)
@@ -600,8 +853,118 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 customerDao.adjustCreditBalance(customer.id, unpaidBalance)
             }
 
+            if (hasFlexible) {
+                val summaryParts = resolvedLines.filter { it.isFlexibleSale }.joinToString("; ") { l ->
+                    val qtyPart = if (l.isQuantityKnown) {
+                        "${UnitConversionCalculator.formatScaledMilli(l.qtyMilli)} ${l.product.unit}"
+                    } else {
+                        "qty pending (${l.portionLabel})"
+                    }
+                    "${l.product.name}: $qtyPart for ${l.lineTotalCents}c (std=${l.standardUnitPriceCentsSnapshot}c/${l.product.unit})"
+                }
+                logAudit(
+                    action = "FLEXIBLE_SALE",
+                    entityType = "SALE",
+                    entityId = receiptNo,
+                    summary = summaryParts,
+                    actorRole = cashierName
+                )
+            }
+
             val savedSale = saleDao.getById(saleId)!!
-            CompletedSaleReceipt(savedSale, saleItems, insertedPayments)
+            val savedItems = saleDao.getItemsForSale(saleId)
+            CompletedSaleReceipt(savedSale, savedItems, insertedPayments)
+        }
+    }
+
+    suspend fun reconcileFlexibleSaleItem(
+        saleItemId: Long,
+        actualQtyMilli: Long,
+        actorRole: String = "OWNER",
+        allowNegativeStock: Boolean = false,
+        costingMethod: String = "FIFO"
+    ): SaleItemEntity {
+        require(actualQtyMilli > 0L) { "Dispensed quantity must be positive" }
+        return db.withTransaction {
+            val item = saleDao.getSaleItemById(saleItemId)
+                ?: throw IllegalArgumentException("Sale item not found")
+            val sale = saleDao.getById(item.saleId)
+                ?: throw IllegalArgumentException("Parent sale not found")
+            require(sale.status == "COMPLETED") { "Only completed sales can be reconciled" }
+            require(item.reconciliationStatus == "NEEDS_RECONCILIATION") { "Sale item is already resolved" }
+
+            val product = productDao.getById(item.productId)
+                ?: throw IllegalArgumentException("Product ${item.productNameSnapshot} not found")
+            if (product.stockQtyMilli < actualQtyMilli && !allowNegativeStock) {
+                throw InsufficientStockException(
+                    productName = product.name,
+                    available = product.stockQty,
+                    requested = UnitConversionCalculator.toCompatInt(actualQtyMilli),
+                    availableMilli = product.stockQtyMilli,
+                    requestedMilli = actualQtyMilli
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            val itemCogs = computeLineCostMilli(product, actualQtyMilli, costingMethod)
+            val effectiveUnitCost = BigDecimal(itemCogs)
+                .multiply(BigDecimal(1000L))
+                .divide(BigDecimal(actualQtyMilli), 0, RoundingMode.HALF_UP)
+                .toLong()
+            val nextStockMilli = product.stockQtyMilli - actualQtyMilli
+            val nextStockCompat = UnitConversionCalculator.toCompatInt(nextStockMilli)
+            val qtyCompat = UnitConversionCalculator.toCompatInt(actualQtyMilli)
+
+            productDao.updateStock(product.id, nextStockCompat, nextStockMilli, now)
+            stockMovementDao.insert(
+                StockMovementEntity(
+                    productId = product.id,
+                    productNameSnapshot = product.name,
+                    deltaQty = -qtyCompat,
+                    balanceAfter = nextStockCompat,
+                    deltaQtyMilli = -actualQtyMilli,
+                    balanceAfterMilli = nextStockMilli,
+                    reason = "FLEXIBLE_RECONCILIATION",
+                    referenceId = sale.receiptNumber,
+                    actorRole = actorRole,
+                    note = "Reconciled ${sale.receiptNumber}: ${UnitConversionCalculator.formatScaledMilli(actualQtyMilli)} ${product.unit}",
+                    createdAt = now
+                )
+            )
+
+            val updatedItem = item.copy(
+                quantity = qtyCompat,
+                quantityMilli = actualQtyMilli,
+                unitCostCentsSnapshot = effectiveUnitCost,
+                lineCostCents = itemCogs,
+                isQuantityKnown = true,
+                costCalculable = true,
+                profitCalculable = true,
+                reconciliationStatus = "RECONCILED",
+                reconciledAt = now,
+                reconciledBy = actorRole
+            )
+            saleDao.updateSaleItem(updatedItem)
+
+            val allSaleItems = saleDao.getItemsForSale(sale.id)
+            val newTotalCost = allSaleItems.sumOf { it.lineCostCents }
+            val stillUnresolved = allSaleItems.any { it.reconciliationStatus == "NEEDS_RECONCILIATION" }
+            saleDao.updateSale(
+                sale.copy(
+                    totalCostCents = newTotalCost,
+                    hasUnresolvedItems = stillUnresolved,
+                    profitCalculable = !stillUnresolved
+                )
+            )
+
+            logAudit(
+                action = "FLEXIBLE_RECONCILE",
+                entityType = "SALE_ITEM",
+                entityId = "${sale.receiptNumber}#${item.id}",
+                summary = "Reconciled ${product.name}: qty=${UnitConversionCalculator.formatScaledMilli(actualQtyMilli)} ${product.unit}, COGS=$itemCogs",
+                actorRole = actorRole
+            )
+            updatedItem
         }
     }
 
@@ -615,19 +978,24 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             val items = saleDao.getItemsForSale(saleId)
             for (item in items) {
                 val prod = productDao.getById(item.productId)
-                if (prod != null) {
-                    val restoredQty = prod.stockQty + item.quantity
-                    productDao.updateStock(prod.id, restoredQty, now)
+                val restoreMilli = if (item.isQuantityKnown) item.quantityMilli else 0L
+                if (prod != null && restoreMilli > 0L) {
+                    val restoredMilli = prod.stockQtyMilli + restoreMilli
+                    val restoredCompat = UnitConversionCalculator.toCompatInt(restoredMilli)
+                    val deltaCompat = UnitConversionCalculator.toCompatInt(restoreMilli)
+                    productDao.updateStock(prod.id, restoredCompat, restoredMilli, now)
                     inventoryLotDao.insert(
                         InventoryLotEntity(
                             productId = prod.id,
                             purchaseId = null,
                             purchaseUnitId = item.sellingUnitId,
                             conversionFactorScaled = 1000L,
-                            originalQtyUnits = item.quantity,
-                            remainingQtyUnits = item.quantity,
+                            originalQtyUnits = deltaCompat,
+                            remainingQtyUnits = deltaCompat,
+                            originalQtyMilli = restoreMilli,
+                            remainingQtyMilli = restoreMilli,
                             unitCostCents = item.unitCostCentsSnapshot,
-                            totalCostCents = item.unitCostCentsSnapshot * item.quantity,
+                            totalCostCents = item.lineCostCents,
                             sellingPriceAtPurchaseCents = item.unitPriceCentsSnapshot,
                             createdAt = now
                         )
@@ -636,8 +1004,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                         StockMovementEntity(
                             productId = prod.id,
                             productNameSnapshot = prod.name,
-                            deltaQty = item.quantity,
-                            balanceAfter = restoredQty,
+                            deltaQty = deltaCompat,
+                            balanceAfter = restoredCompat,
+                            deltaQtyMilli = restoreMilli,
+                            balanceAfterMilli = restoredMilli,
                             reason = "REFUND",
                             referenceId = sale.receiptNumber,
                             actorRole = actorRole,
@@ -731,7 +1101,13 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 require(item.unitCostCents >= 0) { "Cost cannot be negative" }
                 val product = productDao.getById(item.productId)
                     ?: throw IllegalArgumentException("Product not found")
-                val safeScale = item.piecesPerPackageScaled.coerceAtLeast(1L)
+                val normalizedPurchaseUnit = MeasurementUnitsCatalog.normalizeToUnitId(item.purchaseUnitId)
+                val normalizedSellingUnit = MeasurementUnitsCatalog.normalizeToUnitId(product.unit)
+                val safeScale = if (normalizedPurchaseUnit.equals(normalizedSellingUnit, ignoreCase = true)) {
+                    1000L
+                } else {
+                    item.piecesPerPackageScaled.coerceAtLeast(1L)
+                }
                 val pcsPerPkgBd = BigDecimal(safeScale).divide(BigDecimal(1000), 3, RoundingMode.HALF_UP)
                 val sellingPriceCents = item.sellingPricePerUnitCents ?: product.sellPriceCents
                 val calc = UnitConversionCalculator.calculate(
@@ -740,7 +1116,6 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     purchasePricePerPackageCents = item.unitCostCents,
                     sellingPricePerPieceCents = sellingPriceCents
                 )
-                val normalizedPurchaseUnit = MeasurementUnitsCatalog.normalizeToUnitId(item.purchaseUnitId)
                 PurchaseItemEntity(
                     purchaseId = orderId,
                     productId = product.id,
@@ -750,7 +1125,7 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     receivedQty = 0,
                     purchaseUnitId = normalizedPurchaseUnit,
                     piecesPerPackageScaled = safeScale,
-                    totalBaseUnits = calc.totalSellingUnitsRounded.coerceAtLeast(item.orderedQty),
+                    totalBaseUnits = calc.totalSellingUnitsRounded.coerceAtLeast(1),
                     costPerSellingUnitCents = calc.costPerPieceCentsRounded,
                     expectedProfitCents = calc.expectedTotalProfitCents
                 )
@@ -781,18 +1156,24 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 val product = productDao.getById(item.productId)
                     ?: throw IllegalArgumentException("Product ${item.productNameSnapshot} not found")
                 val addedSellingUnits = if (item.totalBaseUnits > 0) item.totalBaseUnits else item.orderedQty
+                val addedMilli = addedSellingUnits.toLong() * 1000L
                 val costPerSellingUnit = if (item.costPerSellingUnitCents > 0L || item.piecesPerPackageScaled != 1000L) {
                     item.costPerSellingUnitCents
                 } else {
                     item.unitCostCents
                 }
                 val totalLineCost = item.unitCostCents * item.orderedQty
-                val nextQty = product.stockQty + addedSellingUnits
+                val nextMilli = product.stockQtyMilli + addedMilli
+                val nextQty = UnitConversionCalculator.toCompatInt(nextMilli)
 
-                val updatedProductCost = if (costingMethod == "WEIGHTED_AVG" && nextQty > 0) {
-                    val existingVal = product.costPriceCents * product.stockQty.coerceAtLeast(0)
+                val updatedProductCost = if (costingMethod == "WEIGHTED_AVG" && nextMilli > 0L) {
+                    val existingVal = BigDecimal(product.costPriceCents)
+                        .multiply(BigDecimal(product.stockQtyMilli.coerceAtLeast(0L)))
+                        .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                        .toLong()
                     BigDecimal(existingVal + totalLineCost)
-                        .divide(BigDecimal(nextQty), 0, RoundingMode.HALF_UP)
+                        .multiply(BigDecimal(1000L))
+                        .divide(BigDecimal(nextMilli), 0, RoundingMode.HALF_UP)
                         .toLong()
                 } else {
                     costPerSellingUnit
@@ -801,6 +1182,7 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 productDao.upsert(
                     product.copy(
                         stockQty = nextQty,
+                        stockQtyMilli = nextMilli,
                         costPriceCents = updatedProductCost,
                         purchaseUnitId = item.purchaseUnitId,
                         piecesPerPackageScaled = item.piecesPerPackageScaled,
@@ -815,6 +1197,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                         conversionFactorScaled = item.piecesPerPackageScaled,
                         originalQtyUnits = addedSellingUnits,
                         remainingQtyUnits = addedSellingUnits,
+                        originalQtyMilli = addedMilli,
+                        remainingQtyMilli = addedMilli,
                         unitCostCents = costPerSellingUnit,
                         totalCostCents = totalLineCost,
                         sellingPriceAtPurchaseCents = product.sellPriceCents,
@@ -828,6 +1212,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                         productNameSnapshot = product.name,
                         deltaQty = addedSellingUnits,
                         balanceAfter = nextQty,
+                        deltaQtyMilli = addedMilli,
+                        balanceAfterMilli = nextMilli,
                         reason = "PURCHASE_RECEIVE",
                         referenceId = order.poNumber,
                         actorRole = actorRole,
@@ -948,6 +1334,7 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         val openLotsDeferred = async { inventoryLotDao.getAllOpenLots() }
         val customersDeferred = async { customerDao.getAll() }
         val suppliersDeferred = async { supplierDao.getAll() }
+        val movementsDeferred = async { stockMovementDao.getBetween(startMs, endMs) }
 
         val allSalesInPeriod = allSalesDeferred.await()
         val completedSales = allSalesInPeriod.filter { it.status == "COMPLETED" }
@@ -960,37 +1347,100 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         val openLots = openLotsDeferred.await()
         val customers = customersDeferred.await()
         val suppliers = suppliersDeferred.await()
+        val movements = movementsDeferred.await()
 
         val grossSales = completedSales.sumOf { it.subtotalCents }
         val discounts = completedSales.sumOf { it.discountCents }
         val taxCollected = completedSales.sumOf { it.taxCents }
         val netSales = completedSales.sumOf { it.totalCents }
-        val cogs = completedSales.sumOf { it.totalCostCents }
-        // Realized gross profit accounts for actual sales, discounts, tax, and excludes refunded sales
-        val grossProfit = (netSales - taxCollected) - cogs
+
+        val saleItemsBySaleId = saleItems.groupBy { it.saleId }
+        var calculableRevenueExTax = 0L
+        var calculableCogs = 0L
+        var unresolvedSalesCount = 0
+        var unresolvedItemsCount = 0
+        var unresolvedRevenueCents = 0L
+
+        for (sale in completedSales) {
+            val itemsInSale = saleItemsBySaleId[sale.id].orEmpty()
+            val unresolvedInSale = itemsInSale.filter { !it.profitCalculable }
+            if (unresolvedInSale.isEmpty() && !sale.hasUnresolvedItems) {
+                calculableRevenueExTax += (sale.totalCents - sale.taxCents)
+                calculableCogs += sale.totalCostCents
+            } else {
+                unresolvedSalesCount++
+                unresolvedItemsCount += unresolvedInSale.size
+                unresolvedRevenueCents += unresolvedInSale.sumOf { it.lineTotalCents }
+                val resolvedItems = itemsInSale.filter { it.profitCalculable }
+                if (resolvedItems.isNotEmpty()) {
+                    val resolvedRawRev = resolvedItems.sumOf { it.lineTotalCents }
+                    val scaledResolvedNet = if (sale.subtotalCents > 0L) {
+                        BigDecimal(sale.totalCents - sale.taxCents)
+                            .multiply(BigDecimal(resolvedRawRev))
+                            .divide(BigDecimal(sale.subtotalCents), 0, RoundingMode.HALF_UP)
+                            .toLong()
+                    } else resolvedRawRev
+                    calculableRevenueExTax += scaledResolvedNet
+                    calculableCogs += resolvedItems.sumOf { it.lineCostCents }
+                }
+            }
+        }
+
+        // Realized gross profit strictly excludes items whose quantity/cost is unknown (never fabricated)
+        val grossProfit = calculableRevenueExTax - calculableCogs
         val totalExpenses = expenses.sumOf { it.amountCents }
         val netProfit = grossProfit - totalExpenses
 
+        val normalSalesRevenue = saleItems.filter { !it.isFlexibleSale }.sumOf { it.lineTotalCents }
+        val flexibleSalesRevenue = saleItems.filter { it.isFlexibleSale }.sumOf { it.lineTotalCents }
+        val flexibleSalesCount = completedSales.count { it.hasFlexibleItems }
+        val manualPriceOverrideCount = saleItems.count { it.isManualPriceOverride }
+
         val now = System.currentTimeMillis()
         val thirtyDaysAhead = now + 30L * 86_400_000L
-        val lowStockProducts = products.filter { it.stockQty <= it.lowStockThreshold }
+        val lowStockProducts = products.filter { it.isLowStock() }
         val expiredProducts = products.filter { it.expiryDateMs != null && it.expiryDateMs <= now }
         val expiringSoonProducts = products.filter {
             it.expiryDateMs != null && it.expiryDateMs > now && it.expiryDateMs <= thirtyDaysAhead
         }
 
-        // Exact inventory cost using open lots if present, else product cost * stock
         val lotsByProduct = openLots.groupBy { it.productId }
         val invCost = products.sumOf { p ->
             val lots = lotsByProduct[p.id].orEmpty()
-            val lotQty = lots.sumOf { it.remainingQtyUnits }
-            if (lotQty > 0 && p.stockQty >= lotQty) {
-                lots.sumOf { it.unitCostCents * it.remainingQtyUnits } + (p.stockQty - lotQty) * p.costPriceCents
+            val lotMilli = lots.sumOf { it.remainingQtyMilli }
+            if (lotMilli > 0L && p.stockQtyMilli >= lotMilli) {
+                val lotCostVal = lots.sumOf { lot ->
+                    if (lot.originalQtyMilli > 0L && lot.totalCostCents > 0L) {
+                        BigDecimal(lot.totalCostCents)
+                            .multiply(BigDecimal(lot.remainingQtyMilli))
+                            .divide(BigDecimal(lot.originalQtyMilli), 0, RoundingMode.HALF_UP)
+                            .toLong()
+                    } else {
+                        BigDecimal(lot.unitCostCents)
+                            .multiply(BigDecimal(lot.remainingQtyMilli))
+                            .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                            .toLong()
+                    }
+                }
+                val remMilli = p.stockQtyMilli - lotMilli
+                val remCost = BigDecimal(p.costPriceCents)
+                    .multiply(BigDecimal(remMilli))
+                    .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                    .toLong()
+                lotCostVal + remCost
             } else {
-                p.costPriceCents * p.stockQty.coerceAtLeast(0)
+                BigDecimal(p.costPriceCents)
+                    .multiply(BigDecimal(p.stockQtyMilli.coerceAtLeast(0L)))
+                    .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                    .toLong()
             }
         }
-        val invRetail = products.sumOf { it.sellPriceCents * it.stockQty.coerceAtLeast(0) }
+        val invRetail = products.sumOf { p ->
+            BigDecimal(p.sellPriceCents)
+                .multiply(BigDecimal(p.stockQtyMilli.coerceAtLeast(0L)))
+                .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                .toLong()
+        }
         val expectedInvProfit = invRetail - invCost
         val receivables = customers.sumOf { it.creditBalanceCents }
         val payables = suppliers.sumOf { it.balanceOwedCents }
@@ -1001,10 +1451,24 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             .groupBy { it.productId }
             .map { (productId, items) ->
                 val name = items.first().productNameSnapshot
-                val units = items.sumOf { it.quantity }
+                val unitId = items.first().sellingUnitId
+                val unitsMilli = items.sumOf { it.quantityMilli }
+                val unitsCompat = UnitConversionCalculator.toCompatInt(unitsMilli)
                 val revenue = items.sumOf { it.lineTotalCents }
-                val itemCogs = items.sumOf { it.unitCostCentsSnapshot * it.quantity }
-                ProductProfitSummary(productId, name, units, revenue, itemCogs)
+                val itemCogs = items.filter { it.costCalculable }.sumOf { it.lineCostCents }
+                val unresolvedRev = items.filter { !it.profitCalculable }.sumOf { it.lineTotalCents }
+                val unresolvedCnt = items.count { !it.profitCalculable }
+                ProductProfitSummary(
+                    productId = productId,
+                    productName = name,
+                    unitsSold = unitsCompat,
+                    revenueCents = revenue,
+                    cogsCents = itemCogs,
+                    sellingUnitId = unitId,
+                    unitsSoldMilli = unitsMilli,
+                    unresolvedRevenueCents = unresolvedRev,
+                    unresolvedCount = unresolvedCnt
+                )
             }
             .sortedByDescending { it.profitCents }
 
@@ -1013,6 +1477,9 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             .map { (cat, list) -> ExpenseCategorySummary(cat, list.sumOf { it.amountCents }) }
             .sortedByDescending { it.totalCents }
 
+        val stockInMilli = movements.filter { it.deltaQtyMilli > 0L }.sumOf { it.deltaQtyMilli }
+        val stockOutMilli = movements.filter { it.deltaQtyMilli < 0L }.sumOf { -it.deltaQtyMilli }
+
         ReportSnapshot(
             startMs = startMs,
             endMs = endMs,
@@ -1020,7 +1487,7 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             totalDiscountsCents = discounts,
             taxCollectedCents = taxCollected,
             netSalesCents = netSales,
-            cogsCents = cogs,
+            cogsCents = calculableCogs,
             grossProfitCents = grossProfit,
             expensesCents = totalExpenses,
             netProfitCents = netProfit,
@@ -1041,15 +1508,26 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             productProfits = productProfits,
             expenseByCategory = expenseByCategory,
             lowStockProducts = lowStockProducts,
-            expiringProducts = (expiredProducts + expiringSoonProducts).distinctBy { it.id }
+            expiringProducts = (expiredProducts + expiringSoonProducts).distinctBy { it.id },
+            normalSalesRevenueCents = normalSalesRevenue,
+            flexibleSalesRevenueCents = flexibleSalesRevenue,
+            flexibleSalesCount = flexibleSalesCount,
+            manualPriceOverrideCount = manualPriceOverrideCount,
+            unresolvedSalesCount = unresolvedSalesCount,
+            unresolvedItemsCount = unresolvedItemsCount,
+            unresolvedRevenueCents = unresolvedRevenueCents,
+            stockMovementsCount = movements.size,
+            stockInMilli = stockInMilli,
+            stockOutMilli = stockOutMilli,
+            recentMovements = movements.take(20)
         )
     }
 
-    suspend fun exportBackupSnapshot(shopName: String = "Mini Shop"): MiniShopBackupPayload {
+    suspend fun exportBackupSnapshot(shopName: String = "Fen Shop"): MiniShopBackupPayload {
         return db.withTransaction {
             MiniShopBackupPayload(
                 formatVersion = 3,
-                schemaVersion = 7,
+                schemaVersion = 8,
                 shopName = shopName,
                 exportedAtEpochMs = System.currentTimeMillis(),
                 categories = categoryDao.getAll(),
@@ -1090,17 +1568,40 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             auditLogDao.deleteAll()
             shopUserDao.deleteAll()
 
+            val normalizedProducts = payload.products.map { p ->
+                if (p.stockQtyMilli == 0L && p.stockQty != 0) p.copy(stockQtyMilli = p.stockQty.toLong() * 1000L) else p
+            }
+            val normalizedLots = payload.inventoryLots.map { l ->
+                l.copy(
+                    originalQtyMilli = if (l.originalQtyMilli == 0L && l.originalQtyUnits != 0) l.originalQtyUnits.toLong() * 1000L else l.originalQtyMilli,
+                    remainingQtyMilli = if (l.remainingQtyMilli == 0L && l.remainingQtyUnits != 0) l.remainingQtyUnits.toLong() * 1000L else l.remainingQtyMilli
+                )
+            }
+            val normalizedSaleItems = payload.saleItems.map { si ->
+                si.copy(
+                    quantityMilli = if (si.quantityMilli == 0L && si.quantity != 0 && si.isQuantityKnown) si.quantity.toLong() * 1000L else si.quantityMilli,
+                    standardUnitPriceCentsSnapshot = if (si.standardUnitPriceCentsSnapshot == 0L && si.unitPriceCentsSnapshot > 0L) si.unitPriceCentsSnapshot else si.standardUnitPriceCentsSnapshot,
+                    lineCostCents = if (si.lineCostCents == 0L && si.costCalculable && si.unitCostCentsSnapshot > 0L && si.quantity > 0) si.unitCostCentsSnapshot * si.quantity else si.lineCostCents
+                )
+            }
+            val normalizedMovements = payload.stockMovements.map { m ->
+                m.copy(
+                    deltaQtyMilli = if (m.deltaQtyMilli == 0L && m.deltaQty != 0) m.deltaQty.toLong() * 1000L else m.deltaQtyMilli,
+                    balanceAfterMilli = if (m.balanceAfterMilli == 0L && m.balanceAfter != 0) m.balanceAfter.toLong() * 1000L else m.balanceAfterMilli
+                )
+            }
+
             if (payload.categories.isNotEmpty()) categoryDao.insertAll(payload.categories)
-            if (payload.products.isNotEmpty()) productDao.insertAll(payload.products)
-            if (payload.inventoryLots.isNotEmpty()) inventoryLotDao.insertAll(payload.inventoryLots)
+            if (normalizedProducts.isNotEmpty()) productDao.insertAll(normalizedProducts)
+            if (normalizedLots.isNotEmpty()) inventoryLotDao.insertAll(normalizedLots)
             if (payload.suppliers.isNotEmpty()) supplierDao.insertAll(payload.suppliers)
             if (payload.customers.isNotEmpty()) customerDao.insertAll(payload.customers)
             if (payload.sales.isNotEmpty()) saleDao.insertAllSales(payload.sales)
-            if (payload.saleItems.isNotEmpty()) saleDao.insertSaleItems(payload.saleItems)
+            if (normalizedSaleItems.isNotEmpty()) saleDao.insertSaleItems(normalizedSaleItems)
             if (payload.purchaseOrders.isNotEmpty()) purchaseDao.insertAllOrders(payload.purchaseOrders)
             if (payload.purchaseItems.isNotEmpty()) purchaseDao.insertItems(payload.purchaseItems)
             if (payload.payments.isNotEmpty()) paymentDao.insertAll(payload.payments)
-            if (payload.stockMovements.isNotEmpty()) stockMovementDao.insertAll(payload.stockMovements)
+            if (normalizedMovements.isNotEmpty()) stockMovementDao.insertAll(normalizedMovements)
             if (payload.expenses.isNotEmpty()) expenseDao.insertAll(payload.expenses)
             if (payload.auditLogs.isNotEmpty()) auditLogDao.insertAll(payload.auditLogs)
             if (payload.shopUsers.isNotEmpty()) shopUserDao.insertAll(payload.shopUsers)

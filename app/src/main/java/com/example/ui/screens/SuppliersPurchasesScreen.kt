@@ -214,7 +214,8 @@ fun SuppliersPurchasesScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(po.poNumber, style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMono))
-                                        Badge { Text(po.status) }
+                                        val poStatusLabel = if (isReceived) strings.poStatusReceived else strings.poStatusOrdered
+                                        Badge { Text(poStatusLabel) }
                                     }
                                     Text(po.supplierNameSnapshot, style = MaterialTheme.typography.bodyMedium)
                                     if (po.note.isNotBlank()) {
@@ -257,9 +258,9 @@ fun SuppliersPurchasesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(strings.addSupplier, style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("supplier_name_input"))
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(strings.nameLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("supplier_name_input"))
                     OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text(strings.phoneLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text(strings.emailLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(strings.addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(strings.saleNotes) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -376,7 +377,7 @@ fun SuppliersPurchasesScreen(
                         Button(
                             onClick = {
                                 val cents = ((amountText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(1L)
-                                onPaySupplier(sup.id, cents, method, note.ifBlank { "Supplier payment ($method)" })
+                                onPaySupplier(sup.id, cents, method, note.ifBlank { "${strings.supplierPaymentLabel} ($method)" })
                                 payingSupplier = null
                             }
                         ) { Text(strings.confirm) }
@@ -410,30 +411,52 @@ private fun CreatePurchaseOrderDialog(
     var supExpanded by remember { mutableStateOf(false) }
     var selectedProduct by remember { mutableStateOf(products.firstOrNull()) }
     var prodExpanded by remember { mutableStateOf(false) }
-    var purchaseUnitId by remember {
-        mutableStateOf(
-            selectedProduct?.purchaseUnitId?.takeIf { it.isNotBlank() }
-                ?: selectedProduct?.unit?.takeIf { it.isNotBlank() }
-                ?: "package"
-        )
+
+    fun defaultPurchaseUnitFor(prod: ProductEntity?): String =
+        prod?.purchaseUnitId?.takeIf { it.isNotBlank() }?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) }
+            ?: prod?.unit?.takeIf { it.isNotBlank() }?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) }
+            ?: "piece"
+
+    fun defaultFactorTextFor(prod: ProductEntity?, purchaseId: String): String {
+        val sellingId = prod?.unit?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) } ?: "piece"
+        if (purchaseId.equals(sellingId, ignoreCase = true)) return "1"
+        val scaled = prod?.piecesPerPackageScaled ?: 1000L
+        return if (scaled != 1000L && scaled > 0L) UnitConversionCalculator.formatScaledMilli(scaled) else ""
     }
+
+    fun defaultPurchaseCostFor(prod: ProductEntity?, purchaseId: String, factorText: String): String {
+        if (prod == null) return ""
+        val sellingId = MeasurementUnitsCatalog.normalizeToUnitId(prod.unit, unitSpecs)
+        if (purchaseId.equals(sellingId, ignoreCase = true)) {
+            return formatPlainMoney(prod.costPriceCents)
+        }
+        val factorBd = factorText.toBigDecimalOrNull()
+            ?: java.math.BigDecimal(prod.piecesPerPackageScaled).divide(java.math.BigDecimal(1000))
+        if (factorBd <= java.math.BigDecimal.ZERO) return formatPlainMoney(prod.costPriceCents)
+        val pkgCostCents = java.math.BigDecimal(prod.costPriceCents)
+            .multiply(factorBd)
+            .setScale(0, java.math.RoundingMode.HALF_UP)
+            .toLong()
+        return formatPlainMoney(pkgCostCents)
+    }
+
+    var purchaseUnitId by remember { mutableStateOf(defaultPurchaseUnitFor(selectedProduct)) }
     var unitExpanded by remember { mutableStateOf(false) }
-    var qtyText by remember { mutableStateOf("10") }
-    var piecesPerPkgText by remember {
-        mutableStateOf(
-            selectedProduct?.piecesPerPackageScaled?.takeIf { it > 1000L }
-                ?.let { UnitConversionCalculator.formatScaledMilli(it) }
-                ?: if (MeasurementUnitsCatalog.isConvertibleBulkUnit(purchaseUnitId)) "24" else "1"
-        )
-    }
-    var costText by remember { mutableStateOf(selectedProduct?.let { formatPlainMoney(it.costPriceCents) } ?: "") }
+    var qtyText by remember { mutableStateOf("1") }
+    var piecesPerPkgText by remember { mutableStateOf(defaultFactorTextFor(selectedProduct, purchaseUnitId)) }
+    var costText by remember { mutableStateOf(defaultPurchaseCostFor(selectedProduct, purchaseUnitId, piecesPerPkgText)) }
     var sellPriceText by remember { mutableStateOf(selectedProduct?.let { formatPlainMoney(it.sellPriceCents) } ?: "") }
     var poNote by remember { mutableStateOf("") }
     val draftItems = remember { mutableStateListOf<Triple<String, String, PurchaseOrderDraftItem>>() }
 
-    val sellingUnitId = selectedProduct?.unit?.ifBlank { "piece" } ?: "piece"
-    val showConversionFields = MeasurementUnitsCatalog.isConvertibleBulkUnit(purchaseUnitId) ||
-        !purchaseUnitId.equals(sellingUnitId, ignoreCase = true)
+    val sellingUnitId = selectedProduct?.unit?.ifBlank { "piece" }?.let {
+        MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs)
+    } ?: "piece"
+    val normalizedPurchaseUnitId = MeasurementUnitsCatalog.normalizeToUnitId(purchaseUnitId, unitSpecs)
+    val showConversionFields = !normalizedPurchaseUnitId.equals(sellingUnitId, ignoreCase = true)
+    val localizedSellingUnit = MeasurementUnitsCatalog.localize(sellingUnitId, currentLanguage, unitSpecs)
+    val sellingSymbol = MeasurementUnitsCatalog.symbolFor(sellingUnitId, unitSpecs)
+    val localizedPurchaseUnit = MeasurementUnitsCatalog.localize(normalizedPurchaseUnitId, currentLanguage, unitSpecs)
 
     val liveCalc = remember(qtyText, piecesPerPkgText, costText, sellPriceText, showConversionFields) {
         val factor = if (showConversionFields) piecesPerPkgText else "1"
@@ -491,12 +514,11 @@ private fun CreatePurchaseOrderDialog(
                                 text = { Text(prod.displayName(currentLanguage.code)) },
                                 onClick = {
                                     selectedProduct = prod
-                                    val nextPurchaseUnit = prod.purchaseUnitId.ifBlank { prod.unit }
+                                    val nextPurchaseUnit = defaultPurchaseUnitFor(prod)
+                                    val nextFactor = defaultFactorTextFor(prod, nextPurchaseUnit)
                                     purchaseUnitId = nextPurchaseUnit
-                                    piecesPerPkgText = if (prod.piecesPerPackageScaled > 1000L) {
-                                        UnitConversionCalculator.formatScaledMilli(prod.piecesPerPackageScaled)
-                                    } else if (MeasurementUnitsCatalog.isConvertibleBulkUnit(nextPurchaseUnit)) "24" else "1"
-                                    costText = formatPlainMoney(prod.costPriceCents)
+                                    piecesPerPkgText = nextFactor
+                                    costText = defaultPurchaseCostFor(prod, nextPurchaseUnit, nextFactor)
                                     sellPriceText = formatPlainMoney(prod.sellPriceCents)
                                     prodExpanded = false
                                 }
@@ -505,12 +527,25 @@ private fun CreatePurchaseOrderDialog(
                     }
                 }
 
+                if (selectedProduct != null) {
+                    val summaryText = if (showConversionFields && piecesPerPkgText.isNotBlank()) {
+                        "${strings.configuredUnitsSummaryLabel}: $localizedPurchaseUnit ($piecesPerPkgText $sellingSymbol/$localizedPurchaseUnit) → ${strings.sellingUnitLabel}: $localizedSellingUnit"
+                    } else {
+                        "${strings.sellingUnitLabel}: $localizedSellingUnit"
+                    }
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 ExposedDropdownMenuBox(expanded = unitExpanded, onExpandedChange = { unitExpanded = it }) {
                     OutlinedTextField(
-                        value = MeasurementUnitsCatalog.localize(purchaseUnitId, currentLanguage, unitSpecs),
+                        value = localizedPurchaseUnit,
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("${strings.purchaseUnitLabel} (${strings.sellingUnitLabel}: ${MeasurementUnitsCatalog.localize(sellingUnitId, currentLanguage, unitSpecs)})") },
+                        label = { Text(strings.purchaseUnitLabel) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(unitExpanded) },
                         modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, true).fillMaxWidth().testTag("po_purchase_unit_field")
                     )
@@ -520,11 +555,13 @@ private fun CreatePurchaseOrderDialog(
                                 text = { Text("${spec.localizedName(currentLanguage)} (${spec.symbol})") },
                                 onClick = {
                                     purchaseUnitId = spec.unitId
-                                    if (!MeasurementUnitsCatalog.isConvertibleBulkUnit(spec.unitId) && spec.unitId == sellingUnitId) {
-                                        piecesPerPkgText = "1"
-                                    } else if ((piecesPerPkgText.toDoubleOrNull() ?: 1.0) <= 1.0 && MeasurementUnitsCatalog.isConvertibleBulkUnit(spec.unitId)) {
-                                        piecesPerPkgText = "24"
+                                    val nextFactor = if (spec.unitId.equals(sellingUnitId, ignoreCase = true)) {
+                                        "1"
+                                    } else {
+                                        defaultFactorTextFor(selectedProduct, spec.unitId)
                                     }
+                                    piecesPerPkgText = nextFactor
+                                    costText = defaultPurchaseCostFor(selectedProduct, spec.unitId, nextFactor)
                                     unitExpanded = false
                                 }
                             )
@@ -536,7 +573,7 @@ private fun CreatePurchaseOrderDialog(
                     OutlinedTextField(
                         value = qtyText,
                         onValueChange = { qtyText = it },
-                        label = { Text("Qty (${MeasurementUnitsCatalog.localize(purchaseUnitId, currentLanguage, unitSpecs)})") },
+                        label = { Text("${strings.purchaseQuantityLabel} ($localizedPurchaseUnit)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("po_qty_input")
@@ -545,7 +582,7 @@ private fun CreatePurchaseOrderDialog(
                         OutlinedTextField(
                             value = piecesPerPkgText,
                             onValueChange = { piecesPerPkgText = it },
-                            label = { Text(strings.piecesPerPackageLabel) },
+                            label = { Text("$localizedSellingUnit / $localizedPurchaseUnit") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("po_pieces_per_pkg_input")
@@ -559,8 +596,8 @@ private fun CreatePurchaseOrderDialog(
                         onValueChange = { costText = it },
                         label = {
                             Text(
-                                if (showConversionFields) "${strings.packageCostLabel} ($currency)"
-                                else "${strings.costPrice} ($currency)"
+                                if (showConversionFields) "${strings.costPerPurchaseUnitLabel} ($currency)"
+                                else "${strings.costPrice} / $sellingSymbol ($currency)"
                             )
                         },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -570,7 +607,7 @@ private fun CreatePurchaseOrderDialog(
                     OutlinedTextField(
                         value = sellPriceText,
                         onValueChange = { sellPriceText = it },
-                        label = { Text("${strings.sellPrice} ($currency)") },
+                        label = { Text("${strings.sellPrice} / $sellingSymbol ($currency)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("po_sell_price_input")
@@ -584,15 +621,15 @@ private fun CreatePurchaseOrderDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                "${strings.totalSellingUnitsLabel}: ${liveCalc.totalPiecesPurchased.toPlainString()} ${MeasurementUnitsCatalog.localize(sellingUnitId, currentLanguage, unitSpecs)}",
+                                "${strings.totalSellingUnitsLabel}: ${liveCalc.totalPiecesPurchased.toPlainString()} $localizedSellingUnit",
                                 style = MaterialTheme.typography.labelLarge
                             )
                             Text(
-                                "${strings.costPerSellingUnitLabel}: ${formatMoney(liveCalc.costPerPieceCentsRounded, currency)}",
+                                "${strings.costPerSellingUnitLabel} ($sellingSymbol): ${formatMoney(liveCalc.costPerPieceCentsRounded, currency)}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text(
-                                "${strings.profitPerSellingUnitLabel}: ${formatMoney(liveCalc.profitPerPieceCentsRounded, currency)}",
+                                "${strings.profitPerSellingUnitLabel} ($sellingSymbol): ${formatMoney(liveCalc.profitPerPieceCentsRounded, currency)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (liveCalc.profitPerPieceCentsRounded >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                             )
@@ -621,16 +658,15 @@ private fun CreatePurchaseOrderDialog(
                         val factorScaled = if (showConversionFields) {
                             UnitConversionCalculator.parseScaledMilli(piecesPerPkgText, 1000L)
                         } else 1000L
-                        if (qty > 0 && cost >= 0) {
-                            val localizedPkg = MeasurementUnitsCatalog.localize(purchaseUnitId, currentLanguage, unitSpecs)
+                        if (qty > 0 && cost >= 0 && (!showConversionFields || factorScaled > 0L)) {
                             draftItems += Triple(
                                 prod.displayName(currentLanguage.code),
-                                localizedPkg,
+                                "$localizedPurchaseUnit|$localizedSellingUnit",
                                 PurchaseOrderDraftItem(
                                     productId = prod.id,
                                     orderedQty = qty,
                                     unitCostCents = cost,
-                                    purchaseUnitId = purchaseUnitId,
+                                    purchaseUnitId = normalizedPurchaseUnitId,
                                     piecesPerPackageScaled = factorScaled,
                                     sellingPricePerUnitCents = sellCents.takeIf { it > 0L }
                                 )
@@ -639,13 +675,19 @@ private fun CreatePurchaseOrderDialog(
                     },
                     modifier = Modifier.fillMaxWidth().testTag("po_add_line_button")
                 ) {
-                    Text("+ Add Line Item")
+                    Text(strings.addLineItemLabel)
                 }
 
-                draftItems.forEach { (name, pkgLabel, item) ->
-                    val totalPcs = (item.orderedQty * item.piecesPerPackageScaled) / 1000L
+                draftItems.forEach { (name, unitLabels, item) ->
+                    val parts = unitLabels.split("|")
+                    val pkgLabel = parts.getOrElse(0) { localizedPurchaseUnit }
+                    val sellLabel = parts.getOrElse(1) { localizedSellingUnit }
+                    val totalPcs = java.math.BigDecimal(item.orderedQty)
+                        .multiply(java.math.BigDecimal(item.piecesPerPackageScaled))
+                        .divide(java.math.BigDecimal(1000), 0, java.math.RoundingMode.HALF_UP)
+                        .toInt()
                     Text(
-                        "• $name: ${item.orderedQty} $pkgLabel ($totalPcs base) × ${formatMoney(item.unitCostCents, currency)}",
+                        "• $name: ${item.orderedQty} $pkgLabel ($totalPcs $sellLabel) × ${formatMoney(item.unitCostCents, currency)}",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }

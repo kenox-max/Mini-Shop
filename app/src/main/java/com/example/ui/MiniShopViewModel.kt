@@ -14,7 +14,9 @@ import com.example.core.ai.TranslatedProductNames
 import com.example.core.backup.BackupInspection
 import com.example.core.backup.BackupService
 import com.example.core.export.ReceiptAndReportExporter
+import com.example.core.finance.UnitConversionCalculator
 import com.example.core.firebase.AccountBootstrapState
+import com.example.core.firebase.CloudAgent
 import com.example.core.firebase.CloudComplaintTicket
 import com.example.core.firebase.CloudUserAccount
 import com.example.core.firebase.ContactConfig
@@ -25,6 +27,7 @@ import com.example.core.firebase.GoogleSignInOutcome
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalePreferences
+import com.example.core.i18n.stringsFor
 import com.example.core.security.LicenseService
 import com.example.core.security.LicenseVerificationState
 import com.example.core.security.OwnerCredentialType
@@ -33,6 +36,8 @@ import com.example.core.security.ShopSettings
 import com.example.core.security.SupportSyncService
 import com.example.core.security.UserRole
 import com.example.core.security.VerifyPasswordResult
+import com.example.core.time.EthiopianCalendar
+import com.example.core.time.EthiopianDate
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.CartRequestItem
 import com.example.data.local.CategoryEntity
@@ -46,6 +51,7 @@ import com.example.data.local.MiniShopDatabase
 import com.example.data.local.MiniShopRepository
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentLeg
+import com.example.data.local.PendingReconciliationItem
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseItemEntity
 import com.example.data.local.PurchaseOrderDraftItem
@@ -58,7 +64,6 @@ import com.example.data.local.StockMovementEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupportTicketEntity
 import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,10 +75,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
 import java.util.UUID
 
-enum class ReportPeriod { TODAY, WEEK, MONTH, YEAR, CUSTOM }
+enum class ReportPeriod { TODAY, YESTERDAY, WEEK, MONTH, YEAR, CUSTOM }
+
+enum class ReportCalendarMode { GREGORIAN, ETHIOPIAN }
 
 sealed class TranslationUiState {
     data object Idle : TranslationUiState()
@@ -84,9 +93,26 @@ sealed class TranslationUiState {
 
 data class CartLine(
     val product: ProductEntity,
-    val quantity: Int
+    val quantity: Int = 1,
+    val lineId: String = "${product.id}_normal",
+    val quantityMilli: Long? = null,
+    val isFlexible: Boolean = false,
+    val customPriceCents: Long? = null,
+    val isQuantityKnown: Boolean = true,
+    val portionLabel: String = ""
 ) {
-    val lineTotalCents: Long get() = product.sellPriceCents * quantity
+    val effectiveQuantityMilli: Long
+        get() = quantityMilli ?: (quantity.toLong() * 1000L)
+
+    val lineTotalCents: Long
+        get() = if (isFlexible) {
+            customPriceCents ?: 0L
+        } else {
+            BigDecimal(product.sellPriceCents)
+                .multiply(BigDecimal(effectiveQuantityMilli))
+                .divide(BigDecimal(1000L), 0, RoundingMode.HALF_UP)
+                .toLong()
+        }
 }
 
 class MiniShopViewModel(application: Application) : AndroidViewModel(application) {
@@ -97,7 +123,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val backupService = BackupService(application)
     val exporter = ReceiptAndReportExporter(application)
     val supportSyncService = SupportSyncService(application)
-    val firestoreSyncRepo = FirestoreSyncRepository(application)
+    private val firestoreRepo = FirestoreSyncRepository(application)
     private val contactConfigStore = ContactConfigStore(application)
     private val localePreferences = LocalePreferences(application)
     private val translationService = ProductTranslationService()
@@ -109,6 +135,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.LIGHT)
 
     val categories: StateFlow<List<CategoryEntity>> = repository.categories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val measurementUnits: StateFlow<List<MeasurementUnitEntity>> = repository.measurementUnits
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val shopTypes: StateFlow<List<ShopTypeEntity>> = repository.shopTypes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val activeProducts: StateFlow<List<ProductEntity>> = repository.activeProducts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -140,16 +170,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val supportTickets: StateFlow<List<SupportTicketEntity>> = repository.supportTickets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val measurementUnits: StateFlow<List<MeasurementUnitEntity>> = repository.measurementUnits
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val shopTypes: StateFlow<List<ShopTypeEntity>> = repository.shopTypes
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val unreadSupportCount: StateFlow<Int> = repository.unreadSupportCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val complaintMessages: StateFlow<List<ComplaintMessageEntity>> = repository.complaintMessages
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val pendingReconciliationItems: StateFlow<List<PendingReconciliationItem>> = repository.pendingReconciliationItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _firebaseUser = MutableStateFlow(GoogleAuthHelper.currentUserOrNull(application))
+    private val _firebaseUser = MutableStateFlow<FirebaseUser?>(null)
     val firebaseUser: StateFlow<FirebaseUser?> = _firebaseUser.asStateFlow()
 
     private val _accountBootstrapState = MutableStateFlow<AccountBootstrapState?>(null)
@@ -164,8 +192,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _contactConfig = MutableStateFlow(contactConfigStore.getCached())
     val contactConfig: StateFlow<ContactConfig> = _contactConfig.asStateFlow()
 
+    private val _activeAgents = MutableStateFlow<List<CloudAgent>>(emptyList())
+    val activeAgents: StateFlow<List<CloudAgent>> = _activeAgents.asStateFlow()
+
     private val _adminUsers = MutableStateFlow<List<CloudUserAccount>>(emptyList())
     val adminUsers: StateFlow<List<CloudUserAccount>> = _adminUsers.asStateFlow()
+
+    private val _adminAgents = MutableStateFlow<List<CloudAgent>>(emptyList())
+    val adminAgents: StateFlow<List<CloudAgent>> = _adminAgents.asStateFlow()
 
     private val _adminComplaints = MutableStateFlow<List<CloudComplaintTicket>>(emptyList())
     val adminComplaints: StateFlow<List<CloudComplaintTicket>> = _adminComplaints.asStateFlow()
@@ -207,6 +241,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _cart = MutableStateFlow<List<CartLine>>(emptyList())
     val cart: StateFlow<List<CartLine>> = _cart.asStateFlow()
 
+    private val _isCheckingOut = MutableStateFlow(false)
+    val isCheckingOut: StateFlow<Boolean> = _isCheckingOut.asStateFlow()
+
     private val _activeIdempotencyKey = MutableStateFlow(UUID.randomUUID().toString())
 
     private val _lastReceipt = MutableStateFlow<CompletedSaleReceipt?>(null)
@@ -221,8 +258,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _reportPeriod = MutableStateFlow(ReportPeriod.TODAY)
     val reportPeriod: StateFlow<ReportPeriod> = _reportPeriod.asStateFlow()
 
+    private val _reportCalendarMode = MutableStateFlow(ReportCalendarMode.GREGORIAN)
+    val reportCalendarMode: StateFlow<ReportCalendarMode> = _reportCalendarMode.asStateFlow()
+
     private val _reportSnapshot = MutableStateFlow<ReportSnapshot?>(null)
     val reportSnapshot: StateFlow<ReportSnapshot?> = _reportSnapshot.asStateFlow()
+
+    private var lastCustomStartMs: Long? = null
+    private var lastCustomEndMs: Long? = null
 
     private val _localBackups = MutableStateFlow<List<File>>(emptyList())
     val localBackups: StateFlow<List<File>> = _localBackups.asStateFlow()
@@ -234,271 +277,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     private var refreshReportsJob: Job? = null
-    private var cloudCatalogsJob: Job? = null
-    private var userComplaintsJob: Job? = null
-    private var bootstrapJob: Job? = null
-    private val messageObserveJobs = mutableMapOf<String, Job>()
+    private var cloudSyncJobs: MutableList<Job> = mutableListOf()
+    private var messageObserverJob: Job? = null
+
+    private fun s() = stringsFor(language.value)
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { repository.ensureDefaultCatalogsSeeded() }
-        }
-        _firebaseUser.value?.let { user ->
-            onAuthenticatedUser(user)
+            repository.ensureDefaultCatalogsSeeded()
         }
         refreshReports()
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        cloudCatalogsJob?.cancel()
-        userComplaintsJob?.cancel()
-        bootstrapJob?.cancel()
-        messageObserveJobs.values.forEach { it.cancel() }
-        messageObserveJobs.clear()
-        firestoreSyncRepo.removeAllListeners()
-    }
-
-    fun attemptSilentSignIn(context: Context) {
-        if (!GoogleAuthHelper.isFirebaseReady(context)) return
-        val current = _firebaseUser.value ?: GoogleAuthHelper.currentUserOrNull(context)
-        if (current != null) {
-            _firebaseUser.value = current
-            if (_accountBootstrapState.value == null) {
-                onAuthenticatedUser(current)
-            }
-            return
-        }
-        viewModelScope.launch {
-            _isSigningIn.value = true
-            try {
-                when (val outcome = GoogleAuthHelper.attemptAutoSignIn(context)) {
-                    is GoogleSignInOutcome.Success -> {
-                        _firebaseUser.value = outcome.user
-                        _signInError.value = null
-                        onAuthenticatedUser(outcome.user)
-                    }
-                    is GoogleSignInOutcome.Cancelled -> Unit
-                    is GoogleSignInOutcome.Error -> Unit
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                _isSigningIn.value = false
-            }
-        }
-    }
-
-    fun signInWithGoogle(context: Context) {
-        viewModelScope.launch {
-            _isSigningIn.value = true
-            _signInError.value = null
-            try {
-                when (val outcome = GoogleAuthHelper.signInInteractive(context)) {
-                    is GoogleSignInOutcome.Success -> {
-                        _firebaseUser.value = outcome.user
-                        _signInError.value = null
-                        onAuthenticatedUser(outcome.user)
-                    }
-                    is GoogleSignInOutcome.Cancelled -> {
-                        _signInError.value = null
-                    }
-                    is GoogleSignInOutcome.Error -> {
-                        _signInError.value = outcome.message
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                _isSigningIn.value = false
-            }
-        }
-    }
-
-    fun signOut(context: Context) {
-        cloudCatalogsJob?.cancel()
-        cloudCatalogsJob = null
-        userComplaintsJob?.cancel()
-        userComplaintsJob = null
-        bootstrapJob?.cancel()
-        bootstrapJob = null
-        messageObserveJobs.values.forEach { it.cancel() }
-        messageObserveJobs.clear()
-
-        viewModelScope.launch {
-            GoogleAuthHelper.signOut(context) {
-                firestoreSyncRepo.removeAllListeners()
-            }
-            _firebaseUser.value = null
-            _accountBootstrapState.value = null
-            _adminUsers.value = emptyList()
-            _adminComplaints.value = emptyList()
-            _signInError.value = null
-        }
-    }
-
-    private fun onAuthenticatedUser(user: FirebaseUser) {
-        if (!GoogleAuthHelper.isFirebaseReady(getApplication())) return
-        startCloudCatalogListeners()
-        startUserComplaintsListener(user.uid)
-
-        bootstrapJob?.cancel()
-        bootstrapJob = viewModelScope.launch {
-            firestoreSyncRepo.fetchAccountBootstrapState(
-                uid = user.uid,
-                email = user.email.orEmpty(),
-                emailVerified = user.isEmailVerified
-            ).onSuccess { state ->
-                _accountBootstrapState.value = state
-                if (state.isAdmin) {
-                    firestoreSyncRepo.seedCloudCatalogsIfEmpty(user.email.orEmpty())
-                }
-                if (state.onboardingCompleted) {
-                    withContext(Dispatchers.IO) {
-                        val current = _shopSettings.value
-                        val profile = state.shopProfile
-                        val acc = state.account
-                        val merged = current.copy(
-                            shopName = profile?.shopName?.ifBlank { null }
-                                ?: acc?.shopName?.ifBlank { null }
-                                ?: current.shopName,
-                            ownerName = profile?.ownerName?.ifBlank { null }
-                                ?: acc?.ownerName?.ifBlank { null }
-                                ?: current.ownerName,
-                            ownerEmail = user.email.orEmpty().ifBlank { current.ownerEmail },
-                            shopType = profile?.shopType?.ifBlank { null }
-                                ?: acc?.shopType?.ifBlank { null }
-                                ?: current.shopType,
-                            city = profile?.city?.ifBlank { null }
-                                ?: acc?.city?.ifBlank { null }
-                                ?: current.city,
-                            phone = profile?.phone?.ifBlank { null }
-                                ?: acc?.phone?.ifBlank { null }
-                                ?: current.phone,
-                            currency = profile?.currency?.ifBlank { null } ?: current.currency,
-                            taxRateBps = profile?.taxRateBps ?: current.taxRateBps,
-                            costingMethod = profile?.costingMethod?.ifBlank { null } ?: current.costingMethod,
-                            allowNegativeStock = profile?.allowNegativeStock ?: current.allowNegativeStock,
-                            onboardingCompleted = true
-                        )
-                        securityService.saveShopSettings(merged)
-                        val saved = securityService.getShopSettings()
-                        withContext(Dispatchers.Main) {
-                            _shopSettings.value = saved
-                        }
-                    }
-                }
-            }.onFailure { err ->
-                _statusMessage.value = err.message
-            }
-        }
-    }
-
-    private fun startCloudCatalogListeners() {
-        if (cloudCatalogsJob?.isActive == true) return
-        cloudCatalogsJob = viewModelScope.launch {
-            launch {
-                firestoreSyncRepo.observeShopTypes().collect { types ->
-                    withContext(Dispatchers.IO) { repository.syncShopTypesFromCloud(types) }
-                }
-            }
-            launch {
-                firestoreSyncRepo.observeMeasurementUnits().collect { units ->
-                    withContext(Dispatchers.IO) { repository.syncMeasurementUnitsFromCloud(units) }
-                }
-            }
-            launch {
-                firestoreSyncRepo.observeContactConfig().collect { cfg ->
-                    contactConfigStore.saveCached(cfg)
-                    _contactConfig.value = cfg
-                }
-            }
-        }
-    }
-
-    private fun startUserComplaintsListener(uid: String) {
-        userComplaintsJob?.cancel()
-        userComplaintsJob = viewModelScope.launch {
-            firestoreSyncRepo.observeUserComplaints(uid).collect { cloudList ->
-                withContext(Dispatchers.IO) {
-                    cloudList.forEach { cloud ->
-                        if (cloud.subject.isNotBlank() && cloud.description.isNotBlank()) {
-                            runCatching {
-                                repository.upsertSupportTicket(
-                                    SupportTicketEntity(
-                                        ticketCode = cloud.ticketCode.ifBlank { cloud.id },
-                                        deviceId = cloud.deviceId.ifBlank { licenseService.getDeviceId() },
-                                        shopName = cloud.shopName.ifBlank { _shopSettings.value.shopName },
-                                        category = cloud.category.ifBlank { "BUG" },
-                                        subject = cloud.subject,
-                                        message = cloud.description,
-                                        status = cloud.status.ifBlank { "SUBMITTED" },
-                                        developerSolution = cloud.adminResponse,
-                                        priority = cloud.priority.ifBlank { "MEDIUM" },
-                                        attachmentBase64 = cloud.attachmentBase64,
-                                        attachmentName = cloud.attachmentName,
-                                        remoteDocId = cloud.id,
-                                        userId = cloud.userId,
-                                        hasUnreadAdminReply = cloud.hasUnreadAdminReply,
-                                        resolvedAt = cloud.resolvedAt?.toDate()?.time,
-                                        createdAt = cloud.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
-                                        updatedAt = cloud.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun completeShopOnboarding(
-        shopName: String,
-        ownerName: String,
-        shopType: String,
-        city: String,
-        phone: String
-    ) {
-        val user = _firebaseUser.value
-        val updated = _shopSettings.value.copy(
-            shopName = shopName.trim().ifBlank { "Mini Shop" },
-            ownerName = ownerName.trim(),
-            ownerEmail = user?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail },
-            shopType = shopType.trim().ifBlank { "General Store" },
-            city = city.trim(),
-            phone = phone.trim(),
-            onboardingCompleted = true
-        )
-        viewModelScope.launch(Dispatchers.IO) {
-            securityService.saveShopSettings(updated)
-            val saved = securityService.getShopSettings()
-            withContext(Dispatchers.Main) {
-                _shopSettings.value = saved
-            }
-            if (user != null) {
-                firestoreSyncRepo.saveOnboardingAndShopProfile(
-                    uid = user.uid,
-                    email = user.email.orEmpty(),
-                    settings = saved
-                ).onSuccess {
-                    val prev = _accountBootstrapState.value
-                    _accountBootstrapState.value = prev?.copy(onboardingCompleted = true)
-                        ?: AccountBootstrapState(
-                            uid = user.uid,
-                            email = user.email.orEmpty(),
-                            account = null,
-                            shopProfile = null,
-                            isAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified,
-                            isDeactivated = false,
-                            onboardingCompleted = true
-                        )
-                    _statusMessage.value = "Shop setup complete"
-                }.onFailure { err ->
-                    _statusMessage.value = err.message ?: "Saved locally; cloud sync pending"
-                }
-            }
-        }
     }
 
     fun clearStatusMessage() {
@@ -555,27 +343,26 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveShopSettings(settings: ShopSettings) {
-        val current = _shopSettings.value
-        val user = _firebaseUser.value
-        val merged = settings.copy(
-            ownerEmail = settings.ownerEmail.ifBlank { user?.email.orEmpty().ifBlank { current.ownerEmail } },
-            onboardingCompleted = settings.onboardingCompleted || current.onboardingCompleted
-        )
         viewModelScope.launch(Dispatchers.IO) {
-            securityService.saveShopSettings(merged)
+            securityService.saveShopSettings(settings)
             val saved = securityService.getShopSettings()
             withContext(Dispatchers.Main) {
                 _shopSettings.value = saved
-                _statusMessage.value = "Shop settings saved"
+                _statusMessage.value = s().msgShopSettingsSaved
             }
+            val user = _firebaseUser.value
             if (user != null && saved.onboardingCompleted) {
-                firestoreSyncRepo.saveOnboardingAndShopProfile(user.uid, user.email.orEmpty(), saved)
+                firestoreRepo.saveOnboardingAndShopProfile(
+                    uid = user.uid,
+                    email = user.email.orEmpty(),
+                    settings = saved
+                )
             }
             repository.logAudit(
                 action = "SHOP_SETTINGS",
                 entityType = "SETTINGS",
                 entityId = "SHOP",
-                summary = "Updated shop settings (${saved.shopName}, ${saved.currency}, tax=${saved.taxRateBps}bps)",
+                summary = "Updated shop settings (${settings.shopName}, ${settings.currency}, tax=${settings.taxRateBps}bps)",
                 actorRole = _currentRole.value.name
             )
         }
@@ -589,7 +376,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveShopUser(user: ShopUserEntity) {
         viewModelScope.launch {
             runCatching { repository.upsertShopUser(user, _currentRole.value.name) }
-                .onSuccess { _statusMessage.value = "Saved user ${user.name}" }
+                .onSuccess { _statusMessage.value = "${s().msgSavedUser}: ${user.name}" }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -698,7 +485,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 }
                 .onFailure { err ->
                     _translationState.value = TranslationUiState.Error(
-                        err.localizedMessage ?: "Auto-translation unavailable. Enter names manually or retry."
+                        err.localizedMessage ?: s().msgAutoTranslationUnavailable
                     )
                 }
         }
@@ -707,25 +494,164 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private fun canAllowNegativeStock(): Boolean =
         _currentRole.value == UserRole.OWNER && _shopSettings.value.allowNegativeStock
 
+    fun canUseFlexibleSelling(): Boolean =
+        _currentRole.value == UserRole.OWNER ||
+            !_isOwnerPasswordSet.value ||
+            _shopSettings.value.allowCashierFlexibleSelling
+
+    private fun reservedMilliForProduct(
+        lines: List<CartLine>,
+        productId: Long,
+        excludeLineId: String? = null
+    ): Long = lines
+        .filter { it.product.id == productId && it.isQuantityKnown && it.lineId != excludeLineId }
+        .sumOf { it.effectiveQuantityMilli }
+
     fun addToCart(product: ProductEntity) {
         val allowNegative = canAllowNegativeStock()
         val current = _cart.value.toMutableList()
-        val idx = current.indexOfFirst { it.product.id == product.id }
+        val idx = current.indexOfFirst { it.product.id == product.id && !it.isFlexible }
+        val otherReserved = reservedMilliForProduct(
+            lines = current,
+            productId = product.id,
+            excludeLineId = if (idx >= 0) current[idx].lineId else null
+        )
         if (idx >= 0) {
             val existing = current[idx]
-            if (existing.quantity < product.stockQty || allowNegative) {
-                current[idx] = existing.copy(quantity = existing.quantity + 1)
+            val nextMilli = existing.effectiveQuantityMilli + 1000L
+            if (otherReserved + nextMilli <= product.stockQtyMilli || allowNegative) {
+                current[idx] = existing.copy(
+                    quantity = existing.quantity + 1,
+                    quantityMilli = null
+                )
             } else {
-                _statusMessage.value = "Only ${product.stockQty} in stock for ${product.name}"
+                _statusMessage.value = "${s().msgInsufficientStock}: ${UnitConversionCalculator.formatScaledMilli(product.stockQtyMilli)} (${product.name})"
             }
         } else {
-            if (product.stockQty > 0 || allowNegative) {
-                current += CartLine(product, 1)
+            if (otherReserved + 1000L <= product.stockQtyMilli || allowNegative) {
+                current += CartLine(
+                    product = product,
+                    quantity = 1,
+                    lineId = "${product.id}_normal",
+                    quantityMilli = null
+                )
             } else {
-                _statusMessage.value = "${product.name} is out of stock"
+                _statusMessage.value = "${product.name} ${s().msgOutOfStock}"
             }
         }
         _cart.value = current
+    }
+
+    fun addFlexibleLineToCart(product: ProductEntity) {
+        if (!canUseFlexibleSelling()) {
+            _statusMessage.value = s().msgOwnerPermRequiredFlex
+            return
+        }
+        val current = _cart.value.toMutableList()
+        val existingIdx = current.indexOfFirst { it.product.id == product.id }
+        if (existingIdx >= 0) {
+            toggleLineFlexibleMode(current[existingIdx].lineId, true)
+            return
+        }
+        if (product.stockQtyMilli < 1000L && !canAllowNegativeStock()) {
+            _statusMessage.value = "${product.name} ${s().msgOutOfStock}"
+            return
+        }
+        current += CartLine(
+            product = product,
+            quantity = 1,
+            lineId = "${product.id}_flex_${UUID.randomUUID().toString().take(6)}",
+            quantityMilli = 1000L,
+            isFlexible = true,
+            customPriceCents = product.sellPriceCents.takeIf { it > 0L },
+            isQuantityKnown = true,
+            portionLabel = ""
+        )
+        _cart.value = current
+    }
+
+    fun toggleLineFlexibleMode(lineId: String, flexible: Boolean) {
+        if (flexible && !canUseFlexibleSelling()) {
+            _statusMessage.value = s().msgOwnerPermRequiredFlex
+            return
+        }
+        val allowNegative = canAllowNegativeStock()
+        val current = _cart.value.toMutableList()
+        val idx = current.indexOfFirst { it.lineId == lineId }
+        if (idx < 0) return
+        val line = current[idx]
+        if (flexible) {
+            val initialMilli = line.effectiveQuantityMilli.takeIf { it > 0L } ?: 1000L
+            current[idx] = line.copy(
+                isFlexible = true,
+                customPriceCents = (line.customPriceCents ?: line.lineTotalCents).takeIf { it > 0L },
+                quantityMilli = initialMilli,
+                isQuantityKnown = true,
+                portionLabel = ""
+            )
+        } else {
+            val existingNormalIdx = current.indexOfFirst {
+                it.product.id == line.product.id && !it.isFlexible && it.lineId != lineId
+            }
+            val resetQty = (line.effectiveQuantityMilli / 1000L).toInt().coerceAtLeast(1)
+            val resetMilli = resetQty.toLong() * 1000L
+            if (existingNormalIdx >= 0) {
+                val targetNormal = current[existingNormalIdx]
+                val combinedMilli = targetNormal.effectiveQuantityMilli + resetMilli
+                val otherReserved = reservedMilliForProduct(current, line.product.id, targetNormal.lineId) -
+                    (if (line.isQuantityKnown) line.effectiveQuantityMilli else 0L)
+                if (otherReserved + combinedMilli <= line.product.stockQtyMilli || allowNegative) {
+                    current[existingNormalIdx] = targetNormal.copy(
+                        quantity = UnitConversionCalculator.toCompatInt(combinedMilli),
+                        quantityMilli = null
+                    )
+                    current.removeAt(idx)
+                } else {
+                    current.removeAt(idx)
+                }
+            } else {
+                val otherReserved = reservedMilliForProduct(current, line.product.id, lineId)
+                val maxAllowedWhole = ((line.product.stockQtyMilli - otherReserved).coerceAtLeast(0L) / 1000L).toInt()
+                val safeQty = if (allowNegative) resetQty else resetQty.coerceAtMost(maxAllowedWhole.coerceAtLeast(1))
+                current[idx] = line.copy(
+                    lineId = "${line.product.id}_normal",
+                    quantity = safeQty,
+                    quantityMilli = null,
+                    isFlexible = false,
+                    customPriceCents = null,
+                    isQuantityKnown = true,
+                    portionLabel = ""
+                )
+            }
+        }
+        _cart.value = current
+    }
+
+    fun updateFlexibleLine(
+        lineId: String,
+        customPriceCents: Long?,
+        quantityMilli: Long?,
+        isQuantityKnown: Boolean,
+        portionLabel: String
+    ) {
+        val current = _cart.value.toMutableList()
+        val idx = current.indexOfFirst { it.lineId == lineId }
+        if (idx < 0) return
+        val line = current[idx]
+        val resolvedMilli = (quantityMilli ?: line.effectiveQuantityMilli).coerceAtLeast(1000L)
+        current[idx] = line.copy(
+            isFlexible = true,
+            customPriceCents = customPriceCents,
+            quantityMilli = resolvedMilli,
+            quantity = UnitConversionCalculator.toCompatInt(resolvedMilli),
+            isQuantityKnown = true,
+            portionLabel = ""
+        )
+        _cart.value = current
+    }
+
+    fun removeCartLine(lineId: String) {
+        _cart.value = _cart.value.filterNot { it.lineId == lineId }
     }
 
     fun updateCartQty(productId: Long, nextQty: Int) {
@@ -736,10 +662,17 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val line = current[idx]
         if (nextQty <= 0) {
             current.removeAt(idx)
-        } else if (nextQty <= line.product.stockQty || allowNegative) {
-            current[idx] = line.copy(quantity = nextQty)
         } else {
-            _statusMessage.value = "Max available stock: ${line.product.stockQty}"
+            val nextMilli = nextQty.toLong() * 1000L
+            val otherReserved = reservedMilliForProduct(current, productId, line.lineId)
+            if (otherReserved + nextMilli <= line.product.stockQtyMilli || allowNegative) {
+                current[idx] = line.copy(
+                    quantity = nextQty,
+                    quantityMilli = if (line.isFlexible) nextMilli else null
+                )
+            } else {
+                _statusMessage.value = "${s().msgInsufficientStock}: ${UnitConversionCalculator.formatScaledMilli(line.product.stockQtyMilli)}"
+            }
         }
         _cart.value = current
     }
@@ -756,7 +689,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 addToCart(found)
             } else {
                 onNotFound(code)
-                _statusMessage.value = "No active product matches code: $code"
+                _statusMessage.value = "${s().msgNoProductMatchesCode}: $code"
             }
         }
     }
@@ -772,35 +705,52 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         onCompleted: (CompletedSaleReceipt) -> Unit = {}
     ) {
         val lines = _cart.value
-        if (lines.isEmpty()) return
+        if (lines.isEmpty() || _isCheckingOut.value) return
         val settings = _shopSettings.value
         val cashier = if (_currentRole.value == UserRole.OWNER) "OWNER" else _activeCashierName.value
+        val allowFlex = canUseFlexibleSelling()
+        _isCheckingOut.value = true
         viewModelScope.launch {
-            runCatching {
-                repository.completeSale(
-                    items = lines.map { CartRequestItem(it.product.id, it.quantity) },
-                    discountCents = discountCents,
-                    paymentMethod = paymentMethod,
-                    paidCents = paidCents,
-                    customerId = customerId,
-                    cashierName = cashier,
-                    idempotencyKey = _activeIdempotencyKey.value,
-                    taxRateBps = settings.taxRateBps,
-                    taxInclusive = settings.taxInclusive,
-                    notes = notes,
-                    creditDueDateMs = creditDueDateMs,
-                    paymentLegs = paymentLegs,
-                    allowNegativeStock = canAllowNegativeStock(),
-                    costingMethod = settings.costingMethod
-                )
-            }.onSuccess { receipt ->
-                _lastReceipt.value = receipt
-                _cart.value = emptyList()
-                _activeIdempotencyKey.value = UUID.randomUUID().toString()
-                refreshReports()
-                onCompleted(receipt)
-            }.onFailure { err ->
-                _statusMessage.value = err.message ?: "Checkout failed"
+            try {
+                runCatching {
+                    repository.completeSale(
+                        items = lines.map {
+                            CartRequestItem(
+                                productId = it.product.id,
+                                quantity = it.quantity,
+                                quantityMilli = it.effectiveQuantityMilli,
+                                isFlexibleSale = it.isFlexible,
+                                customTotalPriceCents = it.customPriceCents,
+                                isQuantityKnown = true,
+                                portionLabel = ""
+                            )
+                        },
+                        discountCents = discountCents,
+                        paymentMethod = paymentMethod,
+                        paidCents = paidCents,
+                        customerId = customerId,
+                        cashierName = cashier,
+                        idempotencyKey = _activeIdempotencyKey.value,
+                        taxRateBps = settings.taxRateBps,
+                        taxInclusive = settings.taxInclusive,
+                        notes = notes,
+                        creditDueDateMs = creditDueDateMs,
+                        paymentLegs = paymentLegs,
+                        allowNegativeStock = canAllowNegativeStock(),
+                        costingMethod = settings.costingMethod,
+                        allowFlexibleOverride = allowFlex
+                    )
+                }.onSuccess { receipt ->
+                    _lastReceipt.value = receipt
+                    _cart.value = emptyList()
+                    _activeIdempotencyKey.value = UUID.randomUUID().toString()
+                    refreshReports()
+                    onCompleted(receipt)
+                }.onFailure { err ->
+                    _statusMessage.value = err.message ?: s().msgCheckoutFailed
+                }
+            } finally {
+                _isCheckingOut.value = false
             }
         }
     }
@@ -817,9 +767,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 repository.refundSale(saleId, reason, _currentRole.value.name)
             }.onSuccess {
                 refreshReports()
-                _statusMessage.value = "Sale refunded & stock restored"
+                _statusMessage.value = s().msgSaleRefunded
             }.onFailure {
-                _statusMessage.value = it.message ?: "Refund failed"
+                _statusMessage.value = it.message ?: s().msgRefundFailed
             }
         }
     }
@@ -860,7 +810,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.upsertProduct(prepared, _currentRole.value.name) }
                 .onSuccess { savedId ->
                     refreshReports()
-                    _statusMessage.value = "Saved ${prepared.displayName(activeLang.code)}"
+                    _statusMessage.value = "${s().msgSavedProduct}: ${prepared.displayName(activeLang.code)}"
                     val needsAi = prepared.nameEn.isBlank() || prepared.nameAm.isBlank() || prepared.nameOm.isBlank()
                     if (needsAi) {
                         launch {
@@ -895,11 +845,15 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun adjustStock(productId: Long, delta: Int, note: String, reasonLabel: String) {
+        adjustStockMilli(productId, delta.toLong() * 1000L, note, reasonLabel)
+    }
+
+    fun adjustStockMilli(productId: Long, deltaMilli: Long, note: String, reasonLabel: String) {
         viewModelScope.launch {
             runCatching {
-                repository.adjustStock(
+                repository.adjustStockMilli(
                     productId = productId,
-                    deltaQty = delta,
+                    deltaQtyMilli = deltaMilli,
                     actorRole = _currentRole.value.name,
                     note = note,
                     reasonLabel = reasonLabel,
@@ -907,9 +861,29 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess {
                 refreshReports()
-                _statusMessage.value = "Stock updated"
+                _statusMessage.value = s().msgStockUpdated
             }.onFailure {
-                _statusMessage.value = it.message ?: "Stock adjustment failed"
+                _statusMessage.value = it.message ?: s().msgStockAdjustFailed
+            }
+        }
+    }
+
+    fun reconcileFlexibleSaleItem(saleItemId: Long, actualQtyMilli: Long, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching {
+                repository.reconcileFlexibleSaleItem(
+                    saleItemId = saleItemId,
+                    actualQtyMilli = actualQtyMilli,
+                    actorRole = _currentRole.value.name,
+                    allowNegativeStock = canAllowNegativeStock(),
+                    costingMethod = _shopSettings.value.costingMethod
+                )
+            }.onSuccess {
+                refreshReports()
+                _statusMessage.value = s().msgStockReconciled
+                onSuccess()
+            }.onFailure {
+                _statusMessage.value = it.message ?: s().msgReconcileFailed
             }
         }
     }
@@ -917,7 +891,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveSupplier(supplier: SupplierEntity) {
         viewModelScope.launch {
             runCatching { repository.upsertSupplier(supplier) }
-                .onSuccess { _statusMessage.value = "Supplier saved" }
+                .onSuccess { _statusMessage.value = s().msgSupplierSaved }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -925,13 +899,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun createPurchaseOrder(supplierId: Long, items: List<PurchaseOrderDraftItem>, note: String) {
         viewModelScope.launch {
             runCatching { repository.createPurchaseOrder(supplierId, items, note) }
-                .onSuccess { _statusMessage.value = "Purchase order created" }
+                .onSuccess { _statusMessage.value = s().msgPoCreated }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
 
     fun receivePurchaseOrder(purchaseId: Long, paidNowCents: Long, method: String) {
-        val costingMethod = _shopSettings.value.costingMethod
         viewModelScope.launch {
             runCatching {
                 repository.receivePurchaseOrder(
@@ -939,11 +912,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     paidNowCents = paidNowCents,
                     paymentMethod = method,
                     actorRole = _currentRole.value.name,
-                    costingMethod = costingMethod
+                    costingMethod = _shopSettings.value.costingMethod
                 )
             }.onSuccess {
                 refreshReports()
-                _statusMessage.value = "Stock received & inventory updated"
+                _statusMessage.value = s().msgStockReceived
             }.onFailure { _statusMessage.value = it.message }
         }
     }
@@ -953,7 +926,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.recordSupplierPayment(supplierId, amountCents, method, note) }
                 .onSuccess {
                     refreshReports()
-                    _statusMessage.value = "Supplier payment recorded"
+                    _statusMessage.value = s().msgSupplierPaymentRecorded
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
@@ -962,7 +935,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveCustomer(customer: CustomerEntity) {
         viewModelScope.launch {
             runCatching { repository.upsertCustomer(customer) }
-                .onSuccess { _statusMessage.value = "Customer saved" }
+                .onSuccess { _statusMessage.value = s().msgCustomerSaved }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
@@ -982,7 +955,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.recordCustomerRepayment(customerId, amountCents, method, note) }
                 .onSuccess {
                     refreshReports()
-                    _statusMessage.value = "Repayment recorded"
+                    _statusMessage.value = s().msgRepaymentRecorded
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
@@ -1003,7 +976,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onSuccess {
                 refreshReports()
-                _statusMessage.value = "Expense recorded"
+                _statusMessage.value = s().msgExpenseRecorded
             }.onFailure { _statusMessage.value = it.message }
         }
     }
@@ -1012,13 +985,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.loadSampleShopData()
             refreshReports()
-            _statusMessage.value = "Sample catalog loaded"
+            _statusMessage.value = s().msgSampleCatalogLoaded
+        }
+    }
+
+    fun setReportCalendarMode(mode: ReportCalendarMode) {
+        if (_reportCalendarMode.value != mode) {
+            _reportCalendarMode.value = mode
+            refreshReports(lastCustomStartMs, lastCustomEndMs)
         }
     }
 
     fun selectReportPeriod(period: ReportPeriod, customStartMs: Long? = null, customEndMs: Long? = null) {
         _reportPeriod.value = period
-        refreshReports(customStartMs, customEndMs)
+        if (period == ReportPeriod.CUSTOM) {
+            if (customStartMs != null) lastCustomStartMs = customStartMs
+            if (customEndMs != null) lastCustomEndMs = customEndMs
+        }
+        refreshReports(customStartMs ?: lastCustomStartMs, customEndMs ?: lastCustomEndMs)
     }
 
     fun refreshReports(customStartMs: Long? = null, customEndMs: Long? = null) {
@@ -1029,16 +1013,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             val today = repository.computeReportSnapshot(startOfToday, now)
 
             val period = _reportPeriod.value
+            val effectiveCustomStart = customStartMs ?: lastCustomStartMs
+            val effectiveCustomEnd = customEndMs ?: lastCustomEndMs
             val periodSnap = if (period == ReportPeriod.TODAY && customStartMs == null && customEndMs == null) {
                 today
             } else {
-                val (start, end) = when (period) {
-                    ReportPeriod.TODAY -> startOfToday to now
-                    ReportPeriod.WEEK -> (now - 7L * 86_400_000L) to now
-                    ReportPeriod.MONTH -> (now - 30L * 86_400_000L) to now
-                    ReportPeriod.YEAR -> (now - 365L * 86_400_000L) to now
-                    ReportPeriod.CUSTOM -> (customStartMs ?: startOfToday) to (customEndMs ?: now)
-                }
+                val (start, end) = resolvePeriodBounds(
+                    period = period,
+                    calendarMode = _reportCalendarMode.value,
+                    now = now,
+                    customStartMs = effectiveCustomStart,
+                    customEndMs = effectiveCustomEnd
+                )
                 repository.computeReportSnapshot(start, end)
             }
             withContext(Dispatchers.Main) {
@@ -1066,10 +1052,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onSuccess { file ->
                 refreshBackupsList()
-                _statusMessage.value = "Encrypted backup created: ${file.name}"
+                _statusMessage.value = "${s().msgBackupCreated}: ${file.name}"
                 onCreated(file)
             }.onFailure {
-                _statusMessage.value = it.message ?: "Backup failed"
+                _statusMessage.value = it.message ?: s().msgBackupFailed
             }
         }
     }
@@ -1083,9 +1069,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     backupService.writeTextToUri(uri, encrypted)
                 }
             }.onSuccess {
-                _statusMessage.value = "Backup exported to selected file"
+                _statusMessage.value = s().msgBackupExported
             }.onFailure {
-                _statusMessage.value = it.message ?: "Export failed"
+                _statusMessage.value = it.message ?: s().msgExportFailed
             }
         }
     }
@@ -1100,7 +1086,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { inspection ->
                 _pendingRestoreInspection.value = inspection
             }.onFailure {
-                _statusMessage.value = "Decrypt failed: ${it.message ?: "Wrong passphrase or invalid file"}"
+                _statusMessage.value = "${s().msgDecryptFailed}: ${it.message ?: s().msgDecryptFailed}"
             }
         }
     }
@@ -1115,7 +1101,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { inspection ->
                 _pendingRestoreInspection.value = inspection
             }.onFailure {
-                _statusMessage.value = "Decrypt failed: ${it.message ?: "Wrong passphrase or invalid file"}"
+                _statusMessage.value = "${s().msgDecryptFailed}: ${it.message ?: s().msgDecryptFailed}"
             }
         }
     }
@@ -1133,12 +1119,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 _pendingRestoreInspection.value = null
                 refreshReports()
                 _statusMessage.value = if (verification.verified) {
-                    "Verified restore: ${verification.actualTotalRecords}/${verification.expectedTotalRecords} records"
+                    "${s().msgRestoreVerified}: ${verification.actualTotalRecords}/${verification.expectedTotalRecords}"
                 } else {
-                    "Restore verification mismatch (${verification.actualTotalRecords}/${verification.expectedTotalRecords})"
+                    "${s().msgRestoreMismatch} (${verification.actualTotalRecords}/${verification.expectedTotalRecords})"
                 }
             }.onFailure {
-                _statusMessage.value = "Restore failed: ${it.message}"
+                _statusMessage.value = "${s().msgRestoreFailed}: ${it.message}"
             }
         }
     }
@@ -1151,7 +1137,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { pdf ->
                 exporter.shareFile(pdf, "application/pdf", title)
             }.onFailure {
-                _statusMessage.value = it.message ?: "Export failed"
+                _statusMessage.value = it.message ?: s().msgExportFailed
             }
         }
     }
@@ -1164,33 +1150,51 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { pdf ->
                 exporter.printPdfFile("Receipt_${receipt.sale.receiptNumber}", pdf)
             }.onFailure {
-                _statusMessage.value = it.message ?: "Print failed"
+                _statusMessage.value = it.message ?: s().msgPrintFailed
             }
         }
     }
 
     fun shareReportCsv(snapshot: ReportSnapshot, title: String) {
         val settings = _shopSettings.value
+        val useEth = _reportCalendarMode.value == ReportCalendarMode.ETHIOPIAN
+        val lang = language.value
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { exporter.generateReportCsv(settings, snapshot) }
+                withContext(Dispatchers.IO) {
+                    exporter.generateReportCsv(
+                        settings = settings,
+                        snapshot = snapshot,
+                        useEthiopianCalendar = useEth,
+                        language = lang
+                    )
+                }
             }.onSuccess { csv ->
                 exporter.shareFile(csv, "text/csv", title)
             }.onFailure {
-                _statusMessage.value = it.message ?: "Export failed"
+                _statusMessage.value = it.message ?: s().msgExportFailed
             }
         }
     }
 
     fun shareReportPdf(snapshot: ReportSnapshot, title: String) {
         val settings = _shopSettings.value
+        val useEth = _reportCalendarMode.value == ReportCalendarMode.ETHIOPIAN
+        val lang = language.value
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { exporter.generateReportPdf(settings, snapshot) }
+                withContext(Dispatchers.IO) {
+                    exporter.generateReportPdf(
+                        settings = settings,
+                        snapshot = snapshot,
+                        useEthiopianCalendar = useEth,
+                        language = lang
+                    )
+                }
             }.onSuccess { pdf ->
                 exporter.shareFile(pdf, "application/pdf", title)
             }.onFailure {
-                _statusMessage.value = it.message ?: "Export failed"
+                _statusMessage.value = it.message ?: s().msgExportFailed
             }
         }
     }
@@ -1203,7 +1207,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { pdf ->
                 exporter.shareFile(pdf, "application/pdf", title)
             }.onFailure {
-                _statusMessage.value = it.message ?: "Export failed"
+                _statusMessage.value = it.message ?: s().msgExportFailed
             }
         }
     }
@@ -1221,7 +1225,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 _licenseState.value = it
                 _statusMessage.value = it.message
             }.onFailure {
-                _statusMessage.value = it.message ?: "Activation request failed"
+                _statusMessage.value = it.message ?: s().msgActivationRequestFailed
             }
         }
     }
@@ -1233,7 +1237,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 _licenseState.value = it
                 _statusMessage.value = it.message
             }.onFailure {
-                _statusMessage.value = it.message ?: "Renewal request failed"
+                _statusMessage.value = it.message ?: s().msgRenewalRequestFailed
             }
         }
     }
@@ -1246,52 +1250,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun copySupportDeviceId() {
         val devId = licenseService.getDeviceId()
         supportSyncService.copyToClipboard("Device ID", devId)
-        _statusMessage.value = "Copied Device ID: $devId"
+        _statusMessage.value = "${s().msgCopiedDeviceId}: $devId"
     }
 
-    suspend fun compressScreenshotUri(uri: Uri): Pair<String, String>? = withContext(Dispatchers.IO) {
-        try {
-            val resolver = getApplication<Application>().contentResolver
-            var displayName = "screenshot_${System.currentTimeMillis()}.jpg"
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        displayName = cursor.getString(idx)?.takeIf { it.isNotBlank() } ?: displayName
-                    }
-                }
-            }
-            val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@withContext null
-            val maxDim = 1080
-            val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
-                val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * ratio).toInt().coerceAtLeast(1),
-                    (decoded.height * ratio).toInt().coerceAtLeast(1),
-                    true
-                )
-            } else {
-                decoded
-            }
-            val baos = ByteArrayOutputStream()
-            var quality = 75
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            while (baos.size() > 240_000 && quality > 35) {
-                baos.reset()
-                quality -= 15
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            }
-            if (scaled !== decoded) scaled.recycle()
-            decoded.recycle()
-            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-            b64 to displayName
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
+    fun submitSupportTicket(
+        portalUrl: String,
+        category: String,
+        subject: String,
+        message: String
+    ) {
+        submitSupportTicket(
+            portalUrl = portalUrl,
+            category = category,
+            subject = subject,
+            message = message,
+            priority = "MEDIUM",
+            attachmentBase64 = "",
+            attachmentName = ""
+        )
     }
 
     fun submitSupportTicket(
@@ -1299,9 +1275,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         category: String,
         subject: String,
         message: String,
-        priority: String = "MEDIUM",
-        attachmentBase64: String = "",
-        attachmentName: String = ""
+        priority: String,
+        attachmentBase64: String,
+        attachmentName: String
     ) {
         val cleanPortal = portalUrl.trim()
         if (cleanPortal.isNotBlank()) {
@@ -1310,8 +1286,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
         val settings = _shopSettings.value
         val deviceId = licenseService.getDeviceId()
-        val user = _firebaseUser.value
         val code = "SUP-${(System.currentTimeMillis() / 1000L) % 1000000L}"
+        val user = _firebaseUser.value
         val draft = SupportTicketEntity(
             ticketCode = code,
             deviceId = deviceId,
@@ -1321,10 +1297,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             message = message.trim(),
             status = if (user != null) "SUBMITTED" else "OPEN_OFFLINE",
             portalUrl = cleanPortal,
-            priority = priority,
+            priority = priority.ifBlank { "MEDIUM" },
             attachmentBase64 = attachmentBase64,
             attachmentName = attachmentName,
-            remoteDocId = code,
             userId = user?.uid.orEmpty()
         )
         viewModelScope.launch {
@@ -1333,18 +1308,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 draft.copy(id = id)
             }.onSuccess { saved ->
                 if (user != null) {
-                    firestoreSyncRepo.submitComplaintToCloud(
+                    firestoreRepo.submitComplaintToCloud(
                         uid = user.uid,
                         userEmail = user.email.orEmpty(),
                         ticket = saved
                     ).onSuccess { docId ->
-                        repository.upsertSupportTicket(saved.copy(remoteDocId = docId, userId = user.uid))
-                        _statusMessage.value = "Support request submitted ($code)"
+                        repository.upsertSupportTicket(saved.copy(remoteDocId = docId))
+                        _statusMessage.value = "${s().msgSupportSubmitted} ($code)"
                     }.onFailure { err ->
-                        _statusMessage.value = "Saved locally ($code); cloud sync pending: ${err.message}"
+                        _statusMessage.value = "${s().msgSavedOfflinePending} ($code): ${err.message}"
                     }
                 } else if (cleanPortal.isBlank()) {
-                    _statusMessage.value = "Request saved offline ($code). Tap Share via App to send to developer."
+                    _statusMessage.value = "${s().msgShareViaAppHint} ($code)"
                 } else {
                     supportSyncService.submitTicketOnline(
                         portalUrl = cleanPortal,
@@ -1353,16 +1328,41 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         phone = settings.phone
                     ).onSuccess { synced ->
                         repository.upsertSupportTicket(synced)
-                        _statusMessage.value = "Support request submitted ($code)"
+                        _statusMessage.value = "${s().msgSupportSubmitted} ($code)"
                     }.onFailure { err ->
-                        _statusMessage.value = "Saved offline ($code); portal sync pending: ${err.message}"
+                        _statusMessage.value = "${s().msgSavedOfflinePending} ($code): ${err.message}"
                     }
                 }
             }.onFailure { err ->
-                if (err is CancellationException) throw err
-                _statusMessage.value = err.message ?: "Failed to save support request"
+                _statusMessage.value = err.message ?: s().msgSupportSaveFailed
             }
         }
+    }
+
+    suspend fun compressScreenshotUri(uri: Uri): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val resolver = getApplication<Application>().contentResolver
+        val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }?.takeIf { it.isNotBlank() } ?: "screenshot.jpg"
+
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+        val maxDim = 1024
+        val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+        val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, targetW, targetH, true) else bitmap
+
+        val out = ByteArrayOutputStream()
+        var quality = 75
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        while (out.size() > 240_000 && quality > 30) {
+            out.reset()
+            quality -= 15
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        }
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        b64 to fileName
     }
 
     fun observeTicketMessages(ticket: SupportTicketEntity) {
@@ -1370,48 +1370,45 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val docId = ticket.remoteDocId.ifBlank { ticket.ticketCode }
         if (docId.isBlank()) return
         val isAdmin = _accountBootstrapState.value?.isAdmin == true
-        messageObserveJobs[docId]?.cancel()
-        messageObserveJobs[docId] = viewModelScope.launch {
-            firestoreSyncRepo.observeComplaintMessages(docId, user.uid, isAdmin).collect { msgs ->
-                withContext(Dispatchers.IO) {
-                    repository.syncRemoteMessagesForTicket(docId, msgs)
-                }
+        messageObserverJob?.cancel()
+        messageObserverJob = viewModelScope.launch {
+            firestoreRepo.observeComplaintMessages(docId, user.uid, isAdmin).collect { msgs ->
+                repository.syncRemoteMessagesForTicket(docId, msgs)
             }
         }
     }
 
     fun sendComplaintReply(ticket: SupportTicketEntity, body: String) {
-        val cleanBody = body.trim()
-        if (cleanBody.isBlank()) return
+        val clean = body.trim()
+        if (clean.isBlank()) return
         val docId = ticket.remoteDocId.ifBlank { ticket.ticketCode }
         val user = _firebaseUser.value
         val isAdmin = _accountBootstrapState.value?.isAdmin == true
-        val senderRole = if (isAdmin && ticket.userId.isNotBlank() && ticket.userId != user?.uid) "ADMIN" else "USER"
-        val senderName = _shopSettings.value.ownerName.ifBlank {
-            user?.displayName ?: user?.email ?: "Owner"
+        val senderRole = if (isAdmin) "ADMIN" else "USER"
+        val senderName = if (isAdmin) {
+            user?.email ?: "Admin"
+        } else {
+            _shopSettings.value.ownerName.ifBlank { _shopSettings.value.shopName }
         }
         viewModelScope.launch {
-            runCatching {
-                repository.addComplaintMessage(
-                    ComplaintMessageEntity(
-                        ticketCode = docId,
-                        remoteMessageId = "local_${System.currentTimeMillis()}",
-                        senderRole = senderRole,
-                        senderName = senderName,
-                        body = cleanBody
-                    )
+            repository.addComplaintMessage(
+                ComplaintMessageEntity(
+                    ticketCode = docId,
+                    senderRole = senderRole,
+                    senderName = senderName,
+                    body = clean
                 )
-            }
+            )
             if (user != null) {
-                firestoreSyncRepo.sendComplaintMessage(
+                firestoreRepo.sendComplaintMessage(
                     ticketDocId = docId,
                     ticketOwnerUid = ticket.userId.ifBlank { user.uid },
                     senderUid = user.uid,
                     senderName = senderName,
                     senderRole = senderRole,
-                    body = cleanBody
+                    body = clean
                 ).onFailure { err ->
-                    _statusMessage.value = err.message ?: "Reply queued locally"
+                    _statusMessage.value = err.message ?: s().msgReplySyncFailed
                 }
             }
         }
@@ -1420,68 +1417,304 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun markTicketAsRead(ticket: SupportTicketEntity) {
         viewModelScope.launch {
             repository.markTicketRead(ticket.ticketCode)
-            if (_firebaseUser.value != null) {
-                firestoreSyncRepo.markAdminReplyRead(ticket.remoteDocId.ifBlank { ticket.ticketCode })
+            val docId = ticket.remoteDocId.ifBlank { ticket.ticketCode }
+            if (_firebaseUser.value != null && docId.isNotBlank()) {
+                firestoreRepo.markAdminReplyRead(docId)
             }
         }
     }
+
+    // --- Google Sign-In, Onboarding & Cloud Sync ---
+
+    fun attemptSilentSignIn(context: Context) {
+        if (!GoogleAuthHelper.isFirebaseReady(context)) return
+        viewModelScope.launch {
+            val outcome = GoogleAuthHelper.attemptAutoSignIn(context)
+            if (outcome is GoogleSignInOutcome.Success) {
+                onFirebaseAuthenticated(outcome.user)
+            }
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        if (_isSigningIn.value) return
+        viewModelScope.launch {
+            _isSigningIn.value = true
+            _signInError.value = null
+            when (val outcome = GoogleAuthHelper.signInInteractive(activityContext)) {
+                is GoogleSignInOutcome.Success -> onFirebaseAuthenticated(outcome.user)
+                GoogleSignInOutcome.Cancelled -> Unit
+                is GoogleSignInOutcome.Error -> _signInError.value = outcome.message
+            }
+            _isSigningIn.value = false
+        }
+    }
+
+    fun signOut(context: Context) {
+        viewModelScope.launch {
+            cancelCloudListeners()
+            GoogleAuthHelper.signOut(context) {
+                firestoreRepo.removeAllListeners()
+            }
+            _firebaseUser.value = null
+            _accountBootstrapState.value = null
+            _adminUsers.value = emptyList()
+            _adminComplaints.value = emptyList()
+            _signInError.value = null
+        }
+    }
+
+    fun completeShopOnboarding(
+        shopName: String,
+        ownerName: String,
+        shopType: String,
+        city: String,
+        phone: String,
+        referredAgent: CloudAgent? = null,
+        manualAgentCode: String = ""
+    ) {
+        val user = _firebaseUser.value
+        val current = _shopSettings.value
+        val trimmedCode = manualAgentCode.trim()
+        val matchedByCode = if (referredAgent == null && trimmedCode.isNotBlank()) {
+            _activeAgents.value.firstOrNull {
+                it.agentCode.equals(trimmedCode, ignoreCase = true) ||
+                    it.name.equals(trimmedCode, ignoreCase = true)
+            }
+        } else null
+        val resolvedAgent = referredAgent ?: matchedByCode
+        val agentId = resolvedAgent?.id.orEmpty()
+        val agentCode = resolvedAgent?.agentCode?.ifBlank { trimmedCode.uppercase() } ?: trimmedCode.uppercase()
+        val agentName = resolvedAgent?.name.orEmpty().ifBlank { if (trimmedCode.isNotBlank()) trimmedCode else "" }
+
+        val updated = current.copy(
+            shopName = shopName.trim().ifBlank { "Fen Shop" },
+            ownerName = ownerName.trim(),
+            ownerEmail = user?.email.orEmpty().ifBlank { current.ownerEmail },
+            shopType = shopType.trim().ifBlank { "General Store" },
+            city = city.trim(),
+            phone = phone.trim(),
+            onboardingCompleted = true,
+            referredByAgentId = if (current.onboardingCompleted) current.referredByAgentId else agentId,
+            referredByAgentCode = if (current.onboardingCompleted) current.referredByAgentCode else agentCode,
+            referredByAgentName = if (current.onboardingCompleted) current.referredByAgentName else agentName
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            securityService.saveShopSettings(updated)
+            val saved = securityService.getShopSettings()
+            withContext(Dispatchers.Main) {
+                _shopSettings.value = saved
+            }
+            if (user != null) {
+                firestoreRepo.saveOnboardingAndShopProfile(user.uid, user.email.orEmpty(), saved)
+                    .onSuccess {
+                        val currentBoot = _accountBootstrapState.value
+                        _accountBootstrapState.value = currentBoot?.copy(onboardingCompleted = true)
+                            ?: AccountBootstrapState(
+                                uid = user.uid,
+                                email = user.email.orEmpty(),
+                                account = null,
+                                shopProfile = null,
+                                isAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified,
+                                accountStatus = "ACTIVE",
+                                isDeactivated = false,
+                                isSuspended = false,
+                                onboardingCompleted = true
+                            )
+                        _statusMessage.value = s().msgShopSetupCompleted
+                    }
+                    .onFailure { err ->
+                        _statusMessage.value = err.message ?: s().msgSavedOfflinePending
+                    }
+            }
+        }
+    }
+
+    private fun onFirebaseAuthenticated(user: FirebaseUser) {
+        _firebaseUser.value = user
+        cancelCloudListeners()
+        viewModelScope.launch {
+            firestoreRepo.fetchActiveAgents()
+                .onSuccess { _activeAgents.value = it }
+            firestoreRepo.fetchAccountBootstrapState(
+                uid = user.uid,
+                email = user.email.orEmpty(),
+                emailVerified = user.isEmailVerified
+            ).onSuccess { state ->
+                _accountBootstrapState.value = state
+                val current = securityService.getShopSettings()
+                val sameOwner = current.ownerEmail.isNotBlank() &&
+                    current.ownerEmail.equals(user.email.orEmpty(), ignoreCase = true)
+                val base = if (sameOwner || current.ownerEmail.isBlank()) current else ShopSettings(
+                    currency = current.currency,
+                    taxRateBps = current.taxRateBps,
+                    taxInclusive = current.taxInclusive,
+                    allowNegativeStock = current.allowNegativeStock,
+                    allowCashierFlexibleSelling = current.allowCashierFlexibleSelling,
+                    costingMethod = current.costingMethod
+                )
+                val merged = base.copy(
+                    shopName = state.shopProfile?.shopName?.ifBlank { null } ?: state.account?.shopName?.ifBlank { null } ?: base.shopName,
+                    ownerName = state.shopProfile?.ownerName?.ifBlank { null } ?: state.account?.ownerName?.ifBlank { null } ?: base.ownerName,
+                    ownerEmail = user.email.orEmpty().ifBlank { base.ownerEmail },
+                    shopType = state.shopProfile?.shopType?.ifBlank { null } ?: state.account?.shopType?.ifBlank { null } ?: base.shopType,
+                    city = state.shopProfile?.city?.ifBlank { null } ?: state.account?.city?.ifBlank { null } ?: base.city,
+                    phone = state.shopProfile?.phone?.ifBlank { null } ?: state.account?.phone?.ifBlank { null } ?: base.phone,
+                    currency = state.shopProfile?.currency?.ifBlank { null } ?: base.currency,
+                    taxRateBps = state.shopProfile?.taxRateBps ?: base.taxRateBps,
+                    costingMethod = state.shopProfile?.costingMethod?.ifBlank { null } ?: base.costingMethod,
+                    allowNegativeStock = state.shopProfile?.allowNegativeStock ?: base.allowNegativeStock,
+                    onboardingCompleted = state.onboardingCompleted || (sameOwner && current.onboardingCompleted),
+                    referredByAgentId = state.account?.referredByAgentId?.ifBlank { null }
+                        ?: state.shopProfile?.referredByAgentId?.ifBlank { null } ?: base.referredByAgentId,
+                    referredByAgentCode = state.account?.referredByAgentCode?.ifBlank { null }
+                        ?: state.shopProfile?.referredByAgentCode?.ifBlank { null } ?: base.referredByAgentCode,
+                    referredByAgentName = state.account?.referredByAgentName?.ifBlank { null }
+                        ?: state.shopProfile?.referredByAgentName?.ifBlank { null } ?: base.referredByAgentName
+                )
+                withContext(Dispatchers.IO) { securityService.saveShopSettings(merged) }
+                _shopSettings.value = merged
+                if (state.isAdmin) {
+                    withContext(Dispatchers.IO) { firestoreRepo.seedCloudCatalogsIfEmpty(user.email.orEmpty()) }
+                }
+                startCloudListeners(user.uid)
+            }.onFailure { err ->
+                _signInError.value = err.message
+                startCloudListeners(user.uid)
+            }
+        }
+    }
+
+    private fun startCloudListeners(uid: String) {
+        cloudSyncJobs += viewModelScope.launch {
+            firestoreRepo.observeAccountStatus(uid).collect { updatedAcc ->
+                if (updatedAcc != null) {
+                    val currentBoot = _accountBootstrapState.value
+                    val isAdmin = currentBoot?.isAdmin == true
+                    val rawStatus = updatedAcc.status.uppercase().takeIf { it in setOf("ACTIVE", "INACTIVE", "SUSPENDED") } ?: "ACTIVE"
+                    val effectiveStatus = if (isAdmin) "ACTIVE" else rawStatus
+                    _accountBootstrapState.value = (currentBoot ?: AccountBootstrapState(
+                        uid = uid,
+                        email = updatedAcc.email,
+                        account = updatedAcc,
+                        shopProfile = null,
+                        isAdmin = false
+                    )).copy(
+                        account = updatedAcc,
+                        accountStatus = effectiveStatus,
+                        isDeactivated = effectiveStatus == "INACTIVE",
+                        isSuspended = effectiveStatus == "SUSPENDED",
+                        statusReason = updatedAcc.statusReason
+                    )
+                }
+            }
+        }
+        cloudSyncJobs += viewModelScope.launch {
+            firestoreRepo.observeShopTypes().collect { types ->
+                repository.syncShopTypesFromCloud(types)
+            }
+        }
+        cloudSyncJobs += viewModelScope.launch {
+            firestoreRepo.observeMeasurementUnits().collect { units ->
+                repository.syncMeasurementUnitsFromCloud(units)
+            }
+        }
+        cloudSyncJobs += viewModelScope.launch {
+            firestoreRepo.observeContactConfig().collect { cfg ->
+                contactConfigStore.saveCached(cfg)
+                _contactConfig.value = cfg
+            }
+        }
+        cloudSyncJobs += viewModelScope.launch {
+            firestoreRepo.observeUserComplaints(uid).collect { tickets ->
+                tickets.forEach { dto ->
+                    val code = dto.ticketCode.ifBlank { dto.id }
+                    repository.upsertSupportTicket(
+                        SupportTicketEntity(
+                            ticketCode = code,
+                            deviceId = dto.deviceId,
+                            shopName = dto.shopName,
+                            category = dto.category,
+                            subject = dto.subject,
+                            message = dto.description,
+                            status = dto.status,
+                            developerSolution = dto.adminResponse,
+                            priority = dto.priority,
+                            attachmentBase64 = dto.attachmentBase64,
+                            attachmentName = dto.attachmentName,
+                            remoteDocId = dto.id,
+                            userId = dto.userId,
+                            hasUnreadAdminReply = dto.hasUnreadAdminReply,
+                            resolvedAt = dto.resolvedAt?.toDate()?.time,
+                            createdAt = dto.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                            updatedAt = dto.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelCloudListeners() {
+        cloudSyncJobs.forEach { it.cancel() }
+        cloudSyncJobs.clear()
+        messageObserverJob?.cancel()
+        messageObserverJob = null
+        firestoreRepo.removeAllListeners()
+    }
+
+    // --- Admin Console ---
 
     fun loadAdminConsoleData() {
-        if (_firebaseUser.value == null) return
         viewModelScope.launch {
             _adminLoading.value = true
-            try {
-                firestoreSyncRepo.fetchAllUsersForAdmin()
-                    .onSuccess { _adminUsers.value = it }
-                    .onFailure { _statusMessage.value = it.message }
-                firestoreSyncRepo.fetchAllComplaintsForAdmin()
-                    .onSuccess { _adminComplaints.value = it }
-                    .onFailure { _statusMessage.value = it.message }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                _adminLoading.value = false
-            }
+            firestoreRepo.fetchAllUsersForAdmin()
+                .onSuccess { _adminUsers.value = it }
+                .onFailure { _statusMessage.value = it.message }
+            firestoreRepo.fetchAllAgentsForAdmin()
+                .onSuccess {
+                    _adminAgents.value = it
+                    _activeAgents.value = it.filter { ag -> ag.active }
+                }
+                .onFailure { _statusMessage.value = it.message }
+            firestoreRepo.fetchAllComplaintsForAdmin()
+                .onSuccess { _adminComplaints.value = it }
+                .onFailure { _statusMessage.value = it.message }
+            _adminLoading.value = false
         }
     }
 
-    fun toggleUserActiveAdmin(uid: String, active: Boolean) {
+    fun changeUserStatusAdmin(uid: String, newStatus: String, reason: String = "") {
         val adminEmail = _firebaseUser.value?.email.orEmpty()
         viewModelScope.launch {
-            firestoreSyncRepo.setUserStatusForAdmin(uid, active, adminEmail)
+            firestoreRepo.setUserStatusForAdmin(uid, newStatus, reason, adminEmail)
                 .onSuccess {
-                    val nextStatus = if (active) "ACTIVE" else "INACTIVE"
-                    _adminUsers.value = _adminUsers.value.map {
-                        if (it.id == uid) it.copy(status = nextStatus) else it
-                    }
-                    _statusMessage.value = "Updated user status to $nextStatus"
+                    _statusMessage.value = s().msgUserStatusUpdated
+                    loadAdminConsoleData()
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
     }
 
-    fun updateComplaintAdmin(
-        ticketDocId: String,
-        status: String,
-        priority: String,
-        adminResponse: String
-    ) {
+    fun saveAgentAdmin(agent: CloudAgent) {
         val adminEmail = _firebaseUser.value?.email.orEmpty()
         viewModelScope.launch {
-            firestoreSyncRepo.updateComplaintForAdmin(ticketDocId, status, priority, adminResponse, adminEmail)
+            firestoreRepo.upsertAgentForAdmin(agent, adminEmail)
                 .onSuccess {
-                    _adminComplaints.value = _adminComplaints.value.map {
-                        if (it.id == ticketDocId) {
-                            it.copy(
-                                status = status,
-                                priority = priority,
-                                adminResponse = adminResponse.ifBlank { it.adminResponse }
-                            )
-                        } else {
-                            it
-                        }
-                    }
-                    _statusMessage.value = "Complaint $ticketDocId updated"
+                    _statusMessage.value = s().agentSavedMsg
+                    loadAdminConsoleData()
+                }
+                .onFailure { _statusMessage.value = it.message }
+        }
+    }
+
+    fun updateComplaintAdmin(ticketDocId: String, status: String, priority: String, adminResponse: String) {
+        val adminEmail = _firebaseUser.value?.email.orEmpty()
+        viewModelScope.launch {
+            firestoreRepo.updateComplaintForAdmin(ticketDocId, status, priority, adminResponse, adminEmail)
+                .onSuccess {
+                    _statusMessage.value = s().msgTicketUpdated
+                    loadAdminConsoleData()
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
@@ -1490,10 +1723,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveMeasurementUnitAdmin(unit: MeasurementUnitEntity) {
         val adminEmail = _firebaseUser.value?.email.orEmpty()
         viewModelScope.launch {
-            firestoreSyncRepo.upsertMeasurementUnitForAdmin(unit, adminEmail)
+            firestoreRepo.upsertMeasurementUnitForAdmin(unit, adminEmail)
                 .onSuccess {
-                    withContext(Dispatchers.IO) { repository.syncMeasurementUnitsFromCloud(listOf(unit)) }
-                    _statusMessage.value = "Measurement unit saved"
+                    repository.syncMeasurementUnitsFromCloud(listOf(unit))
+                    _statusMessage.value = "${s().msgUnitSaved}: ${unit.unitId}"
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
@@ -1502,9 +1735,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveShopTypeAdmin(typeId: String, name: String, active: Boolean, sortOrder: Int) {
         val adminEmail = _firebaseUser.value?.email.orEmpty()
         viewModelScope.launch {
-            firestoreSyncRepo.upsertShopTypeForAdmin(typeId, name, active, sortOrder, adminEmail)
+            firestoreRepo.upsertShopTypeForAdmin(typeId, name, active, sortOrder, adminEmail)
                 .onSuccess {
-                    _statusMessage.value = "Shop category saved"
+                    repository.syncShopTypesFromCloud(listOf(ShopTypeEntity(typeId, name, active, sortOrder)))
+                    _statusMessage.value = "${s().msgShopCategorySaved}: $name"
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
@@ -1513,11 +1747,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun saveContactConfigAdmin(config: ContactConfig) {
         val adminEmail = _firebaseUser.value?.email.orEmpty()
         viewModelScope.launch {
-            firestoreSyncRepo.saveContactConfigForAdmin(config, adminEmail)
+            firestoreRepo.saveContactConfigForAdmin(config, adminEmail)
                 .onSuccess {
                     contactConfigStore.saveCached(config)
                     _contactConfig.value = config
-                    _statusMessage.value = "Contact settings published"
+                    _statusMessage.value = s().msgContactConfigPublished
                 }
                 .onFailure { _statusMessage.value = it.message }
         }
@@ -1526,7 +1760,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun syncSupportTickets(portalUrl: String) {
         val cleanPortal = portalUrl.trim()
         if (cleanPortal.isBlank()) {
-            _statusMessage.value = "Enter Developer Portal URL first"
+            _statusMessage.value = s().msgEnterPortalUrlFirst
             return
         }
         licenseService.setServerUrl(cleanPortal)
@@ -1542,10 +1776,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                             updatedAt = reply.updatedAt
                         )
                     }
-                    _statusMessage.value = "Synced ${updates.size} support update(s)"
+                    _statusMessage.value = "${s().msgSyncedUpdatesPrefix}: ${updates.size}"
                 }
                 .onFailure { err ->
-                    _statusMessage.value = err.message ?: "Unable to reach developer portal"
+                    _statusMessage.value = err.message ?: s().msgPortalUnreachable
                 }
         }
     }
@@ -1573,7 +1807,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 status = "SOLVED",
                 developerSolution = solutionText.trim()
             )
-            _statusMessage.value = "Developer solution saved"
+            _statusMessage.value = s().msgDevSolutionSaved
         }
     }
 
@@ -1583,14 +1817,75 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startOfDayMillis(now: Long): Long {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+    companion object {
+        fun startOfDayMillis(now: Long): Long {
+            val cal = Calendar.getInstance().apply {
+                timeInMillis = now
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            return cal.timeInMillis
         }
-        return cal.timeInMillis
+
+        fun resolvePeriodBounds(
+            period: ReportPeriod,
+            calendarMode: ReportCalendarMode,
+            now: Long,
+            customStartMs: Long? = null,
+            customEndMs: Long? = null
+        ): Pair<Long, Long> {
+            val startOfToday = startOfDayMillis(now)
+            return when (period) {
+                ReportPeriod.TODAY -> startOfToday to now
+                ReportPeriod.YESTERDAY -> {
+                    val cal = Calendar.getInstance().apply {
+                        timeInMillis = startOfToday
+                        add(Calendar.DAY_OF_YEAR, -1)
+                    }
+                    val yStart = cal.timeInMillis
+                    val yEnd = (startOfToday - 1L).coerceAtLeast(yStart)
+                    yStart to yEnd
+                }
+                ReportPeriod.WEEK -> startOfDayMillis(now - 6L * 86_400_000L) to now
+                ReportPeriod.MONTH -> {
+                    val start = if (calendarMode == ReportCalendarMode.ETHIOPIAN) {
+                        val ethToday = EthiopianCalendar.epochMillisToEthiopian(now)
+                        EthiopianCalendar.ethiopianToStartOfDayMillis(
+                            EthiopianDate(ethToday.year, ethToday.month, 1)
+                        )
+                    } else {
+                        val cal = Calendar.getInstance().apply {
+                            timeInMillis = startOfToday
+                            set(Calendar.DAY_OF_MONTH, 1)
+                        }
+                        cal.timeInMillis
+                    }
+                    start to now
+                }
+                ReportPeriod.YEAR -> {
+                    val start = if (calendarMode == ReportCalendarMode.ETHIOPIAN) {
+                        val ethToday = EthiopianCalendar.epochMillisToEthiopian(now)
+                        EthiopianCalendar.ethiopianToStartOfDayMillis(
+                            EthiopianDate(ethToday.year, 1, 1)
+                        )
+                    } else {
+                        val cal = Calendar.getInstance().apply {
+                            timeInMillis = startOfToday
+                            set(Calendar.MONTH, Calendar.JANUARY)
+                            set(Calendar.DAY_OF_MONTH, 1)
+                        }
+                        cal.timeInMillis
+                    }
+                    start to now
+                }
+                ReportPeriod.CUSTOM -> {
+                    val start = customStartMs ?: startOfToday
+                    val end = (customEndMs ?: now).coerceAtLeast(start)
+                    start to end
+                }
+            }
+        }
     }
 }

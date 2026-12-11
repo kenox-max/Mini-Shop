@@ -1,6 +1,6 @@
-# Mini Shop Admin Web Dashboard
+# Fen Shop Admin Web Dashboard
 
-Responsive web-based administration panel connected directly to the Mini Shop Firebase Authentication & Cloud Firestore backend (`gen-lang-client-0868578748` / database `ai-studio-android-minishop-90327d62-cb70-413e-92fd-45c30a4682de`).
+Responsive web-based administration panel connected directly to the Fen Shop Firebase Authentication & Cloud Firestore backend (`gen-lang-client-0868578748` / database `ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514`).
 
 ## Included Capabilities
 

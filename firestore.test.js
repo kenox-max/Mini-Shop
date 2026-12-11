@@ -24,7 +24,7 @@ const {
 } = require('/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/firestore');
 
 const PROJECT_ID = 'gen-lang-client-0868578748';
-const DATABASE_ID = 'ai-studio-android-minishop-90327d62-cb70-413e-92fd-45c30a4682de';
+const DATABASE_ID = 'ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514';
 
 let testEnv;
 
@@ -370,3 +370,183 @@ test('complaint submission, owner isolation, thread replies, and admin resolutio
   await assertFails(updateDoc(logRef, { summary: 'Altered' }));
   await assertFails(deleteDoc(logRef));
 });
+
+test('agents collection, optional immutable referrals, suspended/inactive backend lockout, and admin protection', async () => {
+  await testEnv.clearFirestore();
+  const userA = dbFor(
+    testEnv.authenticatedContext('userA', { email: 'ownerA@shop.com', email_verified: true })
+  );
+  const admin = dbFor(
+    testEnv.authenticatedContext('admin1', { email: 'lako65582@gmail.com', email_verified: true })
+  );
+
+  // Admin creates an active distribution agent; ordinary user cannot create/edit agents
+  const agentRef = doc(admin, 'agents', 'agent_ag_01');
+  await assertSucceeds(
+    setDoc(agentRef, {
+      agentCode: 'AG-01',
+      name: 'Dawit Agent',
+      phone: '+251911777888',
+      notes: 'Oromia West',
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+  await assertFails(
+    setDoc(doc(userA, 'agents', 'agent_fake'), {
+      agentCode: 'FAKE',
+      name: 'Evil',
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+  await assertSucceeds(getDocs(collection(userA, 'agents')));
+
+  // User A registers initially with onboardingCompleted = false, then completes onboarding with agent referral
+  const userRef = doc(userA, 'users', 'userA');
+  await assertSucceeds(
+    setDoc(userRef, {
+      email: 'ownerA@shop.com',
+      ownerName: '',
+      shopName: '',
+      shopType: '',
+      city: '',
+      phone: '',
+      status: 'ACTIVE',
+      onboardingCompleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp()
+    })
+  );
+
+  await assertSucceeds(
+    updateDoc(userRef, {
+      ownerName: 'Abebe',
+      shopName: 'Abebe Mart',
+      shopType: 'Grocery',
+      city: 'Adama',
+      phone: '+251911000001',
+      onboardingCompleted: true,
+      referredByAgentId: 'agent_ag_01',
+      referredByAgentCode: 'AG-01',
+      referredByAgentName: 'Dawit Agent',
+      updatedAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp()
+    })
+  );
+
+  // After onboardingCompleted is true, ordinary user CANNOT change referral attribution
+  await assertFails(
+    updateDoc(userRef, {
+      referredByAgentCode: 'AG-99',
+      updatedAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp()
+    })
+  );
+
+  // User A can create shop profile while ACTIVE
+  await assertSucceeds(
+    setDoc(doc(userA, 'shop_profiles', 'userA'), {
+      userId: 'userA',
+      shopName: 'Abebe Mart',
+      ownerName: 'Abebe',
+      shopType: 'Grocery',
+      city: 'Adama',
+      phone: '+251911000001',
+      currency: 'ETB',
+      taxRateBps: 0,
+      costingMethod: 'FIFO',
+      allowNegativeStock: false,
+      referredByAgentId: 'agent_ag_01',
+      referredByAgentCode: 'AG-01',
+      referredByAgentName: 'Dawit Agent',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+
+  // Admin SUSPENDS User A with reason
+  await assertSucceeds(
+    updateDoc(doc(admin, 'users', 'userA'), {
+      status: 'SUSPENDED',
+      statusReason: 'Overdue license review',
+      statusChangedBy: 'lako65582@gmail.com',
+      statusChangedAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+
+  // Backend blocks suspended user from reading/updating shop_profiles, complaints, units, or users
+  await assertFails(getDoc(doc(userA, 'shop_profiles', 'userA')));
+  await assertFails(
+    updateDoc(doc(userA, 'users', 'userA'), {
+      city: 'Hawassa',
+      updatedAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp()
+    })
+  );
+  await assertFails(
+    setDoc(doc(userA, 'complaints', 'SUP_BLOCKED'), {
+      ticketCode: 'SUP-BLOCKED',
+      userId: 'userA',
+      userEmail: 'ownerA@shop.com',
+      shopName: 'Abebe Mart',
+      deviceId: 'DEV-A',
+      category: 'ASSISTANCE',
+      subject: 'Locked out',
+      description: 'Should fail on backend',
+      status: 'SUBMITTED',
+      priority: 'HIGH',
+      adminResponse: '',
+      hasUnreadAdminReply: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+  await assertFails(getDocs(collection(userA, 'agents')));
+
+  // Reactivating restores access
+  await assertSucceeds(
+    updateDoc(doc(admin, 'users', 'userA'), {
+      status: 'ACTIVE',
+      statusReason: 'Cleared',
+      statusChangedBy: 'lako65582@gmail.com',
+      statusChangedAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+  await assertSucceeds(getDoc(doc(userA, 'shop_profiles', 'userA')));
+
+  // Admin account protection: cannot suspend or deactivate bootstrap admin account
+  await assertSucceeds(
+    setDoc(doc(admin, 'users', 'admin1'), {
+      email: 'lako65582@gmail.com',
+      ownerName: 'Admin',
+      shopName: 'HQ',
+      shopType: 'Wholesale',
+      city: 'Addis',
+      phone: '',
+      status: 'ACTIVE',
+      onboardingCompleted: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastActiveAt: serverTimestamp()
+    })
+  );
+  await assertFails(
+    updateDoc(doc(admin, 'users', 'admin1'), {
+      status: 'SUSPENDED',
+      updatedAt: serverTimestamp()
+    })
+  );
+  await assertFails(
+    updateDoc(doc(admin, 'users', 'admin1'), {
+      status: 'INACTIVE',
+      updatedAt: serverTimestamp()
+    })
+  );
+});
+

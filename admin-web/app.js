@@ -34,7 +34,7 @@ const firebaseConfig = {
   appId: "1:540606724291:android:aac2ccff61258e4fa1ca76"
 };
 
-const FIRESTORE_DB_ID = "ai-studio-android-minishop-90327d62-cb70-413e-92fd-45c30a4682de";
+const FIRESTORE_DB_ID = "ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514";
 const BOOTSTRAP_ADMIN_EMAIL = "lako65582@gmail.com";
 
 const app = initializeApp(firebaseConfig);
@@ -68,6 +68,8 @@ const state = {
   user: null,
   isAdmin: false,
   users: [],
+  agents: [],
+  adminUids: new Set(),
   shopProfiles: new Map(),
   complaints: [],
   units: [],
@@ -75,6 +77,7 @@ const state = {
   contactConfig: {},
   auditLogs: [],
   charts: {},
+  pendingStatusChange: null,
   unsubComplaints: null,
   unsubThread: null,
   knownComplaintIds: new Set(),
@@ -169,8 +172,10 @@ async function writeAuditLog(action, targetId, summary) {
 
 async function loadAllData() {
   try {
-    const [usersSnap, shopsSnap, unitsSnap, typesSnap, contactSnap, auditSnap] = await Promise.all([
+    const [usersSnap, agentsSnap, adminsSnap, shopsSnap, unitsSnap, typesSnap, contactSnap, auditSnap] = await Promise.all([
       getDocs(collection(db, "users")),
+      getDocs(collection(db, "agents")),
+      getDocs(collection(db, "admins")).catch(() => ({ docs: [] })),
       getDocs(collection(db, "shop_profiles")),
       getDocs(query(collection(db, "measurement_units"), orderBy("sortOrder", "asc"))),
       getDocs(query(collection(db, "shop_types"), orderBy("sortOrder", "asc"))),
@@ -179,6 +184,9 @@ async function loadAllData() {
     ]);
 
     state.users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.agents = agentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    state.adminUids = new Set((adminsSnap.docs || []).map((d) => d.id));
     state.shopProfiles = new Map(shopsSnap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
     state.units = unitsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     state.shopTypes = typesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -216,10 +224,27 @@ function startComplaintsListener() {
   });
 }
 
+function normalizeStatus(raw) {
+  const s = String(raw || "ACTIVE").toUpperCase();
+  return s === "INACTIVE" || s === "SUSPENDED" ? s : "ACTIVE";
+}
+
+function statusBadgeClass(st) {
+  if (st === "SUSPENDED") return "badge-danger";
+  if (st === "INACTIVE") return "badge-warn";
+  return "badge-ok";
+}
+
+function isProtectedAdminAccount(u) {
+  if (!u) return false;
+  return (u.email || "").toLowerCase() === BOOTSTRAP_ADMIN_EMAIL || state.adminUids.has(u.id);
+}
+
 function renderAll() {
   populateUserFilterSelects();
   renderOverview();
   renderUsers();
+  renderAgents();
   renderComplaints();
   renderUnits();
   renderShopTypes();
@@ -234,8 +259,8 @@ function renderOverview() {
   const totalUsers = state.users.length;
   const totalShops = state.shopProfiles.size || state.users.filter((u) => !!u.shopName).length;
   const newUsers = state.users.filter((u) => toMs(u.createdAt) >= sevenDaysAgo).length;
-  const activeUsers = state.users.filter((u) => u.status !== "INACTIVE").length;
-  const inactiveUsers = totalUsers - activeUsers;
+  const activeUsers = state.users.filter((u) => normalizeStatus(u.status) === "ACTIVE").length;
+  const restrictedUsers = totalUsers - activeUsers;
 
   const unresolvedStatuses = new Set(["SUBMITTED", "UNDER_REVIEW", "AWAITING_USER_RESPONSE"]);
   const unresolvedCount = state.complaints.filter((c) => unresolvedStatuses.has(c.status)).length;
@@ -257,7 +282,7 @@ function renderOverview() {
   const kpis = [
     { label: "Total Registered Users", value: totalUsers, sub: `${newUsers} new in 7d` },
     { label: "Total Registered Shops", value: totalShops, sub: `${state.shopTypes.length || DEFAULT_SHOP_TYPES.length} categories` },
-    { label: "Active Users", value: activeUsers, sub: `${inactiveUsers} inactive` },
+    { label: "Active Users", value: activeUsers, sub: `${restrictedUsers} inactive/suspended` },
     { label: "Unresolved Complaints", value: unresolvedCount, sub: `${resolvedList.length} resolved/closed` },
     { label: "Avg Resolution Time", value: `${avgHrs}h`, sub: `${durations.length} timed tickets` }
   ];
@@ -285,15 +310,18 @@ function renderOverview() {
     .sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt))
     .slice(0, 8);
   el("recent-users-tbody").innerHTML = recent.length
-    ? recent.map((u) => `
+    ? recent.map((u) => {
+      const st = normalizeStatus(u.status);
+      return `
       <tr>
         <td>${escapeHtml(u.ownerName || "-")}</td>
         <td>${escapeHtml(u.shopName || "-")}</td>
         <td>${escapeHtml(u.shopType || "-")}</td>
         <td>${escapeHtml(u.city || "-")}</td>
-        <td><span class="badge ${u.status === "INACTIVE" ? "badge-danger" : "badge-ok"}">${escapeHtml(u.status || "ACTIVE")}</span></td>
+        <td><span class="badge ${statusBadgeClass(st)}">${escapeHtml(st)}</span></td>
       </tr>
-    `).join("")
+    `;
+    }).join("")
     : `<tr><td colspan="5" class="muted">No registered users yet.</td></tr>`;
 
   renderCharts();
@@ -395,6 +423,18 @@ function populateUserFilterSelects() {
     ...state.users.map((u) => (u.shopType || "").trim()).filter(Boolean)
   ])).sort();
 
+  const agentMap = new Map();
+  for (const ag of state.agents) {
+    const code = (ag.agentCode || "").trim().toUpperCase();
+    if (code) agentMap.set(code, `${ag.name || code} (${code})`);
+  }
+  for (const u of state.users) {
+    const code = (u.referredByAgentCode || "").trim().toUpperCase();
+    if (code && !agentMap.has(code)) {
+      agentMap.set(code, `${u.referredByAgentName || code} (${code})`);
+    }
+  }
+
   const citySel = el("users-filter-city");
   const curCity = citySel.value;
   citySel.innerHTML = `<option value="">All Cities</option>` + cities.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
@@ -404,12 +444,19 @@ function populateUserFilterSelects() {
   const curType = typeSel.value;
   typeSel.innerHTML = `<option value="">All Categories</option>` + types.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("");
   typeSel.value = curType;
+
+  const agentSel = el("users-filter-agent");
+  const curAgent = agentSel.value;
+  agentSel.innerHTML = `<option value="">All Agents</option>` +
+    Array.from(agentMap.entries()).map(([code, label]) => `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`).join("");
+  agentSel.value = curAgent;
 }
 
 function getFilteredUsers() {
   const q = el("users-search").value.trim().toLowerCase();
   const city = el("users-filter-city").value;
   const type = el("users-filter-type").value;
+  const agent = el("users-filter-agent").value;
   const status = el("users-filter-status").value;
   const fromVal = el("users-filter-from").value;
   const toVal = el("users-filter-to").value;
@@ -418,12 +465,13 @@ function getFilteredUsers() {
 
   return state.users.filter((u) => {
     if (q) {
-      const hay = `${u.ownerName || ""} ${u.shopName || ""} ${u.city || ""} ${u.email || ""} ${u.id}`.toLowerCase();
+      const hay = `${u.ownerName || ""} ${u.shopName || ""} ${u.city || ""} ${u.email || ""} ${u.referredByAgentName || ""} ${u.referredByAgentCode || ""} ${u.id}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (city && (u.city || "").trim() !== city) return false;
     if (type && (u.shopType || "").trim() !== type) return false;
-    const st = u.status || "ACTIVE";
+    if (agent && (u.referredByAgentCode || "").trim().toUpperCase() !== agent.toUpperCase()) return false;
+    const st = normalizeStatus(u.status);
     if (status && st !== status) return false;
     const regMs = toMs(u.createdAt);
     if (fromMs && regMs < fromMs) return false;
@@ -432,11 +480,38 @@ function getFilteredUsers() {
   });
 }
 
+function formatAgentCell(u) {
+  const code = (u.referredByAgentCode || "").trim();
+  const name = (u.referredByAgentName || "").trim();
+  if (!code && !name) return `<span class="muted small">-</span>`;
+  return `<strong>${escapeHtml(name || code)}</strong>${code ? `<br/><span class="mono muted small">${escapeHtml(code)}</span>` : ""}`;
+}
+
 function renderUsers() {
   const list = getFilteredUsers();
   el("users-tbody").innerHTML = list.length
     ? list.map((u) => {
-      const st = u.status === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+      const st = normalizeStatus(u.status);
+      const protectedAdmin = isProtectedAdminAccount(u);
+      let actionButtons = `<button class="btn btn-outline btn-sm" data-view-user="${escapeHtml(u.id)}">Profile</button>`;
+      if (protectedAdmin) {
+        actionButtons += `<span class="badge badge-neutral">Protected Admin</span>`;
+      } else if (st === "ACTIVE") {
+        actionButtons += `
+          <button class="btn btn-warn btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="INACTIVE" data-action-label="Deactivate">Deactivate</button>
+          <button class="btn btn-danger btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="SUSPENDED" data-action-label="Suspend">Suspend</button>
+        `;
+      } else if (st === "INACTIVE") {
+        actionButtons += `
+          <button class="btn btn-primary btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="ACTIVE" data-action-label="Activate">Activate</button>
+          <button class="btn btn-danger btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="SUSPENDED" data-action-label="Suspend">Suspend</button>
+        `;
+      } else {
+        actionButtons += `
+          <button class="btn btn-primary btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="ACTIVE" data-action-label="Reactivate">Reactivate</button>
+          <button class="btn btn-outline btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="INACTIVE" data-action-label="Deactivate">Deactivate</button>
+        `;
+      }
       return `
         <tr>
           <td>
@@ -447,41 +522,68 @@ function renderUsers() {
           <td>${escapeHtml(u.shopName || "-")}</td>
           <td>${escapeHtml(u.shopType || "-")}</td>
           <td>${escapeHtml(u.city || "-")}</td>
+          <td>${formatAgentCell(u)}</td>
           <td>${escapeHtml(fmtDate(u.createdAt))}</td>
           <td>${escapeHtml(fmtDateTime(u.lastActiveAt))}</td>
-          <td><span class="badge ${st === "ACTIVE" ? "badge-ok" : "badge-danger"}">${st}</span></td>
-          <td>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn btn-outline btn-sm" data-view-user="${escapeHtml(u.id)}">Profile</button>
-              <button class="btn ${st === "ACTIVE" ? "btn-danger" : "btn-primary"} btn-sm" data-toggle-user="${escapeHtml(u.id)}" data-next-status="${st === "ACTIVE" ? "INACTIVE" : "ACTIVE"}">
-                ${st === "ACTIVE" ? "Deactivate" : "Activate"}
-              </button>
-            </div>
-          </td>
+          <td><span class="badge ${statusBadgeClass(st)}">${st}</span></td>
+          <td><div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td>
         </tr>
       `;
     }).join("")
-    : `<tr><td colspan="8" class="muted">No matching users found.</td></tr>`;
+    : `<tr><td colspan="9" class="muted">No matching users found.</td></tr>`;
 
   el("users-tbody").querySelectorAll("[data-view-user]").forEach((btn) => {
     btn.addEventListener("click", () => openUserModal(btn.dataset.viewUser));
   });
-  el("users-tbody").querySelectorAll("[data-toggle-user]").forEach((btn) => {
-    btn.addEventListener("click", () => toggleUserStatus(btn.dataset.toggleUser, btn.dataset.nextStatus));
+  el("users-tbody").querySelectorAll("[data-status-user]").forEach((btn) => {
+    btn.addEventListener("click", () => openStatusConfirmModal(btn.dataset.statusUser, btn.dataset.nextStatus, btn.dataset.actionLabel));
   });
 }
 
-async function toggleUserStatus(uid, nextStatus) {
+function openStatusConfirmModal(uid, nextStatus, actionLabel) {
+  const u = state.users.find((x) => x.id === uid);
+  if (!u || isProtectedAdminAccount(u)) {
+    showToast("Administrator accounts are protected from suspension or deactivation.");
+    return;
+  }
+  state.pendingStatusChange = { uid, nextStatus, actionLabel, user: u };
+  el("status-confirm-title").textContent = `${actionLabel} Account`;
+  el("status-confirm-desc").textContent =
+    `Confirm changing ${u.shopName || u.ownerName || uid} (${u.email || "-"}) from ${normalizeStatus(u.status)} to ${nextStatus}?`;
+  el("status-confirm-reason").value = "";
+  el("status-confirm-modal").classList.remove("hidden");
+}
+
+async function applyConfirmedStatusChange() {
+  const pending = state.pendingStatusChange;
+  if (!pending) return;
+  const { uid, nextStatus, user } = pending;
+  if (isProtectedAdminAccount(user)) {
+    showToast("Administrator accounts cannot be suspended or deactivated.");
+    el("status-confirm-modal").classList.add("hidden");
+    return;
+  }
+  const reason = el("status-confirm-reason").value.trim().slice(0, 300);
+  const adminEmail = state.user?.email || BOOTSTRAP_ADMIN_EMAIL;
   try {
     await updateDoc(doc(db, "users", uid), {
       status: nextStatus,
+      statusChangedAt: serverTimestamp(),
+      statusChangedBy: adminEmail,
+      statusReason: reason,
       updatedAt: serverTimestamp()
     });
+    const actionName =
+      nextStatus === "SUSPENDED" ? "USER_SUSPENDED" :
+      nextStatus === "INACTIVE" ? "USER_DEACTIVATED" :
+      "USER_ACTIVATED";
     await writeAuditLog(
-      nextStatus === "ACTIVE" ? "USER_ACTIVATED" : "USER_DEACTIVATED",
+      actionName,
       uid,
-      `Admin set account ${uid} status to ${nextStatus}`
+      `Admin ${adminEmail} set account ${uid} status to ${nextStatus}${reason ? ` (Reason: ${reason})` : ""}`
     );
+    el("status-confirm-modal").classList.add("hidden");
+    state.pendingStatusChange = null;
     showToast(`Account updated to ${nextStatus}`);
     await loadAllData();
   } catch (err) {
@@ -489,11 +591,77 @@ async function toggleUserStatus(uid, nextStatus) {
   }
 }
 
+function renderAgents() {
+  const tbody = el("agents-tbody");
+  if (!tbody) return;
+  tbody.innerHTML = state.agents.length
+    ? state.agents.map((ag) => {
+      const codeUpper = (ag.agentCode || "").trim().toUpperCase();
+      const referrals = state.users.filter((u) =>
+        (u.referredByAgentCode || "").trim().toUpperCase() === codeUpper ||
+        (ag.id && u.referredByAgentId === ag.id)
+      ).length;
+      return `
+        <tr>
+          <td class="mono">${escapeHtml(codeUpper)}</td>
+          <td>
+            <strong>${escapeHtml(ag.name || "-")}</strong>
+            ${ag.notes ? `<br/><span class="small muted">${escapeHtml(ag.notes)}</span>` : ""}
+          </td>
+          <td>${escapeHtml(ag.phone || "-")}</td>
+          <td><strong>${referrals}</strong></td>
+          <td><span class="badge ${ag.active !== false ? "badge-ok" : "badge-warn"}">${ag.active !== false ? "ACTIVE" : "INACTIVE"}</span></td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm" data-edit-agent="${escapeHtml(ag.id)}">Edit</button>
+              <button class="btn btn-outline btn-sm" data-toggle-agent="${escapeHtml(ag.id)}">${ag.active !== false ? "Disable" : "Enable"}</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("")
+    : `<tr><td colspan="6" class="muted">No agents added yet.</td></tr>`;
+
+  tbody.querySelectorAll("[data-edit-agent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ag = state.agents.find((x) => x.id === btn.dataset.editAgent);
+      if (!ag) return;
+      el("agent-doc-id").value = ag.id;
+      el("agent-code").value = ag.agentCode || "";
+      el("agent-name").value = ag.name || "";
+      el("agent-phone").value = ag.phone || "";
+      el("agent-notes").value = ag.notes || "";
+      el("agent-active").checked = ag.active !== false;
+    });
+  });
+
+  tbody.querySelectorAll("[data-toggle-agent]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ag = state.agents.find((x) => x.id === btn.dataset.toggleAgent);
+      if (!ag) return;
+      try {
+        await updateDoc(doc(db, "agents", ag.id), {
+          active: ag.active === false,
+          updatedAt: serverTimestamp()
+        });
+        await writeAuditLog("AGENT_STATUS", ag.id, `Toggled agent ${ag.agentCode} active=${ag.active === false}`);
+        await loadAllData();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+}
+
 function openUserModal(uid) {
   const u = state.users.find((x) => x.id === uid);
   if (!u) return;
   const shop = state.shopProfiles.get(uid) || {};
   const userComplaints = state.complaints.filter((c) => c.userId === uid);
+  const st = normalizeStatus(u.status);
+  const agentDisplay = (u.referredByAgentName || u.referredByAgentCode)
+    ? `${u.referredByAgentName || ""}${u.referredByAgentCode ? ` (${u.referredByAgentCode})` : ""}`
+    : "-";
 
   el("user-modal-title").textContent = `${u.shopName || "Shop Profile"} — ${u.ownerName || ""}`;
   el("user-modal-body").innerHTML = `
@@ -505,6 +673,9 @@ function openUserModal(uid) {
         <div><strong>Phone:</strong><div>${escapeHtml(shop.phone || u.phone || "-")}</div></div>
         <div><strong>Shop Name:</strong><div>${escapeHtml(shop.shopName || u.shopName || "-")}</div></div>
         <div><strong>Category &amp; City:</strong><div>${escapeHtml(shop.shopType || u.shopType || "-")} &bull; ${escapeHtml(shop.city || u.city || "-")}</div></div>
+        <div><strong>Account Status:</strong><div><span class="badge ${statusBadgeClass(st)}">${escapeHtml(st)}</span>${u.statusReason ? ` &bull; ${escapeHtml(u.statusReason)}` : ""}</div></div>
+        <div><strong>Last Status Change:</strong><div>${escapeHtml(u.statusChangedBy || "-")} &bull; ${escapeHtml(fmtDateTime(u.statusChangedAt))}</div></div>
+        <div><strong>Referring Agent:</strong><div>${escapeHtml(agentDisplay)}</div></div>
         <div><strong>Currency / Costing:</strong><div>${escapeHtml(shop.currency || "ETB")} / ${escapeHtml(shop.costingMethod || "FIFO")}</div></div>
         <div><strong>Registered / Last Active:</strong><div>${escapeHtml(fmtDateTime(u.createdAt))} / ${escapeHtml(fmtDateTime(u.lastActiveAt))}</div></div>
       </div>
@@ -524,7 +695,7 @@ function openUserModal(uid) {
 
 function exportUsers(format) {
   const rows = getFilteredUsers();
-  const headers = ["User ID", "Owner Name", "Shop Name", "Shop Type", "City", "Email", "Phone", "Status", "Registered Date", "Last Active"];
+  const headers = ["User ID", "Owner Name", "Shop Name", "Shop Type", "City", "Email", "Phone", "Referring Agent Name", "Referring Agent Code", "Status", "Status Reason", "Registered Date", "Last Active"];
   const data = rows.map((u) => [
     u.id,
     u.ownerName || "",
@@ -533,7 +704,10 @@ function exportUsers(format) {
     u.city || "",
     u.email || "",
     u.phone || "",
-    u.status || "ACTIVE",
+    u.referredByAgentName || "",
+    u.referredByAgentCode || "",
+    normalizeStatus(u.status),
+    u.statusReason || "",
     fmtDate(u.createdAt),
     fmtDateTime(u.lastActiveAt)
   ]);
@@ -827,11 +1001,12 @@ function renderContactForm() {
 }
 
 function renderReports() {
-  const activeCount = state.users.filter((u) => u.status !== "INACTIVE").length;
+  const activeCount = state.users.filter((u) => normalizeStatus(u.status) === "ACTIVE").length;
   const openComplaints = state.complaints.filter((c) => ["SUBMITTED", "UNDER_REVIEW", "AWAITING_USER_RESPONSE"].includes(c.status)).length;
   el("platform-report-body").innerHTML = `
     <div class="stat-row"><span>Registered Shop Accounts</span><strong>${state.users.length}</strong></div>
     <div class="stat-row"><span>Active Accounts</span><strong>${activeCount}</strong></div>
+    <div class="stat-row"><span>Registered Field Agents</span><strong>${state.agents.length}</strong></div>
     <div class="stat-row"><span>Configured Multilingual Measurement Units</span><strong>${state.units.length}</strong></div>
     <div class="stat-row"><span>Configured Shop Categories</span><strong>${state.shopTypes.length}</strong></div>
     <div class="stat-row"><span>Total Support Tickets / Open Tickets</span><strong>${state.complaints.length} / ${openComplaints}</strong></div>
@@ -897,7 +1072,7 @@ function bindEvents() {
   el("signout-btn").addEventListener("click", handleSignOut);
   el("unauthorized-signout-btn").addEventListener("click", handleSignOut);
 
-  ["users-search", "users-filter-city", "users-filter-type", "users-filter-status", "users-filter-from", "users-filter-to"]
+  ["users-search", "users-filter-city", "users-filter-type", "users-filter-agent", "users-filter-status", "users-filter-from", "users-filter-to"]
     .forEach((id) => el(id).addEventListener("input", renderUsers));
 
   ["complaints-search", "complaints-filter-status", "complaints-filter-priority"]
@@ -910,6 +1085,63 @@ function bindEvents() {
   el("close-complaint-modal").addEventListener("click", () => {
     if (state.unsubThread) state.unsubThread();
     el("complaint-modal").classList.add("hidden");
+  });
+  el("close-status-modal").addEventListener("click", () => el("status-confirm-modal").classList.add("hidden"));
+  el("cancel-status-confirm-btn").addEventListener("click", () => el("status-confirm-modal").classList.add("hidden"));
+  el("apply-status-confirm-btn").addEventListener("click", applyConfirmedStatusChange);
+
+  el("agent-form-reset-btn").addEventListener("click", () => {
+    el("agent-doc-id").value = "";
+    el("agent-form").reset();
+    el("agent-active").checked = true;
+  });
+
+  el("agent-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawCode = el("agent-code").value.trim().toUpperCase();
+    const cleanName = el("agent-name").value.trim();
+    if (!/^[A-Z0-9_-]{2,32}$/.test(rawCode) || !cleanName) {
+      showToast("Valid Agent Code (2-32 chars) and Name are required.");
+      return;
+    }
+    const existingId = el("agent-doc-id").value.trim();
+    const docId = existingId || `agent_${rawCode.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`;
+    const dup = state.agents.find((a) => a.id !== docId && (a.agentCode || "").toUpperCase() === rawCode);
+    if (dup) {
+      showToast(`Agent code ${rawCode} is already used by ${dup.name}`);
+      return;
+    }
+    try {
+      const existingDoc = state.agents.find((a) => a.id === docId);
+      if (!existingDoc) {
+        await setDoc(doc(db, "agents", docId), {
+          agentCode: rawCode,
+          name: cleanName.slice(0, 120),
+          phone: el("agent-phone").value.trim().slice(0, 40),
+          notes: el("agent-notes").value.trim().slice(0, 500),
+          active: el("agent-active").checked,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await updateDoc(doc(db, "agents", docId), {
+          agentCode: rawCode,
+          name: cleanName.slice(0, 120),
+          phone: el("agent-phone").value.trim().slice(0, 40),
+          notes: el("agent-notes").value.trim().slice(0, 500),
+          active: el("agent-active").checked,
+          updatedAt: serverTimestamp()
+        });
+      }
+      await writeAuditLog("AGENT_UPSERT", docId, `Saved agent ${rawCode} (${cleanName})`);
+      showToast(`Saved agent ${cleanName} (${rawCode})`);
+      el("agent-doc-id").value = "";
+      e.target.reset();
+      el("agent-active").checked = true;
+      await loadAllData();
+    } catch (err) {
+      showToast(`Failed to save agent: ${err.message}`);
+    }
   });
 
   el("seed-units-btn").addEventListener("click", seedDefaultUnits);
@@ -989,7 +1221,8 @@ function bindEvents() {
     const csv = [
       "Metric,Value",
       `Total Users,${state.users.length}`,
-      `Active Users,${state.users.filter((u) => u.status !== "INACTIVE").length}`,
+      `Active Users,${state.users.filter((u) => normalizeStatus(u.status) === "ACTIVE").length}`,
+      `Registered Agents,${state.agents.length}`,
       `Total Complaints,${state.complaints.length}`,
       `Measurement Units,${state.units.length}`,
       `Shop Categories,${state.shopTypes.length}`

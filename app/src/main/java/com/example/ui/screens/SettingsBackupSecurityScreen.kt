@@ -218,7 +218,7 @@ fun SettingsBackupSecurityScreen(
                             ) {
                                 Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Column {
-                                    Text("Google Account", style = MaterialTheme.typography.titleSmall)
+                                    Text(strings.googleAccountLabel, style = MaterialTheme.typography.titleSmall)
                                     Text(userEmail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -357,7 +357,7 @@ fun SettingsBackupSecurityScreen(
                                         isSavingCred = false
                                         pwdFeedback = if (res.isSuccess) {
                                             newPin = ""
-                                            "Owner PIN saved (PBKDF2-HMAC-SHA256)"
+                                            strings.ownerPinSavedMsg
                                         } else {
                                             res.exceptionOrNull()?.message
                                         }
@@ -409,7 +409,7 @@ fun SettingsBackupSecurityScreen(
                                         isSavingCred = false
                                         pwdFeedback = if (res.isSuccess) {
                                             newPassword = ""
-                                            "Owner password saved (PBKDF2-HMAC-SHA256)"
+                                            strings.ownerPasswordSavedMsg
                                         } else {
                                             res.exceptionOrNull()?.message
                                         }
@@ -541,14 +541,14 @@ fun SettingsBackupSecurityScreen(
                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMono)
                         )
                         Text(
-                            text = "Status: ${licenseState.status.name} — ${licenseState.message}",
+                            text = "${strings.statusPrefix}: ${licenseState.status.name} — ${licenseState.message}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         licenseState.payload?.let { p ->
                             val expStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(p.expiresAtEpochMs))
                             Text(
-                                "Plan: ${p.plan} • Expires: $expStr (${licenseState.daysRemaining}d left)",
+                                "${strings.planLabel}: ${p.plan} • ${strings.expiresLabel}: $expStr (${licenseState.daysRemaining}${strings.daysShort})",
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
@@ -629,12 +629,10 @@ fun SettingsBackupSecurityScreen(
                     }
                     Text(strings.restoreWarningBody, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Archive: ${inspection.payload.shopName} ($exportedStr)\n" +
-                            "Products: ${inspection.payload.products.size}, " +
-                            "Sales: ${inspection.payload.sales.size}, " +
-                            "Payments: ${inspection.payload.payments.size}, " +
-                            "Movements: ${inspection.payload.stockMovements.size}, " +
-                            "Audit: ${inspection.payload.auditLogs.size}",
+                        "${strings.archiveLabel}: ${inspection.payload.shopName} ($exportedStr)\n" +
+                            "${strings.productsTitle}: ${inspection.payload.products.size} • " +
+                            "${strings.completedSales}: ${inspection.payload.sales.size} • " +
+                            "${strings.stockMovements}: ${inspection.payload.stockMovements.size}",
                         style = MaterialTheme.typography.labelMedium
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {

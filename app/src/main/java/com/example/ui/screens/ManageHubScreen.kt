@@ -172,7 +172,8 @@ private fun ManageTile(
                 Badge { Text(badgeText) }
             }
             if (locked) {
-                Icon(Icons.Default.Lock, contentDescription = "Owner locked", tint = MaterialTheme.colorScheme.secondary)
+                val strings = LocalAppStrings.current
+                Icon(Icons.Default.Lock, contentDescription = strings.ownerLockedDesc, tint = MaterialTheme.colorScheme.secondary)
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
         }
