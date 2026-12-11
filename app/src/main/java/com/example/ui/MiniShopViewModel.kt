@@ -7,9 +7,14 @@ import android.content.Intent
 import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ai.ProductTranslationService
@@ -85,6 +90,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -202,6 +209,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private val _signInError = MutableStateFlow<String?>(null)
     val signInError: StateFlow<String?> = _signInError.asStateFlow()
+
+    private val _pendingProfileCloudSync = MutableStateFlow(securityService.isPendingProfileCloudSync())
+    val pendingProfileCloudSync: StateFlow<Boolean> = _pendingProfileCloudSync.asStateFlow()
+
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
     private val _contactConfig = MutableStateFlow(contactConfigStore.getCached())
     val contactConfig: StateFlow<ContactConfig> = _contactConfig.asStateFlow()
@@ -321,6 +334,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private var refreshReportsJob: Job? = null
     private var cloudSyncJobs: MutableList<Job> = mutableListOf()
     private var messageObserverJob: Job? = null
+    private val profileSyncMutex = Mutex()
+    @Volatile
+    private var lastSyncWasPermissionDenied = false
+
+    private val connectivityManager: ConnectivityManager? =
+        runCatching { application.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+    private var networkCallbackRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            onNetworkRestored()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                onNetworkRestored()
+            }
+        }
+    }
 
     private fun s() = stringsFor(language.value)
 
@@ -331,7 +362,40 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         if (_driveBackupStatus.value.enabled) {
             runCatching { GoogleDriveBackupScheduler.ensureDailyBackupScheduled(getApplication()) }
         }
+        registerNetworkCallback()
         refreshReports()
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = connectivityManager ?: return
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, networkCallback)
+            networkCallbackRegistered = true
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to register network callback for pending sync retry", err)
+        }
+    }
+
+    private fun onNetworkRestored() {
+        if (_firebaseUser.value != null &&
+            securityService.isPendingProfileCloudSync() &&
+            !lastSyncWasPermissionDenied &&
+            _accountBootstrapState.value?.isRestricted != true
+        ) {
+            retryPendingProfileCloudSync(isAutoRetry = true)
+        }
+    }
+
+    override fun onCleared() {
+        if (networkCallbackRegistered) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
+        cancelCloudListeners()
+        super.onCleared()
     }
 
     fun clearStatusMessage() {
@@ -395,13 +459,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 _shopSettings.value = saved
                 _statusMessage.value = s().msgShopSettingsSaved
             }
-            val user = _firebaseUser.value
-            if (user != null && saved.onboardingCompleted) {
-                firestoreRepo.saveOnboardingAndShopProfile(
-                    uid = user.uid,
-                    email = user.email.orEmpty(),
-                    settings = saved
-                )
+            if (saved.onboardingCompleted) {
+                lastSyncWasPermissionDenied = false
+                setPendingCloudSyncState(pending = true, error = null)
+                val user = _firebaseUser.value
+                if (user != null) {
+                    performCloudProfileSync(
+                        user = user,
+                        settings = saved,
+                        bootstrapState = _accountBootstrapState.value,
+                        showSuccessToast = false
+                    )
+                }
             }
             repository.logAudit(
                 action = "SHOP_SETTINGS",
@@ -1199,13 +1268,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     _shopSettings.value = merged
                     val user = _firebaseUser.value
                     if (user != null) {
-                        runCatching {
-                            firestoreRepo.saveOnboardingAndShopProfile(user.uid, user.email.orEmpty(), merged)
-                        }
-                        val currentBoot = _accountBootstrapState.value
-                        if (currentBoot != null && !currentBoot.onboardingCompleted) {
-                            _accountBootstrapState.value = currentBoot.copy(onboardingCompleted = true)
-                        }
+                        lastSyncWasPermissionDenied = false
+                        setPendingCloudSyncState(pending = true, error = null)
+                        performCloudProfileSync(
+                            user = user,
+                            settings = merged,
+                            bootstrapState = _accountBootstrapState.value,
+                            showSuccessToast = false
+                        )
                     }
                 }
                 verification
@@ -1805,6 +1875,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { GoogleDriveBackupScheduler.cancelAll(context) }
             cachedDriveAccessToken = null
             hasCheckedFreshInstallDrive = false
+            lastSyncWasPermissionDenied = false
+            _cloudSyncError.value = null
             _freshInstallDrivePromptBackup.value = null
             _driveBackupsList.value = emptyList()
             _showDriveSetupPasswordDialog.value = false
@@ -1814,6 +1886,36 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             _adminUsers.value = emptyList()
             _adminComplaints.value = emptyList()
             _signInError.value = null
+        }
+    }
+
+    private fun setPendingCloudSyncState(pending: Boolean, error: String?) {
+        securityService.setPendingProfileCloudSync(pending)
+        _pendingProfileCloudSync.value = pending
+        _cloudSyncError.value = error
+    }
+
+    fun retryPendingProfileCloudSync(isAutoRetry: Boolean = false) {
+        val user = _firebaseUser.value ?: return
+        if (isAutoRetry) {
+            if (!securityService.isPendingProfileCloudSync() ||
+                lastSyncWasPermissionDenied ||
+                _accountBootstrapState.value?.isRestricted == true
+            ) {
+                return
+            }
+        } else {
+            lastSyncWasPermissionDenied = false
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = securityService.getShopSettings()
+            performCloudProfileSync(
+                user = user,
+                settings = saved,
+                bootstrapState = _accountBootstrapState.value,
+                showSuccessToast = true,
+                isAutoRetry = isAutoRetry
+            )
         }
     }
 
@@ -1853,42 +1955,109 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             referredByAgentName = if (current.onboardingCompleted) current.referredByAgentName else agentName
         )
         viewModelScope.launch(Dispatchers.IO) {
+            lastSyncWasPermissionDenied = false
             securityService.saveShopSettings(updated)
+            setPendingCloudSyncState(pending = true, error = null)
             val saved = securityService.getShopSettings()
             withContext(Dispatchers.Main) {
                 _shopSettings.value = saved
             }
             if (user != null) {
-                firestoreRepo.saveOnboardingAndShopProfile(user.uid, user.email.orEmpty(), saved)
-                    .onSuccess {
-                        val currentBoot = _accountBootstrapState.value
-                        _accountBootstrapState.value = currentBoot?.copy(onboardingCompleted = true)
-                            ?: AccountBootstrapState(
-                                uid = user.uid,
-                                email = user.email.orEmpty(),
-                                account = null,
-                                shopProfile = null,
-                                isAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified,
-                                accountStatus = "ACTIVE",
-                                isDeactivated = false,
-                                isSuspended = false,
-                                onboardingCompleted = true
-                            )
-                        _statusMessage.value = s().msgShopSetupCompleted
+                performCloudProfileSync(
+                    user = user,
+                    settings = saved,
+                    bootstrapState = _accountBootstrapState.value,
+                    showSuccessToast = true,
+                    completionMessage = s().msgShopSetupCompleted
+                )
+            }
+        }
+    }
+
+    private suspend fun performCloudProfileSync(
+        user: FirebaseUser,
+        settings: ShopSettings,
+        bootstrapState: AccountBootstrapState? = null,
+        showSuccessToast: Boolean = false,
+        completionMessage: String? = null,
+        isAutoRetry: Boolean = false
+    ) {
+        profileSyncMutex.withLock {
+            if (isAutoRetry) {
+                if (!securityService.isPendingProfileCloudSync() ||
+                    lastSyncWasPermissionDenied ||
+                    _accountBootstrapState.value?.isRestricted == true ||
+                    _firebaseUser.value?.uid != user.uid
+                ) {
+                    return
+                }
+            }
+            if (settings.onboardingCompleted) {
+                val result = withContext(Dispatchers.IO) {
+                    firestoreRepo.saveOnboardingAndShopProfile(user.uid, user.email.orEmpty(), settings)
+                }
+                result.onSuccess {
+                    lastSyncWasPermissionDenied = false
+                    setPendingCloudSyncState(pending = false, error = null)
+                    withContext(Dispatchers.Main) {
+                        val currentBoot = _accountBootstrapState.value ?: bootstrapState
+                        _accountBootstrapState.value = (currentBoot ?: AccountBootstrapState(
+                            uid = user.uid,
+                            email = user.email.orEmpty(),
+                            account = null,
+                            shopProfile = null,
+                            isAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified,
+                            accountStatus = "ACTIVE",
+                            isDeactivated = false,
+                            isSuspended = false,
+                            onboardingCompleted = true
+                        )).copy(onboardingCompleted = true)
+                        if (showSuccessToast) {
+                            _statusMessage.value = completionMessage ?: s().cloudSyncSuccessMsg
+                        }
                     }
-                    .onFailure { err ->
-                        _statusMessage.value = err.message ?: s().msgSavedOfflinePending
+                }.onFailure { err ->
+                    val permDenied = FirestoreSyncRepository.isPermissionDenied(err)
+                    lastSyncWasPermissionDenied = permDenied
+                    Log.e(TAG, "Profile cloud sync failed for ${user.uid} (permDenied=$permDenied)", err)
+                    val msg = err.message ?: s().msgSavedOfflinePending
+                    setPendingCloudSyncState(pending = true, error = msg)
+                    withContext(Dispatchers.Main) {
+                        _statusMessage.value = msg
                     }
+                }
+            } else {
+                val result = withContext(Dispatchers.IO) {
+                    firestoreRepo.registerSignedInUserIfNeeded(user.uid, user.email.orEmpty())
+                }
+                result.onSuccess { created ->
+                    lastSyncWasPermissionDenied = false
+                    setPendingCloudSyncState(pending = false, error = null)
+                    if (created) {
+                        Log.i(TAG, "Registered initial cloud user document for ${user.uid}")
+                    }
+                }.onFailure { err ->
+                    val permDenied = FirestoreSyncRepository.isPermissionDenied(err)
+                    lastSyncWasPermissionDenied = permDenied
+                    Log.e(TAG, "Initial user registration failed for ${user.uid} (permDenied=$permDenied)", err)
+                    val msg = err.message ?: s().msgSavedOfflinePending
+                    setPendingCloudSyncState(pending = true, error = msg)
+                    withContext(Dispatchers.Main) {
+                        _statusMessage.value = msg
+                    }
+                }
             }
         }
     }
 
     private fun onFirebaseAuthenticated(user: FirebaseUser) {
         _firebaseUser.value = user
+        lastSyncWasPermissionDenied = false
         cancelCloudListeners()
         viewModelScope.launch {
             firestoreRepo.fetchActiveAgents()
                 .onSuccess { _activeAgents.value = it }
+                .onFailure { err -> Log.w(TAG, "Failed to fetch active agents", err) }
             firestoreRepo.fetchAccountBootstrapState(
                 uid = user.uid,
                 email = user.email.orEmpty(),
@@ -1930,24 +2099,41 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 if (state.isAdmin) {
                     withContext(Dispatchers.IO) { firestoreRepo.seedCloudCatalogsIfEmpty(user.email.orEmpty()) }
                 }
-                startCloudListeners(user.uid)
+                if (state.account == null || (state.shopProfile == null && merged.onboardingCompleted) || securityService.isPendingProfileCloudSync()) {
+                    performCloudProfileSync(user = user, settings = merged, bootstrapState = state)
+                } else {
+                    setPendingCloudSyncState(pending = false, error = null)
+                }
+                startCloudListeners(user.uid, isAdmin = state.isAdmin)
                 maybeCheckDriveBackupForFreshInstall()
             }.onFailure { err ->
+                Log.w(TAG, "Account bootstrap fetch failed for ${user.uid}", err)
                 _signInError.value = err.message
-                startCloudListeners(user.uid)
+                val current = securityService.getShopSettings()
+                val sameOwner = current.ownerEmail.isNotBlank() &&
+                    current.ownerEmail.equals(user.email.orEmpty(), ignoreCase = true)
+                val effectiveSettings = if (sameOwner || current.ownerEmail.isBlank()) {
+                    current
+                } else {
+                    current.copy(onboardingCompleted = false)
+                }
+                setPendingCloudSyncState(pending = true, error = err.message ?: s().msgSavedOfflinePending)
+                performCloudProfileSync(user = user, settings = effectiveSettings, bootstrapState = null)
+                val isBootstrapAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+                startCloudListeners(user.uid, isAdmin = isBootstrapAdmin)
                 maybeCheckDriveBackupForFreshInstall()
             }
         }
     }
 
-    private fun startCloudListeners(uid: String) {
+    private fun startCloudListeners(uid: String, isAdmin: Boolean = false) {
         cloudSyncJobs += viewModelScope.launch {
             firestoreRepo.observeAccountStatus(uid).collect { updatedAcc ->
                 if (updatedAcc != null) {
                     val currentBoot = _accountBootstrapState.value
-                    val isAdmin = currentBoot?.isAdmin == true
+                    val adminFlag = currentBoot?.isAdmin == true
                     val rawStatus = updatedAcc.status.uppercase().takeIf { it in setOf("ACTIVE", "INACTIVE", "SUSPENDED") } ?: "ACTIVE"
-                    val effectiveStatus = if (isAdmin) "ACTIVE" else rawStatus
+                    val effectiveStatus = if (adminFlag) "ACTIVE" else rawStatus
                     _accountBootstrapState.value = (currentBoot ?: AccountBootstrapState(
                         uid = uid,
                         email = updatedAcc.email,
@@ -2005,6 +2191,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                             updatedAt = dto.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
                         )
                     )
+                }
+            }
+        }
+        if (isAdmin) {
+            cloudSyncJobs += viewModelScope.launch {
+                firestoreRepo.observeAllUsersForAdmin().collect { users ->
+                    _adminUsers.value = users
+                }
+            }
+            cloudSyncJobs += viewModelScope.launch {
+                firestoreRepo.observeAllComplaintsForAdmin().collect { complaints ->
+                    _adminComplaints.value = complaints
                 }
             }
         }
@@ -2173,6 +2371,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     companion object {
+        private const val TAG = "MiniShopViewModel"
+
         fun startOfDayMillis(now: Long): Long {
             val cal = Calendar.getInstance().apply {
                 timeInMillis = now

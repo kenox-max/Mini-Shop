@@ -95,6 +95,9 @@ fun SettingsBackupSecurityScreen(
     shopUsers: List<ShopUserEntity>,
     shopTypes: List<ShopTypeEntity> = emptyList(),
     userEmail: String = "",
+    pendingProfileCloudSync: Boolean = false,
+    cloudSyncError: String? = null,
+    onRetryCloudSync: () -> Unit = {},
     auditLogs: List<AuditLogEntity>,
     localBackups: List<File>,
     pendingRestore: BackupInspection?,
@@ -216,29 +219,84 @@ fun SettingsBackupSecurityScreen(
             if (userEmail.isNotBlank()) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Column {
-                                    Text(strings.googleAccountLabel, style = MaterialTheme.typography.titleSmall)
-                                    Text(userEmail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Column {
+                                        Text(strings.googleAccountLabel, style = MaterialTheme.typography.titleSmall)
+                                        Text(userEmail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onSignOut,
+                                    modifier = Modifier.testTag("settings_sign_out_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.signOutLabel)
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onSignOut,
-                                modifier = Modifier.testTag("settings_sign_out_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(strings.signOutLabel)
+                            if (pendingProfileCloudSync || !cloudSyncError.isNullOrBlank()) {
+                                Surface(
+                                    color = if (!cloudSyncError.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Warning,
+                                                contentDescription = null,
+                                                tint = if (!cloudSyncError.isNullOrBlank()) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = cloudSyncError ?: strings.cloudSyncPendingLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (!cloudSyncError.isNullOrBlank()) {
+                                                    MaterialTheme.colorScheme.onErrorContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                }
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        OutlinedButton(
+                                            onClick = onRetryCloudSync,
+                                            modifier = Modifier.testTag("retry_cloud_sync_button")
+                                        ) {
+                                            Text(strings.cloudSyncRetryButton)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

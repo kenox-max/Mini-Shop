@@ -197,6 +197,7 @@ class OwnerSecurityService(
         private const val KEY_ROLE = "current_user_role"
         private const val KEY_ACTIVE_CASHIER_NAME = "active_cashier_name"
         private const val KEY_SHOP_SETTINGS = "shop_settings_json"
+        private const val KEY_PENDING_PROFILE_CLOUD_SYNC = "pending_profile_cloud_sync"
         private const val KEY_APP_LAUNCH_LOCK = "owner_app_launch_lock"
 
         // Google Drive auto-backup keys
@@ -336,6 +337,13 @@ class OwnerSecurityService(
             taxRateBps = settings.taxRateBps.coerceIn(0, 5000)
         )
         store.putString(KEY_SHOP_SETTINGS, json.encodeToString(cleaned))
+    }
+
+    fun isPendingProfileCloudSync(): Boolean =
+        store.getBoolean(KEY_PENDING_PROFILE_CLOUD_SYNC, false)
+
+    fun setPendingProfileCloudSync(pending: Boolean) {
+        store.putBoolean(KEY_PENDING_PROFILE_CLOUD_SYNC, pending)
     }
 
     fun getShopName(): String = getShopSettings().shopName

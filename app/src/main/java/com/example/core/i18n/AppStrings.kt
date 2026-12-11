@@ -537,6 +537,9 @@ interface AppStrings {
     val driveBackupDisabledMsg: String
     val driveDownloadFailedMsg: String
     val manualBackupSectionTitle: String
+    val cloudSyncPendingLabel: String
+    val cloudSyncRetryButton: String
+    val cloudSyncSuccessMsg: String
 }
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -1030,6 +1033,9 @@ private object EnglishStrings : AppStrings {
     override val driveBackupDisabledMsg = "Google Drive auto-backup turned off"
     override val driveDownloadFailedMsg = "Could not download backup from Google Drive"
     override val manualBackupSectionTitle = "Manual File Backup (.msbak)"
+    override val cloudSyncPendingLabel = "Cloud profile sync pending"
+    override val cloudSyncRetryButton = "Retry Sync"
+    override val cloudSyncSuccessMsg = "Shop profile synced to cloud"
 }
 
 private object AmharicStrings : AppStrings {
@@ -1515,6 +1521,9 @@ private object AmharicStrings : AppStrings {
     override val driveBackupDisabledMsg = "የGoogle Drive ራስ-ሰር ባክአፕ ጠፍቷል"
     override val driveDownloadFailedMsg = "ባክአፑን ከGoogle Drive ማውረድ አልተቻለም"
     override val manualBackupSectionTitle = "በእጅ የሚሰራ ፋይል ባክአፕ (.msbak)"
+    override val cloudSyncPendingLabel = "የክላውድ መገለጫ ማመሳሰል በመጠባበቅ ላይ"
+    override val cloudSyncRetryButton = "እንደገና አመሳስል"
+    override val cloudSyncSuccessMsg = "የሱቅ መገለጫ ከክላውድ ጋር ተመሳስሏል"
 }
 
 private object AfaanOromoStrings : AppStrings {
@@ -2000,6 +2009,9 @@ private object AfaanOromoStrings : AppStrings {
     override val driveBackupDisabledMsg = "Kuusaan ofumaa Google Drive cufameera"
     override val driveDownloadFailedMsg = "Kuusaa Google Drive irraa buusuun hin danda'amne"
     override val manualBackupSectionTitle = "Kuusaa Faayilaa Harkaan (.msbak)"
+    override val cloudSyncPendingLabel = "Walsimsiisni piroofaayilii eegaa jira"
+    override val cloudSyncRetryButton = "Irra Deebi'i Walsimsiisi"
+    override val cloudSyncSuccessMsg = "Piroofaayiliin suuqii gara kilaawudiitti walsimeera"
 }
 
 fun AppStrings.localizePaymentMethod(code: String): String = when (code.trim().uppercase()) {

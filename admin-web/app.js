@@ -78,8 +78,13 @@ const state = {
   auditLogs: [],
   charts: {},
   pendingStatusChange: null,
+  unsubUsers: null,
+  unsubShopProfiles: null,
+  unsubAgents: null,
   unsubComplaints: null,
   unsubThread: null,
+  knownUserIds: new Set(),
+  initialUsersLoaded: false,
   knownComplaintIds: new Set(),
   initialComplaintsLoaded: false
 };
@@ -172,10 +177,10 @@ async function writeAuditLog(action, targetId, summary) {
 
 async function loadAllData() {
   try {
-    const [usersSnap, agentsSnap, adminsSnap, shopsSnap, unitsSnap, typesSnap, contactSnap, auditSnap] = await Promise.all([
+    const results = await Promise.allSettled([
       getDocs(collection(db, "users")),
       getDocs(collection(db, "agents")),
-      getDocs(collection(db, "admins")).catch(() => ({ docs: [] })),
+      getDocs(collection(db, "admins")),
       getDocs(collection(db, "shop_profiles")),
       getDocs(query(collection(db, "measurement_units"), orderBy("sortOrder", "asc"))),
       getDocs(query(collection(db, "shop_types"), orderBy("sortOrder", "asc"))),
@@ -183,15 +188,53 @@ async function loadAllData() {
       getDocs(query(collection(db, "admin_audit_logs"), orderBy("createdAt", "desc"), limit(100)))
     ]);
 
-    state.users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    state.agents = agentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-    state.adminUids = new Set((adminsSnap.docs || []).map((d) => d.id));
-    state.shopProfiles = new Map(shopsSnap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
-    state.units = unitsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    state.shopTypes = typesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    state.contactConfig = contactSnap.exists() ? contactSnap.data() : {};
-    state.auditLogs = auditSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const val = (idx) => (results[idx]?.status === "fulfilled" ? results[idx].value : null);
+
+    const usersSnap = val(0);
+    if (usersSnap) {
+      state.users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.knownUserIds = new Set(state.users.map((u) => u.id));
+      state.initialUsersLoaded = true;
+    }
+
+    const agentsSnap = val(1);
+    if (agentsSnap) {
+      state.agents = agentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    }
+
+    const adminsSnap = val(2);
+    state.adminUids = new Set((adminsSnap?.docs || []).map((d) => d.id));
+
+    const shopsSnap = val(3);
+    if (shopsSnap) {
+      state.shopProfiles = new Map(shopsSnap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    }
+
+    const unitsSnap = val(4);
+    if (unitsSnap) {
+      state.units = unitsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+
+    const typesSnap = val(5);
+    if (typesSnap) {
+      state.shopTypes = typesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+
+    const contactSnap = val(6);
+    if (contactSnap) {
+      state.contactConfig = contactSnap.exists() ? contactSnap.data() : {};
+    }
+
+    const auditSnap = val(7);
+    if (auditSnap) {
+      state.auditLogs = auditSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+
+    const firstRejected = results.find((r) => r.status === "rejected");
+    if (firstRejected) {
+      console.warn("Partial admin data load failure:", firstRejected.reason);
+    }
 
     renderAll();
   } catch (err) {
@@ -200,8 +243,61 @@ async function loadAllData() {
   }
 }
 
-function startComplaintsListener() {
-  if (state.unsubComplaints) state.unsubComplaints();
+function stopRealtimeListeners() {
+  if (state.unsubUsers) { state.unsubUsers(); state.unsubUsers = null; }
+  if (state.unsubShopProfiles) { state.unsubShopProfiles(); state.unsubShopProfiles = null; }
+  if (state.unsubAgents) { state.unsubAgents(); state.unsubAgents = null; }
+  if (state.unsubComplaints) { state.unsubComplaints(); state.unsubComplaints = null; }
+  if (state.unsubThread) { state.unsubThread(); state.unsubThread = null; }
+}
+
+function startRealtimeListeners() {
+  stopRealtimeListeners();
+
+  state.unsubUsers = onSnapshot(collection(db, "users"), (snap) => {
+    const nextUsers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (state.initialUsersLoaded) {
+      for (const u of nextUsers) {
+        if (!state.knownUserIds.has(u.id)) {
+          showToast(`New user registered: ${u.shopName || u.ownerName || u.email || u.id}`);
+          break;
+        }
+      }
+    }
+    state.users = nextUsers;
+    state.knownUserIds = new Set(nextUsers.map((u) => u.id));
+    state.initialUsersLoaded = true;
+    populateUserFilterSelects();
+    renderOverview();
+    renderUsers();
+    renderAgents();
+    renderReports();
+  }, (err) => {
+    console.warn("Users snapshot error:", err);
+    showToast(`Users sync error: ${err.message}`);
+  });
+
+  state.unsubShopProfiles = onSnapshot(collection(db, "shop_profiles"), (snap) => {
+    state.shopProfiles = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    renderOverview();
+    renderUsers();
+    renderReports();
+  }, (err) => {
+    console.warn("Shop profiles snapshot error:", err);
+    showToast(`Shop profiles sync error: ${err.message}`);
+  });
+
+  state.unsubAgents = onSnapshot(collection(db, "agents"), (snap) => {
+    state.agents = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    populateUserFilterSelects();
+    renderAgents();
+    renderReports();
+  }, (err) => {
+    console.warn("Agents snapshot error:", err);
+    showToast(`Agents sync error: ${err.message}`);
+  });
+
   const q = query(collection(db, "complaints"), orderBy("createdAt", "desc"));
   state.unsubComplaints = onSnapshot(q, (snap) => {
     const nextList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -221,6 +317,7 @@ function startComplaintsListener() {
     renderReports();
   }, (err) => {
     console.warn("Complaints snapshot error:", err);
+    showToast(`Complaints sync error: ${err.message}`);
   });
 }
 
@@ -824,7 +921,7 @@ function openComplaintModal(ticketDocId) {
   `;
   el("complaint-modal").classList.remove("hidden");
 
-  if (state.unsubThread) state.unsubThread();
+  if (state.unsubThread) { state.unsubThread(); state.unsubThread = null; }
   const msgQ = query(collection(db, "complaints", ticketDocId, "messages"), orderBy("createdAt", "asc"));
   state.unsubThread = onSnapshot(msgQ, (snap) => {
     const msgs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -836,6 +933,9 @@ function openComplaintModal(ticketDocId) {
         </div>
       `).join("")
       : `<span class="muted small">No messages in thread yet.</span>`;
+  }, (err) => {
+    console.warn("Complaint thread snapshot error:", err);
+    showToast(`Thread sync error: ${err.message}`);
   });
 
   el("cmp-save-btn").addEventListener("click", async () => {
@@ -1065,8 +1165,11 @@ function bindEvents() {
   });
 
   const handleSignOut = async () => {
-    if (state.unsubComplaints) state.unsubComplaints();
-    if (state.unsubThread) state.unsubThread();
+    stopRealtimeListeners();
+    state.initialUsersLoaded = false;
+    state.initialComplaintsLoaded = false;
+    state.knownUserIds.clear();
+    state.knownComplaintIds.clear();
     await signOut(auth);
   };
   el("signout-btn").addEventListener("click", handleSignOut);
@@ -1083,7 +1186,7 @@ function bindEvents() {
 
   el("close-user-modal").addEventListener("click", () => el("user-modal").classList.add("hidden"));
   el("close-complaint-modal").addEventListener("click", () => {
-    if (state.unsubThread) state.unsubThread();
+    if (state.unsubThread) { state.unsubThread(); state.unsubThread = null; }
     el("complaint-modal").classList.add("hidden");
   });
   el("close-status-modal").addEventListener("click", () => el("status-confirm-modal").classList.add("hidden"));
@@ -1238,7 +1341,21 @@ getRedirectResult(auth).catch(() => {});
 onAuthStateChanged(auth, async (user) => {
   state.user = user;
   if (!user) {
+    stopRealtimeListeners();
     state.isAdmin = false;
+    state.users = [];
+    state.agents = [];
+    state.adminUids.clear();
+    state.shopProfiles = new Map();
+    state.complaints = [];
+    state.units = [];
+    state.shopTypes = [];
+    state.contactConfig = {};
+    state.auditLogs = [];
+    state.initialUsersLoaded = false;
+    state.initialComplaintsLoaded = false;
+    state.knownUserIds.clear();
+    state.knownComplaintIds.clear();
     el("auth-gate").classList.remove("hidden");
     el("app-shell").classList.add("hidden");
     el("unauthorized-panel").classList.add("hidden");
@@ -1246,8 +1363,16 @@ onAuthStateChanged(auth, async (user) => {
   }
 
   const ok = await verifyAdminAccess(user);
+  if (state.user?.uid !== user.uid) return;
   state.isAdmin = ok;
   if (!ok) {
+    stopRealtimeListeners();
+    state.users = [];
+    state.agents = [];
+    state.adminUids.clear();
+    state.shopProfiles = new Map();
+    state.complaints = [];
+    state.auditLogs = [];
     el("auth-gate").classList.remove("hidden");
     el("app-shell").classList.add("hidden");
     el("unauthorized-text").textContent = `Account ${user.email} is not authorized as an administrator.`;
@@ -1261,5 +1386,6 @@ onAuthStateChanged(auth, async (user) => {
   el("admin-email-label").textContent = user.email || user.uid;
 
   await loadAllData();
-  startComplaintsListener();
+  if (state.user?.uid !== user.uid || !state.isAdmin) return;
+  startRealtimeListeners();
 });

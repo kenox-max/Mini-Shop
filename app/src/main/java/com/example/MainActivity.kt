@@ -598,6 +598,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val localBackups by vm.localBackups.collectAsStateWithLifecycle()
                                     val pendingRestore by vm.pendingRestoreInspection.collectAsStateWithLifecycle()
                                     val licenseState by vm.licenseState.collectAsStateWithLifecycle()
+                                    val pendingProfileCloudSync by vm.pendingProfileCloudSync.collectAsStateWithLifecycle()
+                                    val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
                                     SettingsBackupSecurityScreen(
                                         settings = shopSettings,
                                         currentLanguage = language,
@@ -611,6 +613,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         shopUsers = shopUsers,
                                         shopTypes = shopTypes,
                                         userEmail = firebaseUser?.email.orEmpty(),
+                                        pendingProfileCloudSync = pendingProfileCloudSync,
+                                        cloudSyncError = cloudSyncError,
+                                        onRetryCloudSync = { vm.retryPendingProfileCloudSync() },
                                         auditLogs = auditLogs,
                                         localBackups = localBackups,
                                         pendingRestore = pendingRestore,

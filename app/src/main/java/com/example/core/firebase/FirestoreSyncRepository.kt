@@ -15,6 +15,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -43,6 +44,10 @@ class FirestoreSyncRepository(private val context: Context) {
     companion object {
         private const val TAG = "FirestoreSyncRepo"
         private val ESTIMATE = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+
+        fun isPermissionDenied(t: Throwable): Boolean =
+            (t as? FirebaseFirestoreException ?: t.cause as? FirebaseFirestoreException)?.code ==
+                FirebaseFirestoreException.Code.PERMISSION_DENIED
     }
 
     private fun firestoreOrNull(): FirebaseFirestore? {
@@ -66,9 +71,22 @@ class FirestoreSyncRepository(private val context: Context) {
     }
 
     private fun handleFirestoreError(e: Exception, contextLabel: String): String {
-        if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-            Log.e(TAG, "Permission denied in $contextLabel", e)
-            return "Access denied for $contextLabel. Please check your account status or permissions."
+        if (e is FirebaseFirestoreException) {
+            return when (e.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
+                    Log.e(TAG, "Permission denied in $contextLabel", e)
+                    "Access denied for $contextLabel. Please check your account status or permissions."
+                }
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> {
+                    Log.w(TAG, "Network unavailable in $contextLabel", e)
+                    "Network unavailable during $contextLabel. Changes saved locally and will sync when online."
+                }
+                else -> {
+                    Log.e(TAG, "Firestore error (${e.code}) in $contextLabel", e)
+                    e.localizedMessage ?: "Cloud sync error (${e.code}) in $contextLabel"
+                }
+            }
         }
         Log.e(TAG, "Firestore error in $contextLabel", e)
         return e.localizedMessage ?: "Cloud sync error in $contextLabel"
@@ -105,11 +123,16 @@ class FirestoreSyncRepository(private val context: Context) {
                 !account.shopType.isBlank() &&
                 !account.city.isBlank()
 
-            if (userSnap.exists() && effectiveStatus == "ACTIVE") {
+            if (userSnap.exists() && effectiveStatus == "ACTIVE" && onboardingDone) {
                 runCatching {
                     db.collection("users").document(uid).update(
-                        mapOf("lastActiveAt" to FieldValue.serverTimestamp())
+                        mapOf(
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                            "lastActiveAt" to FieldValue.serverTimestamp()
+                        )
                     ).await()
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to refresh lastActiveAt for $uid", err)
                 }
             }
 
@@ -151,6 +174,43 @@ class FirestoreSyncRepository(private val context: Context) {
         awaitClose { reg.remove() }
     }
 
+    suspend fun registerSignedInUserIfNeeded(
+        uid: String,
+        email: String
+    ): Result<Boolean> {
+        val db = firestoreOrNull()
+            ?: return Result.failure(IllegalStateException("Cloud database not initialized"))
+        val cleanEmail = email.trim()
+        if (cleanEmail.isBlank()) {
+            return Result.failure(IllegalArgumentException("Signed-in Google account email is empty"))
+        }
+        return try {
+            val userRef = db.collection("users").document(uid)
+            val snap = userRef.get(Source.SERVER).await()
+            if (snap.exists()) {
+                return Result.success(false)
+            }
+            userRef.set(
+                mapOf(
+                    "email" to cleanEmail.take(200),
+                    "ownerName" to "",
+                    "shopName" to "",
+                    "shopType" to "",
+                    "city" to "",
+                    "phone" to "",
+                    "status" to "ACTIVE",
+                    "onboardingCompleted" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(true)
+        } catch (e: Exception) {
+            Result.failure(Exception(handleFirestoreError(e, "registerSignedInUserIfNeeded"), e))
+        }
+    }
+
     suspend fun saveOnboardingAndShopProfile(
         uid: String,
         email: String,
@@ -158,26 +218,33 @@ class FirestoreSyncRepository(private val context: Context) {
     ): Result<Unit> {
         val db = firestoreOrNull()
             ?: return Result.failure(IllegalStateException("Cloud database not initialized"))
+        val cleanEmail = email.trim().take(200)
+        if (cleanEmail.isBlank()) {
+            return Result.failure(IllegalArgumentException("Signed-in Google account email is missing"))
+        }
         return try {
             val userRef = db.collection("users").document(uid)
             val shopRef = db.collection("shop_profiles").document(uid)
-            val existingUserSnap = userRef.get().await()
+            val existingUserSnap = userRef.get(Source.SERVER).await()
             val userExists = existingUserSnap.exists()
             val existingCompleted = existingUserSnap.getBoolean("onboardingCompleted") == true
-            val shopExists = shopRef.get().await().exists()
+            val shopExists = shopRef.get(Source.SERVER).await().exists()
 
-            val cleanShop = settings.shopName.trim().ifBlank { "Fen Shop" }
-            val cleanOwner = settings.ownerName.trim().ifBlank { email.substringBefore("@").ifBlank { "Owner" } }
-            val cleanType = settings.shopType.trim().ifBlank { "General Store" }
-            val cleanCity = settings.city.trim().ifBlank { "Addis Ababa" }
-            val cleanPhone = settings.phone.trim()
+            val cleanShop = settings.shopName.trim().ifBlank { "Fen Shop" }.take(120)
+            val cleanOwner = settings.ownerName.trim()
+                .ifBlank { cleanEmail.substringBefore("@").ifBlank { "Owner" } }
+                .take(120)
+            val cleanType = settings.shopType.trim().ifBlank { "General Store" }.take(80)
+            val cleanCity = settings.city.trim().ifBlank { "Addis Ababa" }.take(120)
+            val cleanPhone = settings.phone.trim().take(40)
+            val cleanCurrency = settings.currency.trim().ifBlank { "ETB" }.take(8)
             val agentId = settings.referredByAgentId.trim().take(128)
             val agentCode = settings.referredByAgentCode.trim().take(64)
             val agentName = settings.referredByAgentName.trim().take(120)
 
             if (!userExists) {
                 val createUserMap = mutableMapOf<String, Any>(
-                    "email" to email,
+                    "email" to cleanEmail,
                     "ownerName" to cleanOwner,
                     "shopName" to cleanShop,
                     "shopType" to cleanType,
@@ -222,7 +289,7 @@ class FirestoreSyncRepository(private val context: Context) {
                     "shopType" to cleanType,
                     "city" to cleanCity,
                     "phone" to cleanPhone,
-                    "currency" to settings.currency.trim().ifBlank { "ETB" },
+                    "currency" to cleanCurrency,
                     "taxRateBps" to settings.taxRateBps.coerceIn(0, 5000),
                     "costingMethod" to (if (settings.costingMethod == "WEIGHTED_AVG") "WEIGHTED_AVG" else "FIFO"),
                     "allowNegativeStock" to settings.allowNegativeStock,
@@ -242,7 +309,7 @@ class FirestoreSyncRepository(private val context: Context) {
                     "shopType" to cleanType,
                     "city" to cleanCity,
                     "phone" to cleanPhone,
-                    "currency" to settings.currency.trim().ifBlank { "ETB" },
+                    "currency" to cleanCurrency,
                     "taxRateBps" to settings.taxRateBps.coerceIn(0, 5000),
                     "costingMethod" to (if (settings.costingMethod == "WEIGHTED_AVG") "WEIGHTED_AVG" else "FIFO"),
                     "allowNegativeStock" to settings.allowNegativeStock,
@@ -604,6 +671,48 @@ class FirestoreSyncRepository(private val context: Context) {
         } catch (e: Exception) {
             Result.failure(Exception(handleFirestoreError(e, "fetchAllUsersForAdmin"), e))
         }
+    }
+
+    fun observeAllUsersForAdmin(): Flow<List<CloudUserAccount>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null) {
+            close()
+            return@callbackFlow
+        }
+        val reg = trackListener(
+            db.collection("users").addSnapshotListener { snap, err ->
+                if (err != null) {
+                    Log.w(TAG, "admin users listener error", err)
+                    return@addSnapshotListener
+                }
+                val users = snap?.documents?.mapNotNull { it.toObject(CloudUserAccount::class.java, ESTIMATE) }
+                    .orEmpty()
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                trySend(users)
+            }
+        )
+        awaitClose { reg.remove() }
+    }
+
+    fun observeAllComplaintsForAdmin(): Flow<List<CloudComplaintTicket>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null) {
+            close()
+            return@callbackFlow
+        }
+        val reg = trackListener(
+            db.collection("complaints").addSnapshotListener { snap, err ->
+                if (err != null) {
+                    Log.w(TAG, "admin complaints listener error", err)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents?.mapNotNull { it.toObject(CloudComplaintTicket::class.java, ESTIMATE) }
+                    .orEmpty()
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                trySend(list)
+            }
+        )
+        awaitClose { reg.remove() }
     }
 
     suspend fun setUserStatusForAdmin(
