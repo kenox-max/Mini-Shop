@@ -222,6 +222,7 @@ class FirestoreSyncRepository(private val context: Context) {
         if (cleanEmail.isBlank()) {
             return Result.failure(IllegalArgumentException("Signed-in Google account email is missing"))
         }
+        var stage = "saveOnboardingAndShopProfile:read"
         return try {
             val userRef = db.collection("users").document(uid)
             val shopRef = db.collection("shop_profiles").document(uid)
@@ -243,6 +244,7 @@ class FirestoreSyncRepository(private val context: Context) {
             val agentName = settings.referredByAgentName.trim().take(120)
 
             if (!userExists) {
+                stage = "saveOnboardingAndShopProfile:users.create"
                 val createUserMap = mutableMapOf<String, Any>(
                     "email" to cleanEmail,
                     "ownerName" to cleanOwner,
@@ -263,6 +265,7 @@ class FirestoreSyncRepository(private val context: Context) {
                 }
                 userRef.set(createUserMap).await()
             } else {
+                stage = "saveOnboardingAndShopProfile:users.update"
                 val updateUserMap = mutableMapOf<String, Any>(
                     "ownerName" to cleanOwner,
                     "shopName" to cleanShop,
@@ -282,6 +285,7 @@ class FirestoreSyncRepository(private val context: Context) {
             }
 
             if (!shopExists) {
+                stage = "saveOnboardingAndShopProfile:shop_profiles.create"
                 val createShopMap = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "shopName" to cleanShop,
@@ -303,6 +307,7 @@ class FirestoreSyncRepository(private val context: Context) {
                 }
                 shopRef.set(createShopMap).await()
             } else {
+                stage = "saveOnboardingAndShopProfile:shop_profiles.update"
                 val updateShopMap = mapOf(
                     "shopName" to cleanShop,
                     "ownerName" to cleanOwner,
@@ -319,7 +324,7 @@ class FirestoreSyncRepository(private val context: Context) {
             }
             Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(Exception(handleFirestoreError(e, "saveOnboardingAndShopProfile"), e))
+            Result.failure(Exception(handleFirestoreError(e, stage), e))
         }
     }
 
