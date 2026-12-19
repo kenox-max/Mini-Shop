@@ -489,28 +489,6 @@ class MiniShopRepositoryAndSecurityTest {
     }
 
     @Test
-    fun `developer password unlocks current device permanently and relocks if transferred to another device`() {
-        var nowMs = 5_000_000L
-        val store = SecureKeyValueStore(context, "test_dev_gate_prefs")
-        val devA = OwnerSecurityService(store, deviceIdProvider = { "DEVICE-A-111" }, nowProvider = { nowMs })
-
-        assertFalse(devA.isDeviceActivatedByDeveloper())
-        assertTrue(devA.verifyAndActivateDevice("wrong-pass") is VerifyPasswordResult.WrongPassword)
-        assertTrue(devA.verifyAndActivateDevice("MMHkng@123") is VerifyPasswordResult.Success)
-        assertTrue(devA.isDeviceActivatedByDeveloper())
-
-        // Same device stays unlocked across app restarts
-        val devARestart = OwnerSecurityService(store, deviceIdProvider = { "DEVICE-A-111" }, nowProvider = { nowMs })
-        assertTrue(devARestart.isDeviceActivatedByDeveloper())
-
-        // Simulating transfer of app/prefs to another device demands developer password again
-        val devB = OwnerSecurityService(store, deviceIdProvider = { "DEVICE-B-222" }, nowProvider = { nowMs })
-        assertFalse(devB.isDeviceActivatedByDeveloper())
-        assertTrue(devB.verifyAndActivateDevice("MMHkng@123") is VerifyPasswordResult.Success)
-        assertTrue(devB.isDeviceActivatedByDeveloper())
-    }
-
-    @Test
     fun `owner numeric pin and app launch lock work securely`() {
         val store = SecureKeyValueStore(context, "test_owner_pin_prefs")
         val security = OwnerSecurityService(store, deviceIdProvider = { "DEV-PIN" })

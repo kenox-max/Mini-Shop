@@ -211,15 +211,6 @@ class OwnerSecurityService(
         private const val KEY_DRIVE_LAST_ERROR = "drive_auto_backup_last_error"
         private const val KEY_DRIVE_LAST_FILE_ID = "drive_auto_backup_last_file_id"
 
-        // Developer first-time device activation keys (never exported in backups)
-        private const val KEY_DEV_ACTIVATION_PROOF = "dev_activation_device_proof"
-        private const val KEY_DEV_FAIL_COUNT = "dev_gate_fail_count"
-        private const val KEY_DEV_LOCKOUT_UNTIL = "dev_gate_lockout_until"
-        private const val DEV_GATE_SALT = "minishop-dev-v1:"
-        // SHA-256 of "minishop-dev-v1:MMHkng@123"
-        private const val DEV_GATE_DIGEST_HEX =
-            "f91a2d616779c90cf3d214566968e0b00658e52b7821ed0cb8df23f7e5b6bd33"
-
         private const val ITERATIONS = 120_000
         private const val KEY_BITS = 256
         const val MAX_FAILURES = 5
@@ -236,60 +227,7 @@ class OwnerSecurityService(
         }
     }
 
-    // --- Developer First-Time Device Gate (Bound to Current Device Hardware ID) ---
-
     fun getDeviceActivationId(): String = deviceIdProvider()
-
-    fun isDeviceActivatedByDeveloper(): Boolean {
-        val storedProof = store.getString(KEY_DEV_ACTIVATION_PROOF) ?: return false
-        val expectedProof = computeDeviceBindingProof(deviceIdProvider())
-        return MessageDigest.isEqual(
-            storedProof.toByteArray(Charsets.UTF_8),
-            expectedProof.toByteArray(Charsets.UTF_8)
-        )
-    }
-
-    fun getRemainingDevLockoutSeconds(): Long {
-        val until = store.getLong(KEY_DEV_LOCKOUT_UNTIL, 0L)
-        val now = nowProvider()
-        return if (until > now) ((until - now) + 999L) / 1000L else 0L
-    }
-
-    fun verifyAndActivateDevice(developerPassword: String): VerifyPasswordResult {
-        val lockoutSecs = getRemainingDevLockoutSeconds()
-        if (lockoutSecs > 0L) {
-            return VerifyPasswordResult.LockedOut(lockoutSecs)
-        }
-        val candidateHash = sha256Hex("$DEV_GATE_SALT$developerPassword")
-        val matches = MessageDigest.isEqual(
-            candidateHash.toByteArray(Charsets.UTF_8),
-            DEV_GATE_DIGEST_HEX.toByteArray(Charsets.UTF_8)
-        )
-        return if (matches) {
-            store.putString(KEY_DEV_ACTIVATION_PROOF, computeDeviceBindingProof(deviceIdProvider()))
-            store.putInt(KEY_DEV_FAIL_COUNT, 0)
-            store.putLong(KEY_DEV_LOCKOUT_UNTIL, 0L)
-            VerifyPasswordResult.Success
-        } else {
-            val nextFails = store.getInt(KEY_DEV_FAIL_COUNT, 0) + 1
-            if (nextFails >= MAX_FAILURES) {
-                store.putInt(KEY_DEV_FAIL_COUNT, 0)
-                store.putLong(KEY_DEV_LOCKOUT_UNTIL, nowProvider() + LOCKOUT_DURATION_MS)
-                VerifyPasswordResult.LockedOut(LOCKOUT_DURATION_MS / 1000L)
-            } else {
-                store.putInt(KEY_DEV_FAIL_COUNT, nextFails)
-                VerifyPasswordResult.WrongPassword(MAX_FAILURES - nextFails)
-            }
-        }
-    }
-
-    private fun computeDeviceBindingProof(deviceId: String): String =
-        sha256Hex("dev-bind:$DEV_GATE_DIGEST_HEX:$deviceId")
-
-    private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
-    }
 
     // --- Owner Password / PIN Security ---
 

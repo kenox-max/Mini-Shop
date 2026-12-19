@@ -238,9 +238,6 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _adminLoading = MutableStateFlow(false)
     val adminLoading: StateFlow<Boolean> = _adminLoading.asStateFlow()
 
-    private val _isDeviceActivated = MutableStateFlow(securityService.isDeviceActivatedByDeveloper())
-    val isDeviceActivated: StateFlow<Boolean> = _isDeviceActivated.asStateFlow()
-
     private val _isAppUnlockedForSession = MutableStateFlow(!securityService.isAppLaunchLockEnabled())
     val isAppUnlockedForSession: StateFlow<Boolean> = _isAppUnlockedForSession.asStateFlow()
 
@@ -424,25 +421,6 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch { localePreferences.setThemeMode(mode) }
-    }
-
-    suspend fun activateDevice(developerPassword: String): VerifyPasswordResult {
-        val result = withContext(Dispatchers.Default) {
-            securityService.verifyAndActivateDevice(developerPassword)
-        }
-        if (result is VerifyPasswordResult.Success) {
-            _isDeviceActivated.value = true
-            viewModelScope.launch(Dispatchers.IO) {
-                repository.logAudit(
-                    action = "DEVICE_ACTIVATED",
-                    entityType = "SECURITY",
-                    entityId = securityService.getDeviceActivationId().take(24),
-                    summary = "Device activated by developer",
-                    actorRole = "DEVELOPER"
-                )
-            }
-        }
-        return result
     }
 
     suspend fun unlockAppLaunch(secret: String): VerifyPasswordResult {

@@ -78,7 +78,6 @@ import com.example.ui.screens.ContactUsScreen
 import com.example.ui.screens.CustomersCreditScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DeactivatedAccountScreen
-import com.example.ui.screens.DeveloperActivationScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.GoogleSignInScreen
 import com.example.ui.screens.InventoryScreen
@@ -108,7 +107,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val strings = remember(language) { stringsFor(language) }
 
-    val isDeviceActivated by vm.isDeviceActivated.collectAsStateWithLifecycle()
     val isAppUnlockedForSession by vm.isAppUnlockedForSession.collectAsStateWithLifecycle()
     val firebaseUser by vm.firebaseUser.collectAsStateWithLifecycle()
     val accountBootstrapState by vm.accountBootstrapState.collectAsStateWithLifecycle()
@@ -202,16 +200,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
         LocalCategoryProfile provides activeCategoryProfile
     ) {
         MiniShopTheme(darkTheme = useDarkTheme, language = language) {
-            if (!isDeviceActivated) {
-                DeveloperActivationScreen(
-                    deviceActivationId = remember { vm.securityService.getDeviceActivationId() },
-                    currentLanguage = language,
-                    themeMode = themeMode,
-                    onSelectLanguage = vm::setLanguage,
-                    onToggleTheme = ::toggleQuickTheme,
-                    onActivate = vm::activateDevice
-                )
-            } else if (!isAppUnlockedForSession) {
+            if (!isAppUnlockedForSession) {
                 AppPrivacyLockScreen(
                     shopName = shopSettings.shopName,
                     credentialType = ownerCredentialType,

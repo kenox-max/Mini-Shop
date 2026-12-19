@@ -50,7 +50,6 @@ import com.example.ui.TranslationUiState
 import com.example.ui.components.CalculatorDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DeactivatedAccountScreen
-import com.example.ui.screens.DeveloperActivationScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.PosScreen
@@ -138,37 +137,6 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("calc_key_=").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calc_result_text").assertTextEquals("100")
-    }
-
-    @Test
-    fun `developer activation screen invokes activation callback`() {
-        var activated = false
-        composeRule.setContent {
-            CompositionLocalProvider(LocalAppStrings provides stringsFor(AppLanguage.ENGLISH)) {
-                MiniShopTheme {
-                    DeveloperActivationScreen(
-                        deviceActivationId = "TEST-DEV-001",
-                        currentLanguage = AppLanguage.ENGLISH,
-                        themeMode = AppThemeMode.LIGHT,
-                        onSelectLanguage = {},
-                        onToggleTheme = {},
-                        onActivate = { pwd ->
-                            if (pwd == "MMHkng@123") {
-                                activated = true
-                                VerifyPasswordResult.Success
-                            } else {
-                                VerifyPasswordResult.WrongPassword(4)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dev_activation_input").performTextInput("MMHkng@123")
-        composeRule.onNodeWithTag("dev_activation_submit").performClick()
-        composeRule.waitForIdle()
-        assertTrue(activated)
     }
 
     @Test
