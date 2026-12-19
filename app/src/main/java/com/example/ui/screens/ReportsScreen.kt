@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.core.category.LocalCategoryProfile
 import com.example.core.export.formatMoney
 import com.example.core.finance.UnitConversionCalculator
 import com.example.core.i18n.AppLanguage
@@ -104,6 +105,7 @@ fun ReportsScreen(
     onBack: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val profile = LocalCategoryProfile.current
     val cur = settings.currency
     val customUnitSpecs = remember(measurementUnits) {
         measurementUnits.map { LocalizedUnitSpec(it.unitId, it.nameEn, it.nameAm, it.nameOm, it.symbol, it.sortOrder) }
@@ -306,7 +308,8 @@ fun ReportsScreen(
                             HorizontalDivider()
                             ReportRow(strings.netProfit, formatMoney(snapshot.netProfitCents, cur), bold = true, highlight = true)
                             ReportRow(
-                                strings.completedSales,
+                                if (period == ReportPeriod.TODAY) profile.terms.soldToday.resolve(currentLanguage)
+                                else strings.completedSales,
                                 "${snapshot.completedSalesCount} (${strings.refundedCountLabel}: ${snapshot.refundedSalesCount})"
                             )
                         }
@@ -431,15 +434,23 @@ fun ReportsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (snapshot.lowStockProducts.isNotEmpty()) {
-                                    Text("${strings.lowStockOnly} (${snapshot.lowStockCount})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        "${profile.terms.lowStockAlert.resolve(currentLanguage)} (${snapshot.lowStockCount})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
                                     snapshot.lowStockProducts.take(8).forEach { prod ->
                                         val unitLabel = MeasurementUnitsCatalog.localize(prod.unit, currentLanguage, customUnitSpecs)
                                         Text("• ${prod.displayName(currentLanguage.code)}: ${UnitConversionCalculator.formatScaledMilli(prod.stockQtyMilli)} $unitLabel (min ${prod.lowStockThreshold})", style = MaterialTheme.typography.bodyMedium)
                                     }
                                 }
-                                if (snapshot.expiringProducts.isNotEmpty()) {
+                                if (profile.rules.tracksExpiry && snapshot.expiringProducts.isNotEmpty()) {
                                     Spacer(Modifier.height(4.dp))
-                                    Text("${strings.expiringSoonFilter} (${snapshot.expiringSoonCount + snapshot.expiredCount})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+                                    Text(
+                                        "${profile.terms.expiringAlert.resolve(currentLanguage)} (${snapshot.expiringSoonCount + snapshot.expiredCount})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
                                     snapshot.expiringProducts.take(8).forEach { prod ->
                                         val expStr = prod.expiryDateMs?.let { formatDateEpoch(it, calendarMode, currentLanguage) } ?: ""
                                         val unitLabel = MeasurementUnitsCatalog.localize(prod.unit, currentLanguage, customUnitSpecs)
@@ -492,7 +503,10 @@ fun ReportsScreen(
 
                 if (snapshot.productProfits.isNotEmpty()) {
                     item {
-                        Text(strings.productProfitTitle, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${profile.terms.itemSingular.resolve(currentLanguage)} Profit",
+                            style = MaterialTheme.typography.titleMedium
+                        )
                     }
                     items(snapshot.productProfits, key = { it.productId }) { item ->
                         Card(modifier = Modifier.fillMaxWidth()) {

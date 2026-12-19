@@ -4,6 +4,8 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   getRedirectResult,
   onAuthStateChanged,
   signOut
@@ -1150,17 +1152,126 @@ function bindEvents() {
   el("theme-toggle-btn").addEventListener("click", toggleTheme);
   el("settings-theme-btn").addEventListener("click", toggleTheme);
 
-  el("google-signin-btn").addEventListener("click", async () => {
-    el("auth-error").classList.add("hidden");
+  const showAuthError = (msg) => {
+    el("auth-info")?.classList.add("hidden");
+    const box = el("auth-error");
+    if (!box) return;
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  };
+
+  const showAuthInfo = (msg) => {
+    el("auth-error")?.classList.add("hidden");
+    const box = el("auth-info");
+    if (!box) return;
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  };
+
+  const clearAuthAlerts = () => {
+    el("auth-error")?.classList.add("hidden");
+    el("auth-info")?.classList.add("hidden");
+  };
+
+  const friendlyAuthError = (err, fallback) => {
+    const code = err?.code || "";
+    if (code === "auth/invalid-email") return "Please enter a valid email address.";
+    if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
+      return "Invalid email or password. Double-check your credentials or reset your password.";
+    }
+    if (code === "auth/operation-not-allowed") {
+      return "Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method → Email/Password). You can still use the Google / Gmail tab above.";
+    }
+    if (code === "auth/too-many-requests") {
+      return "Too many attempts. Please wait a moment and try again.";
+    }
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      return "Sign-in window was closed before completing.";
+    }
+    return err?.message || fallback;
+  };
+
+  const switchAuthTab = (mode) => {
+    clearAuthAlerts();
+    const isGoogle = mode === "google";
+    el("auth-tab-google")?.classList.toggle("active", isGoogle);
+    el("auth-tab-google")?.setAttribute("aria-selected", String(isGoogle));
+    el("auth-tab-email")?.classList.toggle("active", !isGoogle);
+    el("auth-tab-email")?.setAttribute("aria-selected", String(!isGoogle));
+    el("auth-panel-google")?.classList.toggle("hidden", !isGoogle);
+    el("email-signin-form")?.classList.toggle("hidden", isGoogle);
+  };
+
+  el("auth-tab-google")?.addEventListener("click", () => switchAuthTab("google"));
+  el("auth-tab-email")?.addEventListener("click", () => switchAuthTab("email"));
+
+  const startGoogleSignIn = async (hintEmail = "") => {
+    clearAuthAlerts();
+    const provider = new GoogleAuthProvider();
+    const params = { prompt: "select_account" };
+    if (hintEmail) params.login_hint = hintEmail;
+    provider.setCustomParameters(params);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithPopup(auth, provider);
     } catch (err) {
       if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
-        await signInWithRedirect(auth, googleProvider);
+        await signInWithRedirect(auth, provider);
       } else {
-        el("auth-error").textContent = err.message || "Google sign-in failed";
-        el("auth-error").classList.remove("hidden");
+        showAuthError(friendlyAuthError(err, "Google sign-in failed."));
       }
+    }
+  };
+
+  el("manual-gmail-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = el("manual-email-input").value.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showAuthError("Please enter a valid Gmail or Google email address.");
+      return;
+    }
+    await startGoogleSignIn(email);
+  });
+
+  el("google-signin-btn").addEventListener("click", async () => {
+    await startGoogleSignIn("");
+  });
+
+  el("email-signin-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAuthAlerts();
+    const email = el("email-input").value.trim().toLowerCase();
+    const password = el("password-input").value;
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showAuthError("Please enter a valid email address.");
+      return;
+    }
+    if (!password) {
+      showAuthError("Please enter your password.");
+      return;
+    }
+    const btn = el("email-signin-btn");
+    btn.disabled = true;
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+    } catch (err) {
+      showAuthError(friendlyAuthError(err, "Email sign-in failed."));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el("forgot-password-btn")?.addEventListener("click", async () => {
+    clearAuthAlerts();
+    const email = el("email-input").value.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showAuthError("Enter your admin email above first, then click Forgot password.");
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, email);
+      showAuthInfo(`Password reset link sent to ${email}. Check your inbox and spam folder.`);
+    } catch (err) {
+      showAuthError(friendlyAuthError(err, "Could not send password reset email."));
     }
   });
 

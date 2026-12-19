@@ -23,12 +23,74 @@
         </div>
       </div>
       <p class="auth-desc">
-        Sign in with an authorized Google Administrator account to manage shops, registered users, complaints, multilingual units, and contact channels.
+        Sign in with an authorized administrator account to manage shops, registered users, complaints, multilingual units, and contact channels.
       </p>
+
+      <div class="auth-tabs" role="tablist" aria-label="Sign-in method">
+        <button type="button" id="auth-tab-google" class="auth-tab active" role="tab" aria-selected="true">Google / Gmail</button>
+        <button type="button" id="auth-tab-email" class="auth-tab" role="tab" aria-selected="false">Email &amp; Password</button>
+      </div>
+
       <div id="auth-error" class="alert alert-error hidden"></div>
-      <button id="google-signin-btn" class="btn btn-primary btn-lg btn-full">
-        <span>Sign in with Google</span>
-      </button>
+      <div id="auth-info" class="alert alert-info hidden"></div>
+
+      <!-- Google / Manual Gmail Panel -->
+      <div id="auth-panel-google" class="stack">
+        <form id="manual-gmail-form" class="stack" novalidate>
+          <label class="field">
+            <span>Enter Gmail or Google Email</span>
+            <input
+              id="manual-email-input"
+              class="input"
+              type="email"
+              inputmode="email"
+              autocomplete="email"
+              placeholder="name@gmail.com"
+            />
+          </label>
+          <button type="submit" id="manual-gmail-btn" class="btn btn-primary btn-lg btn-full">
+            <span>Continue with this Gmail</span>
+          </button>
+        </form>
+        <div class="auth-divider"><span>or</span></div>
+        <button type="button" id="google-signin-btn" class="btn btn-outline btn-lg btn-full">
+          <span>Choose Google Account</span>
+        </button>
+      </div>
+
+      <!-- Email & Password Panel -->
+      <form id="email-signin-form" class="stack hidden" novalidate>
+        <label class="field">
+          <span>Admin Email</span>
+          <input
+            id="email-input"
+            class="input"
+            type="email"
+            inputmode="email"
+            autocomplete="username"
+            placeholder="admin@gmail.com"
+            required
+          />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input
+            id="password-input"
+            class="input"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Enter password"
+            required
+          />
+        </label>
+        <button type="submit" id="email-signin-btn" class="btn btn-primary btn-lg btn-full">
+          <span>Sign in with Email</span>
+        </button>
+        <button type="button" id="forgot-password-btn" class="btn-link">
+          Forgot password? Send reset link
+        </button>
+      </form>
+
       <div id="unauthorized-panel" class="alert alert-warn hidden">
         <p id="unauthorized-text"></p>
         <button id="unauthorized-signout-btn" class="btn btn-outline btn-sm">Sign Out</button>

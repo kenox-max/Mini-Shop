@@ -52,6 +52,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import com.example.core.category.CategoryProfileRegistry
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -203,6 +204,7 @@ fun ShopOnboardingScreen(
     initialPhone: String,
     shopTypes: List<ShopTypeEntity>,
     activeAgents: List<CloudAgent> = emptyList(),
+    currentLanguage: AppLanguage = AppLanguage.ENGLISH,
     onCompleteSetup: (
         shopName: String,
         ownerName: String,
@@ -311,6 +313,19 @@ fun ShopOnboardingScreen(
                                 )
                             }
                         }
+                    }
+                    val onboardingProfile = remember(shopType) { CategoryProfileRegistry.resolve(shopType) }
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth().testTag("onboarding_category_preview")
+                    ) {
+                        Text(
+                            text = "Adapts to ${CategoryProfileRegistry.profilePreviewLine(onboardingProfile, currentLanguage)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
                     }
                     OutlinedTextField(
                         value = city,

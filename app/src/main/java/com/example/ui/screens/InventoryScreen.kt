@@ -69,6 +69,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
+import com.example.core.category.BusinessCategoryProfile
+import com.example.core.category.CategoryFieldInputType
+import com.example.core.category.CategoryProfileRegistry
+import com.example.core.category.ExpiryStatus
+import com.example.core.category.LocalCategoryProfile
 import com.example.core.export.formatMoney
 import com.example.core.export.formatPlainMoney
 import com.example.core.finance.UnitConversionCalculator
@@ -117,11 +122,18 @@ fun InventoryScreen(
     }
 ) {
     val strings = LocalAppStrings.current
+    val profile = LocalCategoryProfile.current
     val cur = settings.currency
     val customUnitSpecs = remember(measurementUnits) {
         measurementUnits.map {
             LocalizedUnitSpec(it.unitId, it.nameEn, it.nameAm, it.nameOm, it.symbol, it.sortOrder)
         }
+    }
+    val orderedUnitSpecs = remember(customUnitSpecs, profile) {
+        val base = if (customUnitSpecs.isNotEmpty()) customUnitSpecs else MeasurementUnitsCatalog.defaultUnits
+        val orderedIds = CategoryProfileRegistry.sortUnitIdsForProfile(base.map { it.unitId }, profile)
+        val byId = base.associateBy { it.unitId }
+        orderedIds.mapNotNull { byId[it] }
     }
     val productsById = remember(products) { products.associateBy { it.id } }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -135,15 +147,16 @@ fun InventoryScreen(
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val movementDateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
     val now = remember(products.size) { System.currentTimeMillis() }
-    val thirtyDays = now + 30L * 86_400_000L
+    val warnDays = profile.rules.warnsBeforeExpiryDays
 
-    val filtered = remember(products, search, filterMode) {
+    val filtered = remember(products, search, filterMode, warnDays) {
         val q = search.trim().lowercase()
         products.filter { p ->
+            val expStatus = CategoryProfileRegistry.expiryStatus(p.expiryDateMs, now, warnDays)
             val matchesFilter = when (filterMode) {
                 InventoryFilter.ALL -> true
                 InventoryFilter.LOW_STOCK -> p.isLowStock()
-                InventoryFilter.EXPIRING -> p.expiryDateMs != null && p.expiryDateMs <= thirtyDays
+                InventoryFilter.EXPIRING -> expStatus == ExpiryStatus.EXPIRING_SOON || expStatus == ExpiryStatus.EXPIRED
             }
             val matchesQuery = q.isEmpty() ||
                 p.name.lowercase().contains(q) ||
@@ -151,7 +164,9 @@ fun InventoryScreen(
                 p.nameAm.lowercase().contains(q) ||
                 p.nameOm.lowercase().contains(q) ||
                 p.sku.lowercase().contains(q) ||
-                p.barcode.lowercase().contains(q)
+                p.barcode.lowercase().contains(q) ||
+                p.batchNumber.lowercase().contains(q) ||
+                p.customAttributesJson.lowercase().contains(q)
             matchesFilter && matchesQuery
         }
     }
@@ -167,7 +182,7 @@ fun InventoryScreen(
                     },
                     modifier = Modifier.testTag("add_product_fab")
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = strings.addProduct)
+                    Icon(Icons.Default.Add, contentDescription = profile.terms.addItem.resolve(currentLanguage))
                 }
             }
         }
@@ -181,7 +196,7 @@ fun InventoryScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text(strings.productsTitle) }
+                    text = { Text(profile.terms.itemsPlural.resolve(currentLanguage)) }
                 )
                 Tab(
                     selected = selectedTab == 1,
@@ -200,7 +215,7 @@ fun InventoryScreen(
                     OutlinedTextField(
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text(strings.searchHint) },
+                        placeholder = { Text(profile.terms.searchItemsHint.resolve(currentLanguage)) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("inventory_search_input")
@@ -222,20 +237,22 @@ fun InventoryScreen(
                             FilterChip(
                                 selected = filterMode == InventoryFilter.LOW_STOCK,
                                 onClick = { filterMode = InventoryFilter.LOW_STOCK },
-                                label = { Text(strings.lowStockOnly) }
+                                label = { Text(profile.terms.lowStockAlert.resolve(currentLanguage)) }
                             )
                         }
-                        item {
-                            FilterChip(
-                                selected = filterMode == InventoryFilter.EXPIRING,
-                                onClick = { filterMode = InventoryFilter.EXPIRING },
-                                label = { Text(strings.expiringSoonFilter) }
-                            )
+                        if (profile.rules.tracksExpiry) {
+                            item {
+                                FilterChip(
+                                    selected = filterMode == InventoryFilter.EXPIRING,
+                                    onClick = { filterMode = InventoryFilter.EXPIRING },
+                                    label = { Text(profile.terms.expiringAlert.resolve(currentLanguage)) }
+                                )
+                            }
                         }
                         if (currentRole == UserRole.OWNER) {
                             item {
                                 OutlinedButton(onClick = { showCategoryDialog = true }) {
-                                    Text("+ ${strings.category}")
+                                    Text("+ ${profile.terms.categoryGroupLabel.resolve(currentLanguage)}")
                                 }
                             }
                         }
@@ -273,12 +290,48 @@ fun InventoryScreen(
                                                 color = MaterialTheme.colorScheme.secondary
                                             )
                                         }
+                                        val attrMap = remember(product.customAttributesJson) {
+                                            CategoryProfileRegistry.parseAttributes(product.customAttributesJson)
+                                        }
+                                        val cardAttrs = profile.fields
+                                            .filter { it.showInCard }
+                                            .mapNotNull { spec ->
+                                                val raw = attrMap[spec.key].orEmpty()
+                                                CategoryProfileRegistry.formatAttributeValue(spec, raw)
+                                                    .takeIf { it.isNotBlank() }
+                                            }
+                                            .joinToString(" • ")
+                                        val expStatus = CategoryProfileRegistry.expiryStatus(
+                                            product.expiryDateMs,
+                                            now,
+                                            warnDays
+                                        )
+                                        if (cardAttrs.isNotBlank()) {
+                                            Text(
+                                                text = cardAttrs,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.tertiary
+                                            )
+                                        }
+                                        val metaLine = buildList {
+                                            add("SKU: ${product.sku}")
+                                            if (product.barcode.isNotBlank()) add(product.barcode)
+                                            if (product.batchNumber.isNotBlank()) {
+                                                add("${profile.terms.batchLabel.resolve(currentLanguage)}: ${product.batchNumber}")
+                                            }
+                                            if (expiryText != null) {
+                                                val prefix = if (expStatus == ExpiryStatus.EXPIRED) {
+                                                    profile.terms.expiredLabel.resolve(currentLanguage)
+                                                } else {
+                                                    profile.terms.expiryLabel.resolve(currentLanguage)
+                                                }
+                                                add("$prefix: $expiryText")
+                                            }
+                                        }.joinToString(" • ")
                                         Text(
-                                            text = "SKU: ${product.sku}" +
-                                                (if (product.barcode.isNotBlank()) " • ${product.barcode}" else "") +
-                                                (if (expiryText != null) " • Exp: $expiryText" else ""),
+                                            text = metaLine,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (product.expiryDateMs != null && product.expiryDateMs <= thirtyDays)
+                                            color = if (expStatus == ExpiryStatus.EXPIRED || expStatus == ExpiryStatus.EXPIRING_SOON)
                                                 MaterialTheme.colorScheme.error
                                             else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -404,7 +457,8 @@ fun InventoryScreen(
             currency = cur,
             categories = categories,
             currentLanguage = currentLanguage,
-            unitSpecs = if (customUnitSpecs.isNotEmpty()) customUnitSpecs else MeasurementUnitsCatalog.defaultUnits,
+            profile = profile,
+            unitSpecs = orderedUnitSpecs,
             translationState = translationState,
             onAutoTranslate = onAutoTranslate,
             onResetTranslationState = onResetTranslationState,
@@ -474,6 +528,7 @@ private fun ProductEditorDialog(
     currency: String,
     categories: List<CategoryEntity>,
     currentLanguage: AppLanguage,
+    profile: BusinessCategoryProfile,
     unitSpecs: List<LocalizedUnitSpec>,
     translationState: TranslationUiState,
     onAutoTranslate: (String) -> Unit,
@@ -497,16 +552,20 @@ private fun ProductEditorDialog(
     var barcode by remember { mutableStateOf(initial?.barcode ?: "") }
     var selectedCategoryId by remember { mutableStateOf(initial?.categoryId) }
 
-    val initialUnitId = remember(initial, unitSpecs) {
-        initial?.unit?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) } ?: "piece"
+    val initialUnitId = remember(initial, unitSpecs, profile) {
+        initial?.unit?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) }
+            ?: profile.defaultSellingUnitId.takeIf { id -> id in allUnitIds }
+            ?: "piece"
     }
     var unit by remember { mutableStateOf(initialUnitId) }
     var customUnitSelected by remember {
         mutableStateOf(initial?.unit != null && initialUnitId !in allUnitIds)
     }
 
-    val initialPurchaseUnitId = remember(initial, unitSpecs, initialUnitId) {
-        initial?.purchaseUnitId?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) } ?: initialUnitId
+    val initialPurchaseUnitId = remember(initial, unitSpecs, initialUnitId, profile) {
+        initial?.purchaseUnitId?.let { MeasurementUnitsCatalog.normalizeToUnitId(it, unitSpecs) }
+            ?: profile.defaultPurchaseUnitId.takeIf { id -> id in allUnitIds }
+            ?: initialUnitId
     }
     var purchaseUnitId by remember { mutableStateOf(initialPurchaseUnitId) }
     var purchaseUnitManuallySet by remember { mutableStateOf(initial != null) }
@@ -550,10 +609,16 @@ private fun ProductEditorDialog(
     }
     var costText by remember { mutableStateOf(initialCostFieldText) }
     var sellText by remember { mutableStateOf(initial?.let { formatPlainMoney(it.sellPriceCents) } ?: "") }
-    var thresholdText by remember { mutableStateOf(initial?.lowStockThreshold?.toString() ?: "5") }
+    var thresholdText by remember {
+        mutableStateOf(initial?.lowStockThreshold?.toString() ?: profile.rules.defaultLowStockThreshold.toString())
+    }
     var unitExpanded by remember { mutableStateOf(false) }
     var purchaseUnitExpanded by remember { mutableStateOf(false) }
     var expiryText by remember { mutableStateOf(initial?.expiryDateMs?.let { sdf.format(Date(it)) } ?: "") }
+    var batchNumber by remember { mutableStateOf(initial?.batchNumber ?: "") }
+    var customAttributes by remember {
+        mutableStateOf(CategoryProfileRegistry.parseAttributes(initial?.customAttributesJson.orEmpty()))
+    }
     var isActive by remember { mutableStateOf(initial?.isActive ?: true) }
     var catExpanded by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
@@ -690,11 +755,15 @@ private fun ProductEditorDialog(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(strings.addProduct, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = if (initial == null) profile.terms.addItem.resolve(currentLanguage)
+                    else profile.terms.itemSingular.resolve(currentLanguage),
+                    style = MaterialTheme.typography.titleLarge
+                )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text(strings.productName) },
+                    label = { Text(profile.terms.itemName.resolve(currentLanguage)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("product_name_input")
                 )
@@ -826,7 +895,7 @@ private fun ProductEditorDialog(
                             value = catName,
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text(strings.category) },
+                            label = { Text(profile.terms.categoryGroupLabel.resolve(currentLanguage)) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catExpanded) },
                             modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, true).fillMaxWidth()
                         )
@@ -1140,35 +1209,146 @@ private fun ProductEditorDialog(
                     OutlinedTextField(
                         value = expiryText,
                         onValueChange = { expiryText = it },
-                        label = { Text("${strings.expiryDateLabel} (YYYY-MM-DD)") },
+                        label = { Text("${profile.terms.expiryLabel.resolve(currentLanguage)} (YYYY-MM-DD)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).testTag("product_expiry_input")
                     )
                 }
 
-                Text(
-                    text = strings.portionPresetTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (profile.rules.tracksBatchNumber || batchNumber.isNotBlank()) {
                     OutlinedTextField(
-                        value = defaultPortionLabel,
-                        onValueChange = { defaultPortionLabel = it },
-                        label = { Text(strings.portionPresetNameLabel) },
-                        placeholder = { Text(strings.placeholderPortionSample) },
+                        value = batchNumber,
+                        onValueChange = { batchNumber = it },
+                        label = { Text(profile.terms.batchLabel.resolve(currentLanguage)) },
                         singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("product_portion_label_input")
+                        modifier = Modifier.fillMaxWidth().testTag("product_batch_input")
                     )
-                    OutlinedTextField(
-                        value = defaultPortionQtyText,
-                        onValueChange = { defaultPortionQtyText = it },
-                        label = { Text("${strings.portionPresetQtyLabel} ($sellingSymbol)") },
-                        placeholder = { Text("0.1") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("product_portion_qty_input")
+                }
+
+                if (profile.fields.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "${profile.displayName.resolve(currentLanguage)} Details",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
+                    profile.fields.forEach { spec ->
+                        val currentVal = customAttributes[spec.key].orEmpty()
+                        when (spec.inputType) {
+                            CategoryFieldInputType.BOOLEAN -> {
+                                val checked = currentVal.equals("true", ignoreCase = true) || currentVal == "1"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = spec.label.resolve(currentLanguage),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = checked,
+                                        onCheckedChange = { next ->
+                                            customAttributes = customAttributes.toMutableMap().apply {
+                                                if (next) put(spec.key, "true") else remove(spec.key)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("custom_field_${spec.key}")
+                                    )
+                                }
+                            }
+                            CategoryFieldInputType.SELECT -> {
+                                var fieldExpanded by remember(spec.key) { mutableStateOf(false) }
+                                ExposedDropdownMenuBox(
+                                    expanded = fieldExpanded,
+                                    onExpandedChange = { fieldExpanded = it }
+                                ) {
+                                    OutlinedTextField(
+                                        value = currentVal,
+                                        onValueChange = {},
+                                        readOnly = true,
+                                        label = { Text(spec.label.resolve(currentLanguage)) },
+                                        placeholder = if (spec.placeholder.en.isNotBlank()) {
+                                            { Text(spec.placeholder.resolve(currentLanguage)) }
+                                        } else null,
+                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fieldExpanded) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+                                            .fillMaxWidth()
+                                            .testTag("custom_field_${spec.key}")
+                                    )
+                                    ExposedDropdownMenu(
+                                        expanded = fieldExpanded,
+                                        onDismissRequest = { fieldExpanded = false }
+                                    ) {
+                                        spec.options.forEach { option ->
+                                            DropdownMenuItem(
+                                                text = { Text(option) },
+                                                onClick = {
+                                                    customAttributes = customAttributes.toMutableMap().apply {
+                                                        put(spec.key, option)
+                                                    }
+                                                    fieldExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            CategoryFieldInputType.NUMBER, CategoryFieldInputType.TEXT -> {
+                                OutlinedTextField(
+                                    value = currentVal,
+                                    onValueChange = { next ->
+                                        customAttributes = customAttributes.toMutableMap().apply {
+                                            if (next.isBlank()) remove(spec.key) else put(spec.key, next)
+                                        }
+                                    },
+                                    label = { Text(spec.label.resolve(currentLanguage)) },
+                                    placeholder = if (spec.placeholder.en.isNotBlank()) {
+                                        { Text(spec.placeholder.resolve(currentLanguage)) }
+                                    } else null,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = if (spec.inputType == CategoryFieldInputType.NUMBER) {
+                                            KeyboardType.Number
+                                        } else {
+                                            KeyboardType.Text
+                                        }
+                                    ),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("custom_field_${spec.key}")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (profile.rules.supportsPortionLabel || defaultPortionLabel.isNotBlank()) {
+                    Text(
+                        text = strings.portionPresetTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = defaultPortionLabel,
+                            onValueChange = { defaultPortionLabel = it },
+                            label = { Text(strings.portionPresetNameLabel) },
+                            placeholder = { Text(strings.placeholderPortionSample) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("product_portion_label_input")
+                        )
+                        OutlinedTextField(
+                            value = defaultPortionQtyText,
+                            onValueChange = { defaultPortionQtyText = it },
+                            label = { Text("${strings.portionPresetQtyLabel} ($sellingSymbol)") },
+                            placeholder = { Text("0.1") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("product_portion_qty_input")
+                        )
+                    }
                 }
 
                 Row(
@@ -1249,6 +1429,8 @@ private fun ProductEditorDialog(
                                 purchaseUnitId = finalPurchaseUnit,
                                 piecesPerPackageScaled = finalScale,
                                 expiryDateMs = parsedExpiry,
+                                batchNumber = batchNumber.trim(),
+                                customAttributesJson = CategoryProfileRegistry.encodeAttributes(customAttributes),
                                 isActive = isActive,
                                 defaultPortionLabel = defaultPortionLabel.trim(),
                                 defaultPortionQtyMilli = if (defaultPortionLabel.isNotBlank() && portionMilli > 0L) portionMilli else 0L

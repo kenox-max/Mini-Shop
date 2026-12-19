@@ -80,6 +80,10 @@ data class ProductEntity(
     @ColumnInfo(defaultValue = "0")
     val defaultPortionQtyMilli: Long = 0L,
     val expiryDateMs: Long? = null,
+    @ColumnInfo(defaultValue = "")
+    val batchNumber: String = "",
+    @ColumnInfo(defaultValue = "")
+    val customAttributesJson: String = "",
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
@@ -410,7 +414,7 @@ data class ComplaintMessageEntity(
 @Serializable
 data class MiniShopBackupPayload(
     val formatVersion: Int = 3,
-    val schemaVersion: Int = 8,
+    val schemaVersion: Int = 9,
     val shopName: String = "Fen Shop",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val categories: List<CategoryEntity> = emptyList(),

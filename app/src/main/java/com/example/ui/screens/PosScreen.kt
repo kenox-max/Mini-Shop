@@ -68,6 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.category.BusinessCategoryProfile
+import com.example.core.category.CategoryProfileRegistry
+import com.example.core.category.ExpiryStatus
+import com.example.core.category.LocalCategoryProfile
 import com.example.core.export.formatMoney
 import com.example.core.export.formatPlainMoney
 import com.example.core.finance.UnitConversionCalculator
@@ -122,6 +126,7 @@ fun PosScreen(
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val profile = LocalCategoryProfile.current
     val cur = settings.currency
     val customUnitSpecs = remember(measurementUnits) {
         measurementUnits.map { LocalizedUnitSpec(it.unitId, it.nameEn, it.nameAm, it.nameOm, it.symbol, it.sortOrder) }
@@ -143,7 +148,9 @@ fun PosScreen(
                 p.nameAm.lowercase().contains(q) ||
                 p.nameOm.lowercase().contains(q) ||
                 p.sku.lowercase().contains(q) ||
-                p.barcode.lowercase().contains(q)
+                p.barcode.lowercase().contains(q) ||
+                p.batchNumber.lowercase().contains(q) ||
+                p.customAttributesJson.lowercase().contains(q)
             matchesCat && matchesQuery
         }
     }
@@ -188,7 +195,7 @@ fun PosScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text(strings.searchHint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text(profile.terms.searchItemsHint.resolve(currentLanguage), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier
@@ -251,6 +258,8 @@ fun PosScreen(
                             localizedUnit = MeasurementUnitsCatalog.localize(product.unit, currentLanguage, customUnitSpecs),
                             currency = cur,
                             allowNegativeStock = allowNeg,
+                            profile = profile,
+                            currentLanguage = currentLanguage,
                             badgeText = badgeLabel,
                             onClick = {
                                 if (inCartCount == 0) {
@@ -383,10 +392,29 @@ private fun PosProductCard(
     localizedUnit: String,
     currency: String,
     allowNegativeStock: Boolean,
+    profile: BusinessCategoryProfile,
+    currentLanguage: AppLanguage,
     badgeText: String?,
     onClick: () -> Unit
 ) {
-    val outOfStock = product.stockQtyMilli <= 0L && !allowNegativeStock
+    val expStatus = remember(product.expiryDateMs, profile.rules.warnsBeforeExpiryDays) {
+        CategoryProfileRegistry.expiryStatus(
+            product.expiryDateMs,
+            warnBeforeDays = profile.rules.warnsBeforeExpiryDays
+        )
+    }
+    val blockedByExpiry = profile.rules.blockExpiredSale && expStatus == ExpiryStatus.EXPIRED
+    val outOfStock = (product.stockQtyMilli <= 0L && !allowNegativeStock) || blockedByExpiry
+    val posAttrs = remember(product.customAttributesJson, profile.fields) {
+        val map = CategoryProfileRegistry.parseAttributes(product.customAttributesJson)
+        profile.fields
+            .filter { it.showInPos }
+            .mapNotNull { spec ->
+                CategoryProfileRegistry.formatAttributeValue(spec, map[spec.key].orEmpty())
+                    .takeIf { it.isNotBlank() }
+            }
+            .joinToString(" • ")
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -401,7 +429,7 @@ private fun PosProductCard(
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -419,12 +447,33 @@ private fun PosProductCard(
                     Badge { Text(badgeText) }
                 }
             }
+            if (posAttrs.isNotBlank()) {
+                Text(
+                    text = posAttrs,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = "${product.sku} • ${UnitConversionCalculator.formatScaledMilli(product.stockQtyMilli)} $localizedUnit",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (product.isLowStock()) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (profile.rules.tracksExpiry && (expStatus == ExpiryStatus.EXPIRED || expStatus == ExpiryStatus.EXPIRING_SOON)) {
+                Text(
+                    text = if (expStatus == ExpiryStatus.EXPIRED) {
+                        profile.terms.expiredLabel.resolve(currentLanguage) + if (blockedByExpiry) " • Blocked" else ""
+                    } else {
+                        profile.terms.expiringAlert.resolve(currentLanguage)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
             Text(
                 text = formatMoney(product.sellPriceCents, currency),
                 style = MaterialTheme.typography.titleMedium.copy(

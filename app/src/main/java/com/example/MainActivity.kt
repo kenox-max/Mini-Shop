@@ -54,6 +54,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.core.category.LocalCategoryProfile
 import com.example.core.firebase.GoogleAuthHelper
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
@@ -119,6 +120,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val unreadSupportCount by vm.unreadSupportCount.collectAsStateWithLifecycle()
     val contactConfig by vm.contactConfig.collectAsStateWithLifecycle()
     val shopSettings by vm.shopSettings.collectAsStateWithLifecycle()
+    val activeCategoryProfile by vm.activeCategoryProfile.collectAsStateWithLifecycle()
     val currentRole by vm.currentRole.collectAsStateWithLifecycle()
     val isOwnerPasswordSet by vm.isOwnerPasswordSet.collectAsStateWithLifecycle()
     val ownerCredentialType by vm.ownerCredentialType.collectAsStateWithLifecycle()
@@ -195,7 +197,10 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
         }
     }
 
-    CompositionLocalProvider(LocalAppStrings provides strings) {
+    CompositionLocalProvider(
+        LocalAppStrings provides strings,
+        LocalCategoryProfile provides activeCategoryProfile
+    ) {
         MiniShopTheme(darkTheme = useDarkTheme, language = language) {
             if (!isDeviceActivated) {
                 DeveloperActivationScreen(
@@ -251,6 +256,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     initialPhone = shopSettings.phone,
                     shopTypes = shopTypes,
                     activeAgents = activeAgents,
+                    currentLanguage = language,
                     onCompleteSetup = vm::completeShopOnboarding,
                     onSignOut = { vm.signOut(context) },
                     onRestoreFromGoogleDrive = vm::openDriveRestoreFlow
@@ -300,11 +306,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                 }
             }
 
-            val topLevelItems = remember(strings) {
+            val topLevelItems = remember(strings, activeCategoryProfile, language) {
                 listOf(
                     Triple(AppRoute.Dashboard, strings.navDashboard, Icons.Default.Dashboard),
-                    Triple(AppRoute.Pos, strings.navPos, Icons.Default.PointOfSale),
-                    Triple(AppRoute.Inventory, strings.navInventory, Icons.Default.Inventory2),
+                    Triple(AppRoute.Pos, activeCategoryProfile.terms.posTabShort.resolve(language), Icons.Default.PointOfSale),
+                    Triple(AppRoute.Inventory, activeCategoryProfile.terms.stockTabShort.resolve(language), Icons.Default.Inventory2),
                     Triple(AppRoute.ManageHub, strings.navMore, Icons.Default.Apps)
                 )
             }

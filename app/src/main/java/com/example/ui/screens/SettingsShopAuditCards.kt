@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.core.category.CategoryProfileRegistry
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.MeasurementUnitsCatalog
@@ -169,6 +170,48 @@ fun ShopProfileSettingsCard(
                     singleLine = true,
                     modifier = Modifier.weight(1f).testTag("settings_city_input")
                 )
+            }
+            val selectedProfile = remember(shopType) { CategoryProfileRegistry.resolve(shopType) }
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth().testTag("settings_category_profile_preview")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${selectedProfile.displayName.resolve(currentLanguage)} Profile • ${selectedProfile.terms.itemsPlural.resolve(currentLanguage)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = CategoryProfileRegistry.profilePreviewLine(selectedProfile, currentLanguage),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    val unitSummary = selectedProfile.preferredUnitIds.take(4).joinToString(", ") {
+                        MeasurementUnitsCatalog.symbolFor(it)
+                    }
+                    val ruleTags = buildList {
+                        if (selectedProfile.rules.tracksExpiry) add("Expiry (${selectedProfile.rules.warnsBeforeExpiryDays}d)")
+                        if (selectedProfile.rules.blockExpiredSale) add("Blocks Expired Sales")
+                        if (selectedProfile.rules.tracksBatchNumber) add(selectedProfile.terms.batchLabel.resolve(currentLanguage))
+                        if (selectedProfile.fields.isNotEmpty()) add("${selectedProfile.fields.size} Custom Fields")
+                    }.joinToString(" • ")
+                    Text(
+                        text = "Units: $unitSummary${if (ruleTags.isNotBlank()) " • $ruleTags" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "Adapts labels, fields, units & rules dynamically. Existing shop data is preserved.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             OutlinedTextField(
                 value = address,

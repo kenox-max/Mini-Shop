@@ -29,6 +29,9 @@ import com.example.core.backup.GoogleDriveAuthHelper
 import com.example.core.backup.GoogleDriveBackupClient
 import com.example.core.backup.GoogleDriveBackupScheduler
 import com.example.core.backup.GoogleDriveBackupSyncRunner
+import com.example.core.category.BusinessCategoryProfile
+import com.example.core.category.CategoryProfileRegistry
+import com.example.core.category.ExpiryStatus
 import com.example.core.export.ReceiptAndReportExporter
 import com.example.core.finance.UnitConversionCalculator
 import com.example.core.firebase.AccountBootstrapState
@@ -88,6 +91,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -257,6 +261,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private val _shopSettings = MutableStateFlow(securityService.getShopSettings())
     val shopSettings: StateFlow<ShopSettings> = _shopSettings.asStateFlow()
+
+    val activeCategoryProfile: StateFlow<BusinessCategoryProfile> = _shopSettings
+        .map { CategoryProfileRegistry.resolve(it.shopType) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            CategoryProfileRegistry.resolve(_shopSettings.value.shopType)
+        )
 
     private val _licenseState = MutableStateFlow(licenseService.getCurrentState())
     val licenseState: StateFlow<LicenseVerificationState> = _licenseState.asStateFlow()
@@ -626,6 +638,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         .sumOf { it.effectiveQuantityMilli }
 
     fun addToCart(product: ProductEntity) {
+        val profile = activeCategoryProfile.value
+        if (profile.rules.blockExpiredSale &&
+            CategoryProfileRegistry.expiryStatus(
+                expiryDateMs = product.expiryDateMs,
+                warnBeforeDays = profile.rules.warnsBeforeExpiryDays
+            ) == ExpiryStatus.EXPIRED
+        ) {
+            _statusMessage.value = "${profile.terms.expiredLabel.resolve(language.value)}: ${product.displayName(language.value.code)} cannot be sold."
+            return
+        }
         val allowNegative = canAllowNegativeStock()
         val current = _cart.value.toMutableList()
         val idx = current.indexOfFirst { it.product.id == product.id && !it.isFlexible }
@@ -663,6 +685,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     fun addFlexibleLineToCart(product: ProductEntity) {
         if (!canUseFlexibleSelling()) {
             _statusMessage.value = s().msgOwnerPermRequiredFlex
+            return
+        }
+        val profile = activeCategoryProfile.value
+        if (profile.rules.blockExpiredSale &&
+            CategoryProfileRegistry.expiryStatus(
+                expiryDateMs = product.expiryDateMs,
+                warnBeforeDays = profile.rules.warnsBeforeExpiryDays
+            ) == ExpiryStatus.EXPIRED
+        ) {
+            _statusMessage.value = "${profile.terms.expiredLabel.resolve(language.value)}: ${product.displayName(language.value.code)} cannot be sold."
             return
         }
         val current = _cart.value.toMutableList()
@@ -824,6 +856,19 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     ) {
         val lines = _cart.value
         if (lines.isEmpty() || _isCheckingOut.value) return
+        val profile = activeCategoryProfile.value
+        if (profile.rules.blockExpiredSale) {
+            val expiredItem = lines.firstOrNull { line ->
+                CategoryProfileRegistry.expiryStatus(
+                    expiryDateMs = line.product.expiryDateMs,
+                    warnBeforeDays = profile.rules.warnsBeforeExpiryDays
+                ) == ExpiryStatus.EXPIRED
+            }
+            if (expiredItem != null) {
+                _statusMessage.value = "Remove expired ${profile.terms.itemSingular.resolve(language.value).lowercase()} (${expiredItem.product.displayName(language.value.code)}) before checkout."
+                return
+            }
+        }
         val settings = _shopSettings.value
         val cashier = if (_currentRole.value == UserRole.OWNER) "OWNER" else _activeCashierName.value
         val allowFlex = canUseFlexibleSelling()

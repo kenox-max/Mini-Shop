@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.category.LocalCategoryProfile
 import com.example.core.export.formatMoney
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
@@ -105,6 +106,7 @@ fun DashboardScreen(
     onDriveBackupBannerClick: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
+    val profile = LocalCategoryProfile.current
     val cur = settings.currency
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
     val heroGradient = remember {
@@ -148,7 +150,7 @@ fun DashboardScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = listOf(strings.appName, settings.currency).joinToString(" • "),
+                            text = listOf(profile.displayName.resolve(currentLanguage), settings.currency).joinToString(" • "),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -319,6 +321,64 @@ fun DashboardScreen(
             }
         }
 
+        val expiringSoon = todaySnapshot?.expiringSoonCount ?: 0
+        val expiredCount = todaySnapshot?.expiredCount ?: 0
+        if (profile.rules.tracksExpiry && (expiringSoon > 0 || expiredCount > 0)) {
+            item {
+                Card(
+                    onClick = { onNavigate(AppRoute.Inventory) },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (expiredCount > 0) MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("dashboard_expiry_alert")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = profile.terms.expiringAlert.resolve(currentLanguage),
+                            tint = if (expiredCount > 0) MaterialTheme.colorScheme.onErrorContainer
+                            else MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            val titleText = buildString {
+                                append(profile.terms.expiringAlert.resolve(currentLanguage))
+                                append(": ")
+                                append(expiringSoon)
+                                if (expiredCount > 0) {
+                                    append(" • ")
+                                    append(profile.terms.expiredLabel.resolve(currentLanguage))
+                                    append(": ")
+                                    append(expiredCount)
+                                }
+                            }
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (expiredCount > 0) MaterialTheme.colorScheme.onErrorContainer
+                                else MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            val subtitleText = if (expiredCount > 0 && profile.rules.blockExpiredSale) {
+                                "${profile.terms.expiredLabel.resolve(currentLanguage)} ${profile.terms.itemsPlural.resolve(currentLanguage).lowercase()} are blocked from sale."
+                            } else {
+                                "Review ${profile.terms.itemsPlural.resolve(currentLanguage).lowercase()} nearing ${profile.terms.expiryLabel.resolve(currentLanguage).lowercase()}."
+                            }
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (expiredCount > 0) MaterialTheme.colorScheme.onErrorContainer
+                                else MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         val showDriveBanner = canManageDriveBackup && (
             (driveBackupStatus.enabled && driveBackupStatus.syncStatus == DriveBackupSyncStatus.NEEDS_PERMISSION) ||
                 (!driveBackupStatus.enabled && activeProductCount > 0)
@@ -346,7 +406,7 @@ fun DashboardScreen(
                     modifier = Modifier.weight(1f)
                 )
                 KpiCard(
-                    title = strings.activeProducts,
+                    title = profile.terms.activeItems.resolve(currentLanguage),
                     value = activeProductCount.toString(),
                     icon = Icons.Default.Inventory2,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -363,7 +423,7 @@ fun DashboardScreen(
             ) {
                 val lowCount = todaySnapshot?.lowStockCount ?: 0
                 KpiCard(
-                    title = strings.lowStockAlert,
+                    title = profile.terms.lowStockAlert.resolve(currentLanguage),
                     value = lowCount.toString(),
                     icon = Icons.Default.WarningAmber,
                     containerColor = if (lowCount > 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -392,9 +452,12 @@ fun DashboardScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(strings.emptyShopTitle, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            strings.emptyShopSubtitle,
+                            text = profile.terms.emptyCatalogTitle.resolve(currentLanguage),
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = profile.terms.emptyCatalogSubtitle.resolve(currentLanguage),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -403,7 +466,7 @@ fun DashboardScreen(
                                 onClick = { onNavigate(AppRoute.Inventory) },
                                 modifier = Modifier.testTag("empty_add_product_button")
                             ) {
-                                Text(strings.addProduct)
+                                Text(profile.terms.addItem.resolve(currentLanguage))
                             }
                             OutlinedButton(
                                 onClick = onLoadSampleData,
@@ -466,7 +529,7 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     QuickActionTile(
-                        title = strings.addProduct,
+                        title = profile.terms.addItem.resolve(currentLanguage),
                         icon = Icons.Default.AddBox,
                         locked = false,
                         onClick = { onNavigate(AppRoute.Inventory) },
