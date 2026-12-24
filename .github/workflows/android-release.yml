@@ -105,7 +105,7 @@ jobs:
         run: |
           printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
           chmod 600 app/google-services.json
-          python3 -c "import json; d=json.load(open('app/google-services.json')); assert d['project_info']['project_id'] == 'gen-lang-client-0868578748', 'Unexpected Firebase project_id'; assert any(c['client_info']['android_client_info']['package_name'] == '${EXPECTED_PACKAGE_ID}' for c in d['client']), 'Package name missing in google-services.json'; print('google-services.json validated for Fen Shop.')"
+          python3 -c "import json; d=json.load(open('app/google-services.json')); assert d['project_info']['project_id'] == 'gen-lang-client-0868578748', 'Unexpected Firebase project_id'; clients=[c for c in d['client'] if c['client_info']['android_client_info']['package_name'] == '${EXPECTED_PACKAGE_ID}']; assert clients, 'Package name missing in google-services.json'; has_web=any(o.get('client_type') == 3 for o in clients[0].get('oauth_client', [])); assert has_web, 'Missing Web OAuth client (client_type=3) in google-services.json — default_web_client_id would not be generated'; print('google-services.json validated for Fen Shop (including Web OAuth client).')"
 
       - name: Restore signing keystore (preserving existing identity)
         env:
@@ -198,7 +198,17 @@ jobs:
             exit 1
           fi
 
-          echo "APK signature and metadata verified successfully."
+          RES_DUMP=$("$AAPT2" dump resources "$APK_PATH")
+          if ! echo "$RES_DUMP" | grep -q "string/default_web_client_id"; then
+            echo "::error::default_web_client_id is missing from the release APK resources! Google Sign-In would fail."
+            exit 1
+          fi
+          if ! echo "$RES_DUMP" | grep -q "string/recaptcha_site_key"; then
+            echo "::error::recaptcha_site_key is missing from the release APK resources! Release App Check would fail."
+            exit 1
+          fi
+
+          echo "APK signature, metadata, and Firebase resources verified successfully."
 
       - name: Prepare release notes
         env:
