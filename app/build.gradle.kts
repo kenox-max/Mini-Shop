@@ -13,12 +13,26 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val appVersionCode = providers.gradleProperty("APP_VERSION_CODE")
+    .map { raw ->
+      val parsed = raw.toIntOrNull()
+        ?: throw GradleException("APP_VERSION_CODE must be a positive integer, got '$raw'")
+      require(parsed > 0) { "APP_VERSION_CODE must be > 0, got $parsed" }
+      parsed
+    }
+    .orElse(1)
+    .get()
+  val appVersionName = providers.gradleProperty("APP_VERSION_NAME")
+    .map { it.trim().ifBlank { "1.0" } }
+    .orElse("1.0")
+    .get()
+
   defaultConfig {
     applicationId = "com.aistudio.minishop.kxrqtw"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -114,6 +128,10 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
+  implementation(libs.firebase.appdistribution.api)
+  // Full SDK included for Firebase App Distribution tester/sideloaded release APKs.
+  // If migrating to Google Play Store, move this to a non-Play build variant.
+  implementation(libs.firebase.appdistribution)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)

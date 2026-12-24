@@ -72,8 +72,10 @@ import com.example.core.security.DriveBackupStatusSnapshot
 import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
+import com.example.core.update.AppUpdateUiState
 import com.example.data.local.ReportSnapshot
 import com.example.data.local.SaleEntity
+import com.example.ui.components.DashboardAppUpdateBanner
 import com.example.ui.components.DashboardDriveBackupBanner
 import com.example.ui.components.KpiCard
 import com.example.ui.components.LanguageSelectorPill
@@ -103,7 +105,10 @@ fun DashboardScreen(
     onOpenReceipt: (Long) -> Unit,
     driveBackupStatus: DriveBackupStatusSnapshot = DriveBackupStatusSnapshot(),
     canManageDriveBackup: Boolean = true,
-    onDriveBackupBannerClick: () -> Unit = {}
+    onDriveBackupBannerClick: () -> Unit = {},
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onUpdateNowClick: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
@@ -265,6 +270,16 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (appUpdateState.shouldShowDashboardBanner) {
+            item {
+                DashboardAppUpdateBanner(
+                    state = appUpdateState,
+                    onUpdateNowClick = onUpdateNowClick,
+                    onDismissClick = onDismissUpdateBanner
+                )
             }
         }
 

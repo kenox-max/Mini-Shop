@@ -68,9 +68,11 @@ import com.example.core.security.OwnerCredentialType
 import com.example.core.security.OwnerSecurityService
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
+import com.example.core.update.AppUpdateUiState
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.ShopTypeEntity
 import com.example.data.local.ShopUserEntity
+import com.example.ui.components.AppUpdatesSettingsCard
 import com.example.ui.components.GoogleDriveAutoBackupCard
 import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.theme.JetBrainsMono
@@ -131,7 +133,10 @@ fun SettingsBackupSecurityScreen(
     onBackUpToDriveNow: () -> Unit = {},
     onDisableDriveAutoBackup: () -> Unit = {},
     onOpenDriveRestore: () -> Unit = {},
-    renderRestoreDialog: Boolean = true
+    renderRestoreDialog: Boolean = true,
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
+    onStartAppUpdate: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -301,6 +306,14 @@ fun SettingsBackupSecurityScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                AppUpdatesSettingsCard(
+                    state = appUpdateState,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onUpdateNow = onStartAppUpdate
+                )
             }
 
             item {

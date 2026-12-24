@@ -33,3 +33,6 @@
 }
 -keep class com.example.ui.MiniShopViewModel { *; }
 
+# Firebase App Distribution In-App Update SDK
+-keep class com.google.firebase.appdistribution.** { *; }
+-dontwarn com.google.firebase.appdistribution.**

@@ -59,6 +59,8 @@ import com.example.core.security.UserRole
 import com.example.core.security.VerifyPasswordResult
 import com.example.core.time.EthiopianCalendar
 import com.example.core.time.EthiopianDate
+import com.example.core.update.AppUpdateManager
+import com.example.core.update.AppUpdateUiState
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.CartRequestItem
 import com.example.data.local.CategoryEntity
@@ -152,6 +154,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val localePreferences = LocalePreferences(application)
     private val translationService = ProductTranslationService()
     private val driveBackupClient = GoogleDriveBackupClient()
+    private val appUpdateManager = AppUpdateManager(application)
+    val appUpdateState: StateFlow<AppUpdateUiState> = appUpdateManager.state
 
     val language: StateFlow<AppLanguage> = localePreferences.languageFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppLanguage.ENGLISH)
@@ -413,6 +417,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun showStatus(msg: String) {
         _statusMessage.value = msg
+    }
+
+    fun checkForAppUpdates(isManual: Boolean) {
+        appUpdateManager.checkForUpdates(isManual = isManual)
+    }
+
+    fun startAppUpdate() {
+        appUpdateManager.startUpdate()
+    }
+
+    fun dismissAppUpdateBanner() {
+        appUpdateManager.dismissBanner()
     }
 
     fun setLanguage(lang: AppLanguage) {

@@ -1,3 +1,37 @@
 <resources>
     <string name="app_name">Fen Shop</string>
+    <string name="app_update_banner_title">New Fen Shop update available!</string>
+    <string name="app_update_banner_cta">Update Now</string>
+    <string name="app_update_dismiss_desc">Dismiss update notification</string>
+    <string name="app_update_settings_title">App Updates</string>
+    <string name="app_update_current_version_label">Installed Version</string>
+    <string name="app_update_latest_version_label">Latest Available</string>
+    <string name="app_update_check_button">Check for Updates</string>
+    <string name="app_update_checking">Checking for updates...</string>
+    <string name="app_update_sign_in_cta">Sign In &amp; Check</string>
+    <string name="app_update_status_idle">Not checked yet</string>
+    <string name="app_update_status_up_to_date">Up to date</string>
+    <string name="app_update_status_available">Update available</string>
+    <string name="app_update_status_downloading">Downloading update...</string>
+    <string name="app_update_status_downloaded">Ready to install</string>
+    <string name="app_update_status_sign_in_required">Tester sign-in needed</string>
+    <string name="app_update_status_offline">Offline</string>
+    <string name="app_update_status_canceled">Update canceled</string>
+    <string name="app_update_status_failed">Update failed</string>
+    <string name="app_update_msg_up_to_date">You are running the latest Fen Shop release.</string>
+    <string name="app_update_msg_offline">No internet connection. Fen Shop continues working normally offline.</string>
+    <string name="app_update_msg_sign_in_prompt">Sign in with your invited tester Google account to check for updates.</string>
+    <string name="app_update_msg_unavailable">App updates are not configured in this build.</string>
+    <string name="app_update_msg_download_progress">Downloading update: %1$d%%</string>
+    <string name="app_update_msg_downloaded">Update downloaded. Follow the Android confirmation screen to install.</string>
+    <string name="app_update_msg_redirected">Continue updating in Google Play.</string>
+    <string name="app_update_msg_canceled">Update was canceled. Your shop data is unchanged.</string>
+    <string name="app_update_msg_auth_canceled">Tester sign-in was canceled.</string>
+    <string name="app_update_msg_install_failed">Installation failed. Check unknown-apps permission, free storage, or signing match.</string>
+    <string name="app_update_msg_download_failed">Download failed. Check your internet connection and try again.</string>
+    <string name="app_update_msg_generic_failed">Unable to check or install update right now. Please try again later.</string>
+    <string name="app_update_release_notes_label">What\'s new</string>
+    <string name="app_update_version_format">v%1$s (Build %2$d)</string>
+    <string name="app_update_last_checked_format">Last checked: %1$s</string>
+    <string name="app_update_install_hint">Updates open Android\'s standard installer confirmation. Your local shop data is preserved.</string>
 </resources>

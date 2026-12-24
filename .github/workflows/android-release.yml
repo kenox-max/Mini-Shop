@@ -1,0 +1,255 @@
+name: Android Release & Firebase App Distribution
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'admin-web/**'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional versionName override (defaults to 1.0.<versionCode>)'
+        required: false
+        type: string
+      release_notes:
+        description: 'Optional release notes for Firebase App Distribution testers'
+        required: false
+        type: string
+
+concurrency:
+  group: android-release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_PACKAGE_ID: com.aistudio.minishop.kxrqtw
+  DEFAULT_EXPECTED_SHA1: D47A5D762A26F9E1F6BE29B073A9ED2C1C3142B2
+  DEFAULT_EXPECTED_SHA256: 2D1327453C6FBDD5EAD865D0B6B136F509FE50B2171935CC128FEA5917908C16
+  DEFAULT_TESTER_GROUP: fen-shop-testers
+
+jobs:
+  build-and-distribute:
+    name: Build Signed APK & Distribute
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Validate required secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          MISSING=""
+          for NAME in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD GOOGLE_SERVICES_JSON_BASE64 FIREBASE_APP_ID FIREBASE_SERVICE_ACCOUNT_JSON; do
+            eval "VAL=\${$NAME}"
+            if [ -z "$VAL" ]; then
+              MISSING="${MISSING} ${NAME}"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub repository secrets:${MISSING}"
+            echo "Configure them under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          echo "All 6 required secrets are present."
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute monotonic versionCode and versionName
+        id: version
+        env:
+          BASE_OFFSET: ${{ vars.VERSION_CODE_BASE }}
+          VERSION_PREFIX: ${{ vars.APP_VERSION_BASE }}
+          MANUAL_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          OFFSET="${BASE_OFFSET:-1}"
+          PREFIX="${VERSION_PREFIX:-1.0}"
+          case "$OFFSET" in
+            ''|*[!0-9]*)
+              echo "::error::VERSION_CODE_BASE must be a non-negative integer, got '$OFFSET'"
+              exit 1
+              ;;
+          esac
+          VERSION_CODE=$((OFFSET + GITHUB_RUN_NUMBER))
+          if [ -n "$MANUAL_VERSION_NAME" ]; then
+            VERSION_NAME="$MANUAL_VERSION_NAME"
+          else
+            VERSION_NAME="${PREFIX}.${VERSION_CODE}"
+          fi
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+          chmod 600 app/google-services.json
+          python3 -c "import json; d=json.load(open('app/google-services.json')); assert d['project_info']['project_id'] == 'gen-lang-client-0868578748', 'Unexpected Firebase project_id'; assert any(c['client_info']['android_client_info']['package_name'] == '${EXPECTED_PACKAGE_ID}' for c in d['client']), 'Package name missing in google-services.json'; print('google-services.json validated for Fen Shop.')"
+
+      - name: Restore signing keystore (preserving existing identity)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          KS_FILE="${RUNNER_TEMP}/release-signing.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KS_FILE"
+          chmod 600 "$KS_FILE"
+
+          # Gradle signingConfigs.release expects keyAlias = "upload".
+          # For temporary compatibility with the existing debug.keystore (alias "androiddebugkey"),
+          # rename the alias only inside this ephemeral runner copy — this preserves the exact
+          # same private key, certificate, SHA-1, and SHA-256 without modifying app/build.gradle.kts.
+          ALIASES=$(keytool -list -keystore "$KS_FILE" -storepass:env STORE_PASSWORD 2>/dev/null | awk -F',' '/PrivateKeyEntry/{print $1}' | tr -d '[:space:]')
+          if echo "$ALIASES" | grep -qx "upload"; then
+            echo "Keystore already contains alias 'upload'."
+          elif echo "$ALIASES" | grep -qx "androiddebugkey"; then
+            keytool -changealias \
+              -keystore "$KS_FILE" \
+              -storepass:env STORE_PASSWORD \
+              -alias androiddebugkey \
+              -destalias upload
+            echo "Temporarily aliased 'androiddebugkey' -> 'upload' on runner copy (certificate unchanged)."
+          else
+            echo "::error::Keystore must contain alias 'upload' or 'androiddebugkey'."
+            exit 1
+          fi
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release-signing.keystore
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -PAPP_VERSION_CODE="${{ steps.version.outputs.version_code }}" \
+            -PAPP_VERSION_NAME="${{ steps.version.outputs.version_name }}" \
+            --no-daemon --stacktrace
+
+      - name: Verify APK package ID, version, and signing certificate
+        env:
+          OVERRIDE_SHA1: ${{ vars.EXPECTED_CERT_SHA1 }}
+          OVERRIDE_SHA256: ${{ vars.EXPECTED_CERT_SHA256 }}
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected release APK not found at ${APK_PATH}"
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
+
+          BADGING=$("$AAPT2" dump badging "$APK_PATH")
+          ACTUAL_PKG=$(echo "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          ACTUAL_VC=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          ACTUAL_VN=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+
+          echo "APK package: ${ACTUAL_PKG}"
+          echo "APK versionName: ${ACTUAL_VN} (versionCode=${ACTUAL_VC})"
+
+          if [ "$ACTUAL_PKG" != "$EXPECTED_PACKAGE_ID" ]; then
+            echo "::error::Package ID mismatch: expected ${EXPECTED_PACKAGE_ID}, got ${ACTUAL_PKG}"
+            exit 1
+          fi
+          if [ "$ACTUAL_VC" != "${{ steps.version.outputs.version_code }}" ]; then
+            echo "::error::versionCode mismatch: expected ${{ steps.version.outputs.version_code }}, got ${ACTUAL_VC}"
+            exit 1
+          fi
+
+          CERT_INFO=$("$APKSIGNER" verify --print-certs "$APK_PATH")
+          ACTUAL_SHA1=$(echo "$CERT_INFO" | awk '/SHA-1 digest:/{print toupper($NF); exit}')
+          ACTUAL_SHA256=$(echo "$CERT_INFO" | awk '/SHA-256 digest:/{print toupper($NF); exit}')
+
+          EXP_SHA1=$(printf '%s' "${OVERRIDE_SHA1:-$DEFAULT_EXPECTED_SHA1}" | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          EXP_SHA256=$(printf '%s' "${OVERRIDE_SHA256:-$DEFAULT_EXPECTED_SHA256}" | tr -d ':' | tr '[:lower:]' '[:upper:]')
+
+          echo "APK SHA-1:   ${ACTUAL_SHA1}"
+          echo "APK SHA-256: ${ACTUAL_SHA256}"
+
+          if [ "$ACTUAL_SHA1" != "$EXP_SHA1" ]; then
+            echo "::error::Signing certificate SHA-1 mismatch! Aborting distribution to protect existing installs."
+            exit 1
+          fi
+          if [ "$ACTUAL_SHA256" != "$EXP_SHA256" ]; then
+            echo "::error::Signing certificate SHA-256 mismatch! Aborting distribution to protect existing installs."
+            exit 1
+          fi
+
+          echo "APK signature and metadata verified successfully."
+
+      - name: Prepare release notes
+        env:
+          MANUAL_NOTES: ${{ inputs.release_notes }}
+        run: |
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.txt"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          {
+            echo "Fen Shop v${{ steps.version.outputs.version_name }} (Build ${{ steps.version.outputs.version_code }})"
+            echo ""
+            if [ -n "$MANUAL_NOTES" ]; then
+              echo "$MANUAL_NOTES"
+            else
+              echo "Changes: ${COMMIT_MSG}"
+            fi
+            echo "Commit: ${SHORT_SHA}"
+          } > "$NOTES_FILE"
+          cat "$NOTES_FILE"
+
+      - name: Distribute APK via Firebase App Distribution
+        uses: wzieba/Firebase-Distribution-Github-Action@v1
+        with:
+          appId: ${{ secrets.FIREBASE_APP_ID }}
+          serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          groups: ${{ vars.FIREBASE_TESTER_GROUP || env.DEFAULT_TESTER_GROUP }}
+          file: app/build/outputs/apk/release/app-release.apk
+          releaseNotesFile: ${{ runner.temp }}/release-notes.txt
+
+      - name: Upload verified release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fen-shop-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+
+      - name: Publish workflow summary
+        run: |
+          {
+            echo "## Fen Shop Release Distributed"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| Package ID | \`${EXPECTED_PACKAGE_ID}\` |"
+            echo "| Version | \`v${{ steps.version.outputs.version_name }}\` (versionCode \`${{ steps.version.outputs.version_code }}\`) |"
+            echo "| Tester Group | \`${{ vars.FIREBASE_TESTER_GROUP || env.DEFAULT_TESTER_GROUP }}\` |"
+            echo "| Commit | \`${GITHUB_SHA::7}\` |"
+            echo "| Signature Check | Verified (SHA-1 & SHA-256 match) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up sensitive runner files
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/release-signing.keystore" "app/google-services.json" "${RUNNER_TEMP}/release-notes.txt"

@@ -133,6 +133,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val freshInstallPromptBackup by vm.freshInstallDrivePromptBackup.collectAsStateWithLifecycle()
     val pendingDriveConsentIntent by vm.pendingDriveConsentIntent.collectAsStateWithLifecycle()
     val pendingRestoreGlobal by vm.pendingRestoreInspection.collectAsStateWithLifecycle()
+    val appUpdateState by vm.appUpdateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -186,6 +187,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
 
     LaunchedEffect(Unit) {
         vm.attemptSilentSignIn(context)
+        vm.checkForAppUpdates(isManual = false)
     }
 
     LaunchedEffect(statusMessage) {
@@ -436,7 +438,10 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                             } else {
                                                 vm.requestEnableDriveAutoBackup()
                                             }
-                                        }
+                                        },
+                                        appUpdateState = appUpdateState,
+                                        onUpdateNowClick = vm::startAppUpdate,
+                                        onDismissUpdateBanner = vm::dismissAppUpdateBanner
                                     )
                                 }
 
@@ -646,7 +651,10 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onBackUpToDriveNow = vm::backUpToGoogleDriveNow,
                                         onDisableDriveAutoBackup = vm::disableDriveAutoBackup,
                                         onOpenDriveRestore = vm::openDriveRestoreFlow,
-                                        renderRestoreDialog = false
+                                        renderRestoreDialog = false,
+                                        appUpdateState = appUpdateState,
+                                        onCheckForUpdates = { vm.checkForAppUpdates(isManual = true) },
+                                        onStartAppUpdate = vm::startAppUpdate
                                     )
                                 }
 
