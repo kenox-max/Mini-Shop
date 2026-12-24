@@ -38,9 +38,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecipeIngredientEntity::class,
         FoodWasteLogEntity::class,
         CashierShiftEntity::class,
-        PromotionRuleEntity::class
+        PromotionRuleEntity::class,
+        CustomRoleEntity::class,
+        BranchEntity::class,
+        DepartmentEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class MiniShopDatabase : RoomDatabase() {
@@ -60,6 +63,7 @@ abstract class MiniShopDatabase : RoomDatabase() {
     abstract fun shopUserDao(): ShopUserDao
     abstract fun supportTicketDao(): SupportTicketDao
     abstract fun moduleOperationsDao(): ModuleOperationsDao
+    abstract fun accessControlDao(): AccessControlDao
 
     companion object {
         const val DB_NAME = "mini_shop.db"
@@ -276,6 +280,42 @@ abstract class MiniShopDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `actorUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `branchId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `departmentId` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `audit_logs` ADD COLUMN `actorUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `audit_logs` ADD COLUMN `branchId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `audit_logs` ADD COLUMN `departmentId` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `email` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `firebaseUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `roleId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'ACTIVE'")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `branchId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `departmentId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `shop_users` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `custom_roles` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `roleKey` TEXT NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `permissionsCsv` TEXT NOT NULL, `isTemplate` INTEGER NOT NULL, `businessId` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_custom_roles_roleKey` ON `custom_roles` (`roleKey`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `branches` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `branchKey` TEXT NOT NULL, `name` TEXT NOT NULL, `city` TEXT NOT NULL, `phone` TEXT NOT NULL, `isActive` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_branches_branchKey` ON `branches` (`branchKey`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `departments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `departmentKey` TEXT NOT NULL, `name` TEXT NOT NULL, `branchKey` TEXT NOT NULL, `isActive` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_departments_departmentKey` ON `departments` (`departmentKey`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniShopDatabase? = null
 
@@ -295,7 +335,8 @@ abstract class MiniShopDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()

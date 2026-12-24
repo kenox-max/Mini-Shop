@@ -70,8 +70,10 @@ import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.localizePaymentMethod
+import com.example.core.security.AccountType
 import com.example.core.security.DriveBackupStatusSnapshot
 import com.example.core.security.DriveBackupSyncStatus
+import com.example.core.security.LocalPermissionSession
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.core.update.AppUpdateUiState
@@ -118,6 +120,7 @@ fun DashboardScreen(
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
+    val permissionSession = LocalPermissionSession.current
     val cur = settings.currency
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
     val heroGradient = remember {
@@ -165,6 +168,21 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (permissionSession.accountType == AccountType.EMPLOYEE && permissionSession.roleId != "local_cashier") {
+                            val scopeParts = listOf(
+                                permissionSession.roleName,
+                                permissionSession.branchName,
+                                permissionSession.departmentName
+                            ).filter { it.isNotBlank() }
+                            Text(
+                                text = scopeParts.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("dashboard_employee_scope")
+                            )
+                        }
                     }
                     FilledTonalIconButton(
                         onClick = onOpenCalculator,

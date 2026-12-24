@@ -60,7 +60,10 @@ import com.example.core.firebase.GoogleAuthHelper
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.stringsFor
+import com.example.core.security.AccountType
+import com.example.core.security.AppPermission
 import com.example.core.security.DriveBackupSyncStatus
+import com.example.core.security.LocalPermissionSession
 import com.example.core.security.UserRole
 import com.example.core.security.configureAppCheck
 import com.example.ui.MiniShopViewModel
@@ -79,6 +82,7 @@ import com.example.ui.screens.ContactUsScreen
 import com.example.ui.screens.CustomersCreditScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DeactivatedAccountScreen
+import com.example.ui.screens.EmployeeRolesManagementScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.GoogleSignInScreen
 import com.example.ui.screens.InventoryScreen
@@ -128,6 +132,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val activeCategoryProfile by vm.activeCategoryProfile.collectAsStateWithLifecycle()
     val enabledModules by vm.enabledModules.collectAsStateWithLifecycle()
     val currentRole by vm.currentRole.collectAsStateWithLifecycle()
+    val permissionSession by vm.permissionSession.collectAsStateWithLifecycle()
     val isOwnerPasswordSet by vm.isOwnerPasswordSet.collectAsStateWithLifecycle()
     val ownerCredentialType by vm.ownerCredentialType.collectAsStateWithLifecycle()
     val lastReceipt by vm.lastReceipt.collectAsStateWithLifecycle()
@@ -205,10 +210,13 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
         }
     }
 
+    val isCloudEmployee = permissionSession.accountType == AccountType.EMPLOYEE && permissionSession.roleId != "local_cashier"
+
     CompositionLocalProvider(
         LocalAppStrings provides strings,
         LocalCategoryProfile provides activeCategoryProfile,
-        LocalEnabledModules provides enabledModules
+        LocalEnabledModules provides enabledModules,
+        LocalPermissionSession provides permissionSession
     ) {
         MiniShopTheme(darkTheme = useDarkTheme, language = language) {
             if (!isAppUnlockedForSession) {
@@ -231,15 +239,16 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     onToggleTheme = ::toggleQuickTheme,
                     onSignInClick = { vm.signInWithGoogle(context) }
                 )
-            } else if (accountBootstrapState?.isRestricted == true) {
+            } else if (accountBootstrapState?.isRestricted == true || !permissionSession.isActive) {
                 DeactivatedAccountScreen(
                     email = firebaseUser?.email.orEmpty(),
-                    accountStatus = accountBootstrapState?.accountStatus.orEmpty(),
-                    statusReason = accountBootstrapState?.statusReason.orEmpty(),
+                    accountStatus = if (!permissionSession.isActive) permissionSession.status.name else accountBootstrapState?.accountStatus.orEmpty(),
+                    statusReason = accountBootstrapState?.statusReason?.ifBlank { null }
+                        ?: "Your employee account is currently ${permissionSession.status.name.lowercase()}. Please contact your business owner.",
                     onSignOut = { vm.signOut(context) }
                 )
             } else if (
-                if (firebaseReady) {
+                !isCloudEmployee && if (firebaseReady) {
                     val sameOwnerLocalDone = shopSettings.onboardingCompleted &&
                         shopSettings.ownerEmail.equals(firebaseUser?.email, ignoreCase = true)
                     !(accountBootstrapState?.onboardingCompleted ?: false) && !sameOwnerLocalDone
@@ -293,13 +302,42 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.RestaurantHub>() -> AppRoute.RestaurantHub
                         dest.hasRoute<AppRoute.ShiftsPromosHub>() -> AppRoute.ShiftsPromosHub
                         dest.hasRoute<AppRoute.BusinessModulesSettings>() -> AppRoute.BusinessModulesSettings
+                        dest.hasRoute<AppRoute.EmployeesRoles>() -> AppRoute.EmployeesRoles
                         else -> AppRoute.Dashboard
                     }
                 }
             }
 
             fun navigateWithRbac(route: AppRoute) {
-                val needsOwner = route.requiresOwnerRole() &&
+                if (isCloudEmployee) {
+                    val requiredPerm = when (route) {
+                        AppRoute.Suppliers -> AppPermission.INVENTORY_RECEIVE_PURCHASE
+                        AppRoute.Customers -> AppPermission.CUSTOMERS_VIEW
+                        AppRoute.Expenses -> AppPermission.FINANCIAL_VIEW_EXPENSES
+                        AppRoute.EmployeesRoles -> AppPermission.EMPLOYEES_VIEW
+                        AppRoute.BusinessModulesSettings -> AppPermission.SETTINGS_BUSINESS
+                        AppRoute.SecurityBackup -> null // Owner-only in multi-device mode
+                        AppRoute.Reports -> null // Checked with hasAny below
+                        else -> null
+                    }
+                    val allowed = when (route) {
+                        AppRoute.SecurityBackup -> false
+                        AppRoute.AdminConsole -> false
+                        AppRoute.Reports -> permissionSession.hasAny(
+                            AppPermission.REPORTS_SALES,
+                            AppPermission.REPORTS_INVENTORY,
+                            AppPermission.REPORTS_FINANCIAL
+                        )
+                        else -> requiredPerm == null || permissionSession.has(requiredPerm)
+                    }
+                    if (!allowed) {
+                        vm.showStatus("Access denied for your current role (${permissionSession.roleName}).")
+                        return
+                    }
+                    navController.navigate(route) { launchSingleTop = true }
+                    return
+                }
+                val needsOwner = (route.requiresOwnerRole() || route == AppRoute.EmployeesRoles) &&
                     isOwnerPasswordSet &&
                     currentRole != UserRole.OWNER
                 if (needsOwner) {
@@ -433,7 +471,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onToggleTheme = ::toggleQuickTheme,
                                         onOpenCalculator = { showCalculatorDialog = true },
                                         onRoleChipClick = {
-                                            if (currentRole == UserRole.OWNER && isOwnerPasswordSet) {
+                                            if (isCloudEmployee) {
+                                                vm.showStatus("Signed in as ${permissionSession.roleName}.")
+                                            } else if (currentRole == UserRole.OWNER && isOwnerPasswordSet) {
                                                 vm.switchToCashier()
                                             } else if (isOwnerPasswordSet) {
                                                 showOwnerUnlockDialog = true
@@ -445,7 +485,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onLoadSampleData = vm::loadSampleShopData,
                                         onOpenReceipt = vm::openReceipt,
                                         driveBackupStatus = driveBackupStatus,
-                                        canManageDriveBackup = !isOwnerPasswordSet || currentRole == UserRole.OWNER,
+                                        canManageDriveBackup = !isCloudEmployee && (!isOwnerPasswordSet || currentRole == UserRole.OWNER),
                                         onDriveBackupBannerClick = {
                                             if (driveBackupStatus.enabled &&
                                                 driveBackupStatus.syncStatus == DriveBackupSyncStatus.NEEDS_PERMISSION
@@ -468,9 +508,13 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val categories by vm.categories.collectAsStateWithLifecycle()
                                     val customers by vm.customers.collectAsStateWithLifecycle()
                                     val cart by vm.cart.collectAsStateWithLifecycle()
-                                    val canUseFlexible = !isOwnerPasswordSet ||
-                                        currentRole == UserRole.OWNER ||
-                                        shopSettings.allowCashierFlexibleSelling
+                                    val canUseFlexible = if (isCloudEmployee) {
+                                        permissionSession.has(AppPermission.SALES_APPLY_DISCOUNT)
+                                    } else {
+                                        !isOwnerPasswordSet ||
+                                            currentRole == UserRole.OWNER ||
+                                            shopSettings.allowCashierFlexibleSelling
+                                    }
                                     PosScreen(
                                         settings = shopSettings,
                                         currentRole = currentRole,
@@ -846,6 +890,37 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
+
+                                composable<AppRoute.EmployeesRoles> {
+                                    val shopUsers by vm.shopUsers.collectAsStateWithLifecycle()
+                                    val customRoles by vm.customRoles.collectAsStateWithLifecycle()
+                                    val branches by vm.branches.collectAsStateWithLifecycle()
+                                    val departments by vm.departments.collectAsStateWithLifecycle()
+                                    val selectedActivity by vm.selectedEmployeeActivity.collectAsStateWithLifecycle()
+                                    EmployeeRolesManagementScreen(
+                                        language = language,
+                                        currency = shopSettings.currency,
+                                        session = permissionSession,
+                                        employees = shopUsers,
+                                        roles = customRoles,
+                                        branches = branches,
+                                        departments = departments,
+                                        selectedActivity = selectedActivity,
+                                        onSaveEmployee = vm::saveEmployee,
+                                        onChangeEmployeeRole = vm::changeEmployeeRole,
+                                        onChangeEmployeeStatus = vm::changeEmployeeStatus,
+                                        onLoadEmployeeActivity = vm::loadEmployeeActivity,
+                                        onClearEmployeeActivity = vm::clearEmployeeActivity,
+                                        onSaveRole = vm::saveRole,
+                                        onDuplicateRole = vm::duplicateRole,
+                                        onDeleteRole = vm::deleteRole,
+                                        onSaveBranch = vm::saveBranch,
+                                        onDeleteBranch = vm::deleteBranch,
+                                        onSaveDepartment = vm::saveDepartment,
+                                        onDeleteDepartment = vm::deleteDepartment,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
                             }
                         }
                     }
@@ -881,7 +956,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     ReceiptPreviewDialog(
                         settings = shopSettings,
                         receipt = receipt,
-                        canRefund = !isOwnerPasswordSet || currentRole == UserRole.OWNER,
+                        canRefund = if (isCloudEmployee) {
+                            permissionSession.has(AppPermission.SALES_PROCESS_RETURN)
+                        } else {
+                            !isOwnerPasswordSet || currentRole == UserRole.OWNER
+                        },
                         onPrint = {
                             vm.printReceiptPdf(receipt)
                         },

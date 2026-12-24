@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ContactSupport
@@ -45,6 +46,10 @@ import com.example.core.category.LocalEnabledModules
 import com.example.core.category.ModuleStrings
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.security.AccountType
+import com.example.core.security.AppPermission
+import com.example.core.security.LocalPermissionSession
+import com.example.core.security.StaffStrings
 import com.example.core.security.UserRole
 import com.example.ui.navigation.AppRoute
 
@@ -59,7 +64,19 @@ fun ManageHubScreen(
 ) {
     val strings = LocalAppStrings.current
     val enabledModules = LocalEnabledModules.current
+    val session = LocalPermissionSession.current
     val isCashier = currentRole == UserRole.CASHIER
+    val isCloudEmployee = session.accountType == AccountType.EMPLOYEE && session.roleId != "local_cashier"
+    val canViewSuppliers = session.isOwner || session.has(AppPermission.INVENTORY_RECEIVE_PURCHASE)
+    val canViewCustomers = session.isOwner || session.has(AppPermission.CUSTOMERS_VIEW)
+    val canViewExpenses = session.isOwner || session.has(AppPermission.FINANCIAL_VIEW_EXPENSES)
+    val canViewReports = session.isOwner || session.hasAny(
+        AppPermission.REPORTS_SALES,
+        AppPermission.REPORTS_INVENTORY,
+        AppPermission.REPORTS_FINANCIAL
+    )
+    val canViewStaff = session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)
+    val canManageBusinessSettings = session.isOwner || session.has(AppPermission.SETTINGS_BUSINESS)
 
     val showPharmacy = BusinessModuleId.BATCH_FEFO in enabledModules || BusinessModuleId.PHARMACY_RX in enabledModules
     val showElectronics = BusinessModuleId.SERIAL_WARRANTY in enabledModules || BusinessModuleId.REPAIR_SERVICE in enabledModules
@@ -162,41 +179,49 @@ fun ManageHubScreen(
                 modifier = Modifier.testTag("manage_calculator")
             )
         }
-        item {
-            ManageTile(
-                title = strings.suppliersAndPo,
-                icon = Icons.Default.LocalShipping,
-                locked = isCashier,
-                onClick = { onNavigate(AppRoute.Suppliers) },
-                modifier = Modifier.testTag("manage_suppliers")
-            )
+        if (canViewSuppliers || !isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = strings.suppliersAndPo,
+                    icon = Icons.Default.LocalShipping,
+                    locked = isCashier && !canViewSuppliers,
+                    onClick = { onNavigate(AppRoute.Suppliers) },
+                    modifier = Modifier.testTag("manage_suppliers")
+                )
+            }
         }
-        item {
-            ManageTile(
-                title = strings.customersAndCredit,
-                icon = Icons.Default.People,
-                locked = false,
-                onClick = { onNavigate(AppRoute.Customers) },
-                modifier = Modifier.testTag("manage_customers")
-            )
+        if (canViewCustomers || !isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = strings.customersAndCredit,
+                    icon = Icons.Default.People,
+                    locked = false,
+                    onClick = { onNavigate(AppRoute.Customers) },
+                    modifier = Modifier.testTag("manage_customers")
+                )
+            }
         }
-        item {
-            ManageTile(
-                title = strings.expenses,
-                icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                locked = false,
-                onClick = { onNavigate(AppRoute.Expenses) },
-                modifier = Modifier.testTag("manage_expenses")
-            )
+        if (canViewExpenses || !isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = strings.expenses,
+                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                    locked = false,
+                    onClick = { onNavigate(AppRoute.Expenses) },
+                    modifier = Modifier.testTag("manage_expenses")
+                )
+            }
         }
-        item {
-            ManageTile(
-                title = strings.reports,
-                icon = Icons.Default.Assessment,
-                locked = isCashier,
-                onClick = { onNavigate(AppRoute.Reports) },
-                modifier = Modifier.testTag("manage_reports")
-            )
+        if (canViewReports || !isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = strings.reports,
+                    icon = Icons.Default.Assessment,
+                    locked = isCashier && !canViewReports,
+                    onClick = { onNavigate(AppRoute.Reports) },
+                    modifier = Modifier.testTag("manage_reports")
+                )
+            }
         }
 
         item {
@@ -207,23 +232,38 @@ fun ManageHubScreen(
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        item {
-            ManageTile(
-                title = ModuleStrings.configureModulesTitle(currentLanguage),
-                icon = Icons.Default.Extension,
-                locked = isCashier,
-                onClick = { onNavigate(AppRoute.BusinessModulesSettings) },
-                modifier = Modifier.testTag("manage_business_modules")
-            )
+        if (canViewStaff || !isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = StaffStrings.employeesAndRolesTitle(currentLanguage),
+                    icon = Icons.Default.Badge,
+                    locked = !canViewStaff,
+                    onClick = { onNavigate(AppRoute.EmployeesRoles) },
+                    modifier = Modifier.testTag("manage_employees_roles")
+                )
+            }
         }
-        item {
-            ManageTile(
-                title = strings.backupAndSecurity,
-                icon = Icons.Default.Security,
-                locked = isCashier,
-                onClick = { onNavigate(AppRoute.SecurityBackup) },
-                modifier = Modifier.testTag("manage_security")
-            )
+        if (canManageBusinessSettings || !isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = ModuleStrings.configureModulesTitle(currentLanguage),
+                    icon = Icons.Default.Extension,
+                    locked = isCashier && !canManageBusinessSettings,
+                    onClick = { onNavigate(AppRoute.BusinessModulesSettings) },
+                    modifier = Modifier.testTag("manage_business_modules")
+                )
+            }
+        }
+        if (!isCloudEmployee) {
+            item {
+                ManageTile(
+                    title = strings.backupAndSecurity,
+                    icon = Icons.Default.Security,
+                    locked = isCashier,
+                    onClick = { onNavigate(AppRoute.SecurityBackup) },
+                    modifier = Modifier.testTag("manage_security")
+                )
+            }
         }
         item {
             ManageTile(

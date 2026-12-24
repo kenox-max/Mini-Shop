@@ -158,6 +158,12 @@ data class SaleEntity(
     val hasUnresolvedItems: Boolean = false,
     @ColumnInfo(defaultValue = "1")
     val profitCalculable: Boolean = true,
+    @ColumnInfo(defaultValue = "")
+    val actorUid: String = "",
+    @ColumnInfo(defaultValue = "")
+    val branchId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val departmentId: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -350,6 +356,12 @@ data class AuditLogEntity(
     val entityId: String = "",
     val summary: String,
     val actorRole: String,
+    @ColumnInfo(defaultValue = "")
+    val actorUid: String = "",
+    @ColumnInfo(defaultValue = "")
+    val branchId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val departmentId: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -358,8 +370,24 @@ data class AuditLogEntity(
 data class ShopUserEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val role: String = "CASHIER", // OWNER, CASHIER
+    val role: String = "CASHIER", // OWNER, CASHIER, or custom role name snapshot
     val isActive: Boolean = true,
+    @ColumnInfo(defaultValue = "")
+    val email: String = "",
+    @ColumnInfo(defaultValue = "")
+    val firebaseUid: String = "",
+    @ColumnInfo(defaultValue = "")
+    val roleId: String = "",
+    @ColumnInfo(defaultValue = "ACTIVE")
+    val status: String = "ACTIVE", // INVITED, ACTIVE, DEACTIVATED, SUSPENDED
+    @ColumnInfo(defaultValue = "")
+    val branchId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val departmentId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -414,7 +442,7 @@ data class ComplaintMessageEntity(
 @Serializable
 data class MiniShopBackupPayload(
     val formatVersion: Int = 3,
-    val schemaVersion: Int = 10,
+    val schemaVersion: Int = 11,
     val shopName: String = "Fen Shop",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -443,5 +471,8 @@ data class MiniShopBackupPayload(
     val recipeIngredients: List<RecipeIngredientEntity> = emptyList(),
     val foodWasteLogs: List<FoodWasteLogEntity> = emptyList(),
     val cashierShifts: List<CashierShiftEntity> = emptyList(),
-    val promotionRules: List<PromotionRuleEntity> = emptyList()
+    val promotionRules: List<PromotionRuleEntity> = emptyList(),
+    val customRoles: List<CustomRoleEntity> = emptyList(),
+    val branches: List<BranchEntity> = emptyList(),
+    val departments: List<DepartmentEntity> = emptyList()
 )

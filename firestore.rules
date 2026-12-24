@@ -158,9 +158,38 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Shop profiles (1:1 with user uid)
+    // Shop profiles (1:1 with owner uid) + scoped employee access
+    function isShopOwner(shopId) {
+      return isSignedIn() && request.auth.uid == shopId && isActiveAccount();
+    }
+
+    function hasMembership(uid) {
+      return exists(/databases/$(database)/documents/memberships/$(uid));
+    }
+
+    function membershipData(uid) {
+      return get(/databases/$(database)/documents/memberships/$(uid)).data;
+    }
+
+    function isActiveEmployeeOf(shopId) {
+      return isSignedIn() && isActiveAccount() &&
+        hasMembership(request.auth.uid) &&
+        membershipData(request.auth.uid).businessId == shopId &&
+        membershipData(request.auth.uid).status == 'ACTIVE';
+    }
+
+    function employeeHasPerm(shopId, perm) {
+      return isActiveEmployeeOf(shopId) &&
+        exists(/databases/$(database)/documents/shop_profiles/$(shopId)/roles/$(membershipData(request.auth.uid).roleId)) &&
+        perm in get(/databases/$(database)/documents/shop_profiles/$(shopId)/roles/$(membershipData(request.auth.uid).roleId)).data.permissions;
+    }
+
+    function canAccessShop(shopId) {
+      return isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId);
+    }
+
     match /shop_profiles/{shopId} {
-      allow get: if isAdmin() || (isOwner(shopId) && isActiveAccount());
+      allow get: if canAccessShop(shopId);
       allow list: if isAdmin();
 
       allow create: if isValidId(shopId) && (isAdmin() || (isOwner(shopId) && isActiveAccount())) &&
@@ -209,6 +238,150 @@ service cloud.firestore {
         isSafeTimestamp(request.resource.data.updatedAt);
 
       allow delete: if isAdmin();
+
+      // Custom & template roles (Owner writes; active employees read their assigned role)
+      match /roles/{roleId} {
+        allow get, list: if canAccessShop(shopId);
+        allow create, update: if (isAdmin() || isShopOwner(shopId)) && isValidId(roleId) &&
+          request.resource.data.keys().hasOnly([
+            'roleKey', 'name', 'description', 'permissions', 'isTemplate', 'updatedAt'
+          ]) &&
+          isNonEmptyStr(request.resource.data.name, 80) &&
+          isOptStr(request.resource.data.description, 400) &&
+          request.resource.data.permissions is list &&
+          request.resource.data.isTemplate is bool &&
+          isSafeTimestamp(request.resource.data.updatedAt);
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      // Employee directory (Employees can NEVER edit their own role, permissions, or status)
+      match /employees/{employeeId} {
+        allow get: if isAdmin() || isShopOwner(shopId) ||
+          (isActiveEmployeeOf(shopId) && (resource.data.firebaseUid == request.auth.uid || employeeHasPerm(shopId, 'employees.view')));
+        allow list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'employees.view');
+        allow create, update: if (isAdmin() || isShopOwner(shopId)) && isValidId(employeeId) &&
+          request.resource.data.roleId != 'OWNER' &&
+          request.resource.data.status in ['INVITED', 'ACTIVE', 'DEACTIVATED', 'SUSPENDED'] &&
+          isSafeTimestamp(request.resource.data.updatedAt);
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      // Optional branches & departments
+      match /branches/{branchId} {
+        allow get, list: if canAccessShop(shopId);
+        allow create, update, delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      match /departments/{deptId} {
+        allow get, list: if canAccessShop(shopId);
+        allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'settings.department');
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      // Scoped synced business data for multi-device employees
+      match /products/{productId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'products.view') || employeeHasPerm(shopId, 'inventory.view');
+        allow create: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'products.create');
+        allow update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'products.edit') || employeeHasPerm(shopId, 'inventory.adjust') || employeeHasPerm(shopId, 'products.change_price');
+        allow delete: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'products.delete');
+      }
+
+      match /sales/{saleId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'sales.view_history') || employeeHasPerm(shopId, 'reports.sales');
+        allow create: if isAdmin() || isShopOwner(shopId) ||
+          (employeeHasPerm(shopId, 'sales.create') && request.resource.data.actorUid == request.auth.uid);
+        allow update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'sales.process_return') || employeeHasPerm(shopId, 'sales.cancel');
+        allow delete: if false; // Historical transactions are permanent
+      }
+
+      match /customers/{customerId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'customers.view');
+        allow create: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'customers.register');
+        allow update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'customers.edit');
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'financial.view_expenses') || employeeHasPerm(shopId, 'reports.financial');
+        allow create: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'financial.record_expenses');
+        allow update, delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      // Immutable business audit logs
+      match /audit_logs/{logId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'employees.view');
+        allow create: if (isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId)) &&
+          isValidId(logId) &&
+          request.resource.data.actorUid == request.auth.uid &&
+          isNonEmptyStr(request.resource.data.action, 80) &&
+          isNonEmptyStr(request.resource.data.summary, 500) &&
+          isSafeTimestamp(request.resource.data.createdAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // Employee business memberships (maps employee auth UID -> assigned owner businessId & roleId)
+    match /memberships/{uid} {
+      allow get: if isAdmin() || isOwner(uid) || (isSignedIn() && resource.data.businessId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.businessId == request.auth.uid);
+
+      // Employee can accept a matching verified email invite ONCE and cannot self-promote to OWNER
+      allow create: if isAdmin() ||
+        (isSignedIn() && request.resource.data.businessId == request.auth.uid && request.resource.data.roleId != 'OWNER') ||
+        (isOwner(uid) &&
+          isActiveAccount() &&
+          request.auth.token.email_verified == true &&
+          request.resource.data.roleId != 'OWNER' &&
+          request.resource.data.status == 'ACTIVE' &&
+          request.resource.data.email == request.auth.token.email &&
+          'inviteId' in request.resource.data &&
+          exists(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)) &&
+          get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.email == request.auth.token.email &&
+          get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.status == 'PENDING' &&
+          get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.businessId == request.resource.data.businessId &&
+          get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.roleId == request.resource.data.roleId);
+
+      // ONLY the business Owner or Admin can modify roleId, permissions scope, branch, or status
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.businessId == request.auth.uid &&
+        request.resource.data.businessId == resource.data.businessId &&
+        request.resource.data.roleId != 'OWNER' &&
+        request.resource.data.status in ['INVITED', 'ACTIVE', 'DEACTIVATED', 'SUSPENDED'] &&
+        isSafeTimestamp(request.resource.data.updatedAt)
+      );
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.businessId == request.auth.uid);
+    }
+
+    // Pending employee invitations issued by a Business Owner
+    match /employee_invites/{inviteId} {
+      allow get, list: if isAdmin() ||
+        (isSignedIn() && resource.data.businessId == request.auth.uid) ||
+        (isSignedIn() && request.auth.token.email_verified == true && resource.data.email == request.auth.token.email);
+
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        isActiveAccount() &&
+        isValidId(inviteId) &&
+        request.resource.data.businessId == request.auth.uid &&
+        request.resource.data.roleId != 'OWNER' &&
+        request.resource.data.status == 'PENDING' &&
+        isNonEmptyStr(request.resource.data.email, 200) &&
+        isNonEmptyStr(request.resource.data.fullName, 120) &&
+        isSafeTimestamp(request.resource.data.createdAt)
+      );
+
+      allow update: if isAdmin() ||
+        (isSignedIn() && resource.data.businessId == request.auth.uid && request.resource.data.roleId != 'OWNER') ||
+        (isSignedIn() &&
+          request.auth.token.email_verified == true &&
+          resource.data.email == request.auth.token.email &&
+          resource.data.status == 'PENDING' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt']) &&
+          request.resource.data.status == 'ACCEPTED' &&
+          request.resource.data.acceptedByUid == request.auth.uid);
+
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.businessId == request.auth.uid);
     }
 
     // Selectable shop categories

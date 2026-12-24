@@ -576,7 +576,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         paymentLegs: List<PaymentLeg> = emptyList(),
         allowNegativeStock: Boolean = false,
         costingMethod: String = "FIFO",
-        allowFlexibleOverride: Boolean = true
+        allowFlexibleOverride: Boolean = true,
+        actorUid: String = "",
+        branchId: String = "",
+        departmentId: String = ""
     ): CompletedSaleReceipt {
         require(items.isNotEmpty()) { "Cart is empty" }
         require(discountCents >= 0) { "Discount cannot be negative" }
@@ -759,6 +762,9 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     hasManualPriceOverride = hasOverride,
                     hasUnresolvedItems = hasUnresolved,
                     profitCalculable = !hasUnresolved,
+                    actorUid = actorUid,
+                    branchId = branchId,
+                    departmentId = departmentId,
                     createdAt = now
                 )
             )
@@ -1539,9 +1545,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
     ): MiniShopBackupPayload {
         return db.withTransaction {
             val mDao = db.moduleOperationsDao()
+            val acDao = db.accessControlDao()
             MiniShopBackupPayload(
                 formatVersion = 3,
-                schemaVersion = 10,
+                schemaVersion = 11,
                 shopName = shopName,
                 exportedAtEpochMs = System.currentTimeMillis(),
                 categories = categoryDao.getAll(),
@@ -1570,7 +1577,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 recipeIngredients = mDao.getAllRecipes(),
                 foodWasteLogs = mDao.getAllFoodWaste(),
                 cashierShifts = mDao.getAllShifts(),
-                promotionRules = mDao.getAllPromotions()
+                promotionRules = mDao.getAllPromotions(),
+                customRoles = acDao.getAllRoles(),
+                branches = acDao.getAllBranches(),
+                departments = acDao.getAllDepartments()
             )
         }
     }
@@ -1658,6 +1668,14 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             payload.foodWasteLogs.forEach { mDao.insertFoodWaste(it) }
             payload.cashierShifts.forEach { mDao.upsertShift(it) }
             payload.promotionRules.forEach { mDao.upsertPromotion(it) }
+
+            val acDao = db.accessControlDao()
+            acDao.deleteAllRoles()
+            acDao.deleteAllBranches()
+            acDao.deleteAllDepartments()
+            payload.customRoles.forEach { acDao.upsertRole(it) }
+            payload.branches.forEach { acDao.upsertBranch(it) }
+            payload.departments.forEach { acDao.upsertDepartment(it) }
 
             logAudit(
                 action = "BACKUP_RESTORE",

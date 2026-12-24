@@ -22,6 +22,7 @@ sealed interface AppRoute {
     @Serializable data object RestaurantHub : AppRoute
     @Serializable data object ShiftsPromosHub : AppRoute
     @Serializable data object BusinessModulesSettings : AppRoute
+    @Serializable data object EmployeesRoles : AppRoute
 }
 
 fun AppRoute.requiresOwnerRole(): Boolean = when (this) {
