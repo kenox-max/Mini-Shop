@@ -424,26 +424,45 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Contact Us & Social Media configuration
+    // Contact Us, Social Media & Public App Release configuration
     match /app_config/{configId} {
-      allow get: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow get: if configId == 'latest_release' || isAdmin() || (isSignedIn() && isActiveAccount());
       allow list: if isAdmin() || (isSignedIn() && isActiveAccount());
-      allow create, update: if isAdmin() && isValidId(configId) &&
-        request.resource.data.keys().hasOnly([
-          'officialEmail', 'supportPhone', 'websiteUrl', 'telegramUrl',
-          'facebookUrl', 'tiktokUrl', 'xUrl', 'instagramUrl', 'youtubeUrl',
-          'updatedAt'
-        ]) &&
-        isOptStr(request.resource.data.officialEmail, 200) &&
-        isOptStr(request.resource.data.supportPhone, 40) &&
-        isOptStr(request.resource.data.websiteUrl, 300) &&
-        isOptStr(request.resource.data.telegramUrl, 300) &&
-        isOptStr(request.resource.data.facebookUrl, 300) &&
-        isOptStr(request.resource.data.tiktokUrl, 300) &&
-        isOptStr(request.resource.data.xUrl, 300) &&
-        isOptStr(request.resource.data.instagramUrl, 300) &&
-        isOptStr(request.resource.data.youtubeUrl, 300) &&
-        isSafeTimestamp(request.resource.data.updatedAt);
+      allow create, update: if isAdmin() && isValidId(configId) && (
+        (
+          configId == 'latest_release' &&
+          request.resource.data.keys().hasOnly([
+            'versionCode', 'versionName', 'releaseNotes', 'downloadUrl',
+            'sha256', 'mandatory', 'updatedAt'
+          ]) &&
+          request.resource.data.versionCode is int &&
+          request.resource.data.versionCode >= 1 &&
+          isNonEmptyStr(request.resource.data.versionName, 40) &&
+          isOptStr(request.resource.data.releaseNotes, 2000) &&
+          isOptStr(request.resource.data.downloadUrl, 500) &&
+          (request.resource.data.downloadUrl == '' || request.resource.data.downloadUrl.matches('^https://.*')) &&
+          isOptStr(request.resource.data.sha256, 64) &&
+          (!('mandatory' in request.resource.data) || request.resource.data.mandatory is bool) &&
+          isSafeTimestamp(request.resource.data.updatedAt)
+        ) || (
+          configId != 'latest_release' &&
+          request.resource.data.keys().hasOnly([
+            'officialEmail', 'supportPhone', 'websiteUrl', 'telegramUrl',
+            'facebookUrl', 'tiktokUrl', 'xUrl', 'instagramUrl', 'youtubeUrl',
+            'updatedAt'
+          ]) &&
+          isOptStr(request.resource.data.officialEmail, 200) &&
+          isOptStr(request.resource.data.supportPhone, 40) &&
+          isOptStr(request.resource.data.websiteUrl, 300) &&
+          isOptStr(request.resource.data.telegramUrl, 300) &&
+          isOptStr(request.resource.data.facebookUrl, 300) &&
+          isOptStr(request.resource.data.tiktokUrl, 300) &&
+          isOptStr(request.resource.data.xUrl, 300) &&
+          isOptStr(request.resource.data.instagramUrl, 300) &&
+          isOptStr(request.resource.data.youtubeUrl, 300) &&
+          isSafeTimestamp(request.resource.data.updatedAt)
+        )
+      );
       allow delete: if isAdmin();
     }
 

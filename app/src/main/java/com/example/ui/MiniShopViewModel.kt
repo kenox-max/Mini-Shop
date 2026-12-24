@@ -67,6 +67,7 @@ import com.example.core.security.UserRole
 import com.example.core.security.VerifyPasswordResult
 import com.example.core.time.EthiopianCalendar
 import com.example.core.time.EthiopianDate
+import com.example.core.update.AppUpdateCheckWorker
 import com.example.core.update.AppUpdateManager
 import com.example.core.update.AppUpdateUiState
 import com.example.data.local.AccessControlRepository
@@ -513,6 +514,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { GoogleDriveBackupScheduler.ensureDailyBackupScheduled(getApplication()) }
         }
         registerNetworkCallback()
+        appUpdateManager.startObservingReleases()
+        AppUpdateCheckWorker.schedule(getApplication())
         refreshReports()
     }
 
@@ -545,6 +548,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             networkCallbackRegistered = false
         }
         cancelCloudListeners()
+        appUpdateManager.stopObservingReleases()
         super.onCleared()
     }
 

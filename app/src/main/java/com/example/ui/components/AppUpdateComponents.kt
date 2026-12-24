@@ -110,7 +110,11 @@ fun DashboardAppUpdateBanner(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.app_update_banner_title),
+                        text = if (state.availableRelease?.mandatory == true) {
+                            stringResource(R.string.app_update_banner_mandatory_title)
+                        } else {
+                            stringResource(R.string.app_update_banner_title)
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = contentColor,
@@ -129,7 +133,7 @@ fun DashboardAppUpdateBanner(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (state.status != AppUpdateStatus.DOWNLOADING) {
+                if (state.status != AppUpdateStatus.DOWNLOADING && state.availableRelease?.mandatory != true) {
                     IconButton(
                         onClick = onDismissClick,
                         modifier = Modifier.testTag("dashboard_update_dismiss_button")

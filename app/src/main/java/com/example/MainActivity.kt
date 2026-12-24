@@ -1,6 +1,8 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,6 +68,7 @@ import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.LocalPermissionSession
 import com.example.core.security.UserRole
 import com.example.core.security.configureAppCheck
+import com.example.core.update.AppUpdateNotifier
 import com.example.ui.MiniShopViewModel
 import com.example.ui.components.CalculatorDialog
 import com.example.ui.components.DriveRestoreDialog
@@ -198,9 +201,23 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            appUpdateState.availableRelease?.let { AppUpdateNotifier.notifyIfNewer(context, it) }
+        }
+    }
+
     LaunchedEffect(Unit) {
         vm.attemptSilentSignIn(context)
         vm.checkForAppUpdates(isManual = false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            AppUpdateNotifier.shouldRequestPermissionOnce(context)
+        ) {
+            AppUpdateNotifier.markPermissionPrompted(context)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     LaunchedEffect(statusMessage) {

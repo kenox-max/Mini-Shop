@@ -75,4 +75,30 @@ class AppUpdatePolicyTest {
             )
         )
     }
+
+    @Test
+    fun isValidDirectUpdate_requiresHttpsAndSha256() {
+        val validHash = "a".repeat(64)
+        assertTrue(AppUpdatePolicy.isValidDirectUpdate("https://github.com/org/repo/releases/download/v1/app.apk", validHash))
+        assertFalse(AppUpdatePolicy.isValidDirectUpdate("http://github.com/org/repo/releases/download/v1/app.apk", validHash))
+        assertFalse(AppUpdatePolicy.isValidDirectUpdate("https://github.com/org/repo/releases/download/v1/app.apk", "short"))
+        assertFalse(AppUpdatePolicy.isValidDirectUpdate("", validHash))
+    }
+
+    @Test
+    fun shouldShowBanner_keepsMandatoryUpdatesVisible() {
+        val mandatory = AvailableAppRelease(
+            displayVersion = "1.0.5",
+            versionCode = 5L,
+            releaseNotes = "Security fix",
+            mandatory = true
+        )
+        assertTrue(
+            AppUpdatePolicy.shouldShowBanner(
+                status = AppUpdateStatus.UPDATE_AVAILABLE,
+                availableRelease = mandatory,
+                dismissedVersionCode = 5L
+            )
+        )
+    }
 }

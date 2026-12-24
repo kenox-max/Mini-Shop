@@ -1,6 +1,11 @@
 # Fen Shop — Automatic Android Updates Guide
 
-This project uses **GitHub Actions** + **Firebase App Distribution** to automatically build, verify, and deliver updates to installed **Fen Shop** devices (`com.aistudio.minishop.kxrqtw`) on the existing Firebase project (`gen-lang-client-0868578748`).
+This project uses **GitHub Actions** + **GitHub Releases** + **Firestore (`app_config/latest_release`)** to notify and update **every installed Fen Shop device** (`com.aistudio.minishop.kxrqtw`) automatically—no manual email invitations required. **Firebase App Distribution** stays enabled as an optional secondary channel for tester emails.
+
+### One-Time Setup for Automatic All-User Updates
+1. **Deploy updated `firestore.rules`** so installed apps can read public `app_config/latest_release` metadata (only admins and the CI service account can write it).
+2. **Grant the CI service account Firestore write access**: In Google Cloud / Firebase Console → **IAM**, give the service account used in `FIREBASE_SERVICE_ACCOUNT_JSON` the **Cloud Datastore User** (`roles/datastore.user`) role.
+3. **Ensure APK downloads are publicly reachable**: If `kenox-max/Mini-Shop` is a **public** GitHub repository, GitHub Releases download URLs work automatically for all users. If your source repo is **private**, set the GitHub Actions variable `APK_DOWNLOAD_URL` to a public HTTPS APK URL (e.g., Firebase Storage or a public releases-only repo).
 
 Existing Firestore configuration (`ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514`), Room local database, and app architecture are untouched.
 

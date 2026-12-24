@@ -15,16 +15,21 @@ on:
         required: false
         type: string
       release_notes:
-        description: 'Optional release notes for Firebase App Distribution testers'
+        description: 'Optional release notes for users'
         required: false
         type: string
+      mandatory:
+        description: 'Mark this update as required (cannot be dismissed)'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: android-release-main
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   EXPECTED_PACKAGE_ID: com.aistudio.minishop.kxrqtw
@@ -229,7 +234,94 @@ jobs:
           } > "$NOTES_FILE"
           cat "$NOTES_FILE"
 
-      - name: Distribute APK via Firebase App Distribution
+      - name: Prepare public release asset & SHA-256 checksum
+        id: release_asset
+        env:
+          MANUAL_URL: ${{ vars.APK_DOWNLOAD_URL }}
+        run: |
+          APK_NAME="fen-shop-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}.apk"
+          TAG_NAME="v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}"
+          DEST="${RUNNER_TEMP}/${APK_NAME}"
+          cp app/build/outputs/apk/release/app-release.apk "$DEST"
+          SHA256=$(sha256sum "$DEST" | awk '{print $1}')
+          if [ -n "$MANUAL_URL" ]; then
+            DOWNLOAD_URL="$MANUAL_URL"
+          else
+            DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG_NAME}/${APK_NAME}"
+          fi
+          echo "apk_path=${DEST}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "download_url=${DOWNLOAD_URL}" >> "$GITHUB_OUTPUT"
+          echo "Prepared ${APK_NAME} (sha256=${SHA256})"
+
+      - name: Publish GitHub Release with signed APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_asset.outputs.tag_name }}
+          name: Fen Shop v${{ steps.version.outputs.version_name }} (Build ${{ steps.version.outputs.version_code }})
+          body_path: ${{ runner.temp }}/release-notes.txt
+          files: ${{ steps.release_asset.outputs.apk_path }}
+          make_latest: "true"
+
+      - name: Publish live update notice to Firestore (all users)
+        continue-on-error: true
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          DOWNLOAD_URL: ${{ steps.release_asset.outputs.download_url }}
+          APK_SHA256: ${{ steps.release_asset.outputs.sha256 }}
+          NOTES_PATH: ${{ runner.temp }}/release-notes.txt
+          MANDATORY: ${{ inputs.mandatory || 'false' }}
+        run: |
+          python3 -m pip install --quiet google-auth requests
+          python3 - <<'PY'
+          import datetime, json, os, requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import Request
+
+          sa_info = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
+          project_id = "gen-lang-client-0868578748"
+          db_id = "ai-studio-android-minishop-ef908aa5-edc4-4adf-ac2d-13b7fdbbb514"
+          creds = service_account.Credentials.from_service_account_info(
+              sa_info,
+              scopes=["https://www.googleapis.com/auth/datastore"]
+          )
+          creds.refresh(Request())
+
+          with open(os.environ["NOTES_PATH"], "r", encoding="utf-8") as f:
+              notes = f.read().strip()[:2000]
+
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          payload = {
+              "fields": {
+                  "versionCode": {"integerValue": str(int(os.environ["VERSION_CODE"]))},
+                  "versionName": {"stringValue": os.environ["VERSION_NAME"]},
+                  "releaseNotes": {"stringValue": notes},
+                  "downloadUrl": {"stringValue": os.environ["DOWNLOAD_URL"]},
+                  "sha256": {"stringValue": os.environ["APK_SHA256"]},
+                  "mandatory": {"booleanValue": os.environ.get("MANDATORY", "false").lower() == "true"},
+                  "updatedAt": {"timestampValue": now_iso},
+              }
+          }
+          url = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/{db_id}/documents/app_config/latest_release"
+          resp = requests.patch(
+              url,
+              headers={"Authorization": f"Bearer {creds.token}"},
+              json=payload,
+              timeout=30,
+          )
+          if not resp.ok:
+              print(f"::warning::Failed to update Firestore app_config/latest_release ({resp.status_code}): {resp.text}")
+              print("Grant Cloud Datastore User (roles/datastore.user) to the CI service account to enable automatic live update alerts for all users.")
+              raise SystemExit(1)
+          print(f"Published live release notice to Firestore: v{os.environ['VERSION_NAME']} (code {os.environ['VERSION_CODE']})")
+          PY
+
+      - name: Distribute APK via Firebase App Distribution (optional tester group)
+        continue-on-error: true
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
           appId: ${{ secrets.FIREBASE_APP_ID }}
@@ -248,13 +340,14 @@ jobs:
       - name: Publish workflow summary
         run: |
           {
-            echo "## Fen Shop Release Distributed"
+            echo "## Fen Shop Release Published"
             echo ""
             echo "| Field | Value |"
             echo "| :--- | :--- |"
             echo "| Package ID | \`${EXPECTED_PACKAGE_ID}\` |"
             echo "| Version | \`v${{ steps.version.outputs.version_name }}\` (versionCode \`${{ steps.version.outputs.version_code }}\`) |"
-            echo "| Tester Group | \`${{ vars.FIREBASE_TESTER_GROUP || env.DEFAULT_TESTER_GROUP }}\` |"
+            echo "| Direct APK URL | ${{ steps.release_asset.outputs.download_url }} |"
+            echo "| SHA-256 | \`${{ steps.release_asset.outputs.sha256 }}\` |"
             echo "| Commit | \`${GITHUB_SHA::7}\` |"
             echo "| Signature Check | Verified (SHA-1 & SHA-256 match) |"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,21 +1,40 @@
 package com.example.core.update
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.firebase.GoogleAuthHelper
+import com.google.firebase.FirebaseApp
 import com.google.firebase.appdistribution.AppDistributionRelease
 import com.google.firebase.appdistribution.FirebaseAppDistribution
 import com.google.firebase.appdistribution.FirebaseAppDistributionException
 import com.google.firebase.appdistribution.UpdateProgress
 import com.google.firebase.appdistribution.UpdateStatus
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 enum class AppUpdateStatus {
     IDLE,
@@ -34,8 +53,14 @@ enum class AppUpdateStatus {
 data class AvailableAppRelease(
     val displayVersion: String,
     val versionCode: Long,
-    val releaseNotes: String
-)
+    val releaseNotes: String,
+    val downloadUrl: String = "",
+    val sha256: String = "",
+    val mandatory: Boolean = false
+) {
+    val hasValidDirectPackage: Boolean
+        get() = AppUpdatePolicy.isValidDirectUpdate(downloadUrl, sha256)
+}
 
 data class AppUpdateUiState(
     val currentVersionName: String = BuildConfig.VERSION_NAME,
@@ -62,6 +87,7 @@ data class AppUpdateUiState(
 
 object AppUpdatePolicy {
     const val AUTO_CHECK_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L
+    private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")
 
     fun shouldRunAutoCheck(
         lastCheckMs: Long,
@@ -77,6 +103,12 @@ object AppUpdatePolicy {
         return candidateVersionCode > installedVersionCode.toLong()
     }
 
+    fun isValidDirectUpdate(downloadUrl: String, sha256: String): Boolean {
+        val cleanUrl = downloadUrl.trim()
+        val cleanHash = sha256.trim()
+        return cleanUrl.startsWith("https://", ignoreCase = true) && SHA256_REGEX.matches(cleanHash)
+    }
+
     fun calculateProgressPercent(downloadedBytes: Long, totalBytes: Long): Int? {
         if (totalBytes <= 0L || downloadedBytes < 0L) return null
         return ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -89,24 +121,49 @@ object AppUpdatePolicy {
     ): Boolean {
         if (status == AppUpdateStatus.DOWNLOADING) return true
         if (status != AppUpdateStatus.UPDATE_AVAILABLE) return false
-        val versionCode = availableRelease?.versionCode ?: return false
-        return dismissedVersionCode != versionCode
+        val release = availableRelease ?: return false
+        if (release.mandatory) return true
+        return dismissedVersionCode != release.versionCode
     }
 }
 
+/**
+ * Manages public self-hosted Fen Shop updates (via Firestore app_config/latest_release +
+ * verified HTTPS APK download) with automatic fallback to Firebase App Distribution when
+ * no direct release package is published yet.
+ */
 class AppUpdateManager(private val context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private var releaseListener: ListenerRegistration? = null
 
     private val _state = MutableStateFlow(
         AppUpdateUiState(
             currentVersionName = BuildConfig.VERSION_NAME,
             currentVersionCode = BuildConfig.VERSION_CODE,
             lastCheckedAtMs = prefs.getLong(KEY_LAST_CHECK_MS, 0L),
-            isSdkAvailable = resolveAppDistribution() != null
+            isSdkAvailable = GoogleAuthHelper.isFirebaseReady(appContext)
         )
     )
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
+
+    private fun resolveFirestore(): FirebaseFirestore? {
+        if (!GoogleAuthHelper.isFirebaseReady(appContext)) return null
+        return runCatching {
+            val dbId = appContext.getString(R.string.firestore_database_id)
+            FirebaseFirestore.getInstance(FirebaseApp.getInstance(), dbId)
+        }.onFailure { err ->
+            Log.w(TAG, "Firestore unavailable for public release check", err)
+        }.getOrNull()
+    }
 
     private fun resolveAppDistribution(): FirebaseAppDistribution? {
         if (!GoogleAuthHelper.isFirebaseReady(appContext)) return null
@@ -126,22 +183,83 @@ class AppUpdateManager(private val context: Context) {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    /**
+     * Subscribes to live changes on app_config/latest_release so open apps are notified
+     * immediately when a new build is pushed from GitHub Actions—no invites needed.
+     */
+    fun startObservingReleases() {
+        if (releaseListener != null) return
+        val db = resolveFirestore() ?: return
+        releaseListener = runCatching {
+            db.collection("app_config").document("latest_release")
+                .addSnapshotListener { snap, error ->
+                    if (error != null || snap == null) {
+                        if (error != null) Log.w(TAG, "Release listener error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    val release = parseReleaseSnapshot(snap) ?: return@addSnapshotListener
+                    if (!release.hasValidDirectPackage) return@addSnapshotListener
+                    applyPublicReleaseResult(release, isManual = false)
+                }
+        }.getOrNull()
+    }
+
+    fun stopObservingReleases() {
+        releaseListener?.remove()
+        releaseListener = null
+    }
+
+    private fun applyPublicReleaseResult(release: AvailableAppRelease, isManual: Boolean) {
+        val checkedAt = System.currentTimeMillis()
+        prefs.edit().putLong(KEY_LAST_CHECK_MS, checkedAt).apply()
+        if (AppUpdatePolicy.isNewerRelease(BuildConfig.VERSION_CODE, release.versionCode)) {
+            _state.update {
+                if (it.isUpdating) {
+                    it.copy(availableRelease = release, lastCheckedAtMs = checkedAt)
+                } else {
+                    it.copy(
+                        isSdkAvailable = true,
+                        isChecking = false,
+                        status = AppUpdateStatus.UPDATE_AVAILABLE,
+                        availableRelease = release,
+                        progressPercent = null,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        statusMessage = null,
+                        lastCheckedAtMs = checkedAt
+                    )
+                }
+            }
+            AppUpdateNotifier.notifyIfNewer(appContext, release)
+        } else {
+            _state.update {
+                if (it.isUpdating) it else it.copy(
+                    isSdkAvailable = true,
+                    isChecking = false,
+                    status = AppUpdateStatus.UP_TO_DATE,
+                    availableRelease = null,
+                    progressPercent = null,
+                    downloadedBytes = 0L,
+                    totalBytes = 0L,
+                    statusMessage = if (isManual) appContext.getString(R.string.app_update_msg_up_to_date) else null,
+                    lastCheckedAtMs = checkedAt
+                )
+            }
+        }
+    }
+
     fun checkForUpdates(isManual: Boolean) {
         val current = _state.value
         if (current.isChecking || current.isUpdating) return
 
-        val appDistribution = resolveAppDistribution()
-        if (appDistribution == null) {
+        val db = resolveFirestore()
+        if (db == null && resolveAppDistribution() == null) {
             _state.update {
                 it.copy(
                     isSdkAvailable = false,
                     isChecking = false,
                     status = if (isManual) AppUpdateStatus.FAILED else it.status,
-                    statusMessage = if (isManual) {
-                        appContext.getString(R.string.app_update_msg_unavailable)
-                    } else {
-                        it.statusMessage
-                    }
+                    statusMessage = if (isManual) appContext.getString(R.string.app_update_msg_unavailable) else it.statusMessage
                 )
             }
             return
@@ -172,29 +290,59 @@ class AppUpdateManager(private val context: Context) {
             prefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, nowMs).apply()
         }
 
+        if (db != null) {
+            _state.update {
+                it.copy(
+                    isChecking = true,
+                    isSdkAvailable = true,
+                    status = AppUpdateStatus.CHECKING,
+                    statusMessage = null
+                )
+            }
+            db.collection("app_config").document("latest_release").get()
+                .addOnSuccessListener { snap ->
+                    val release = parseReleaseSnapshot(snap)
+                    if (release != null && release.hasValidDirectPackage) {
+                        applyPublicReleaseResult(release, isManual = isManual)
+                    } else {
+                        checkAppDistributionFallback(isManual = isManual)
+                    }
+                }
+                .addOnFailureListener { err ->
+                    Log.w(TAG, "Public release fetch failed; trying fallback", err)
+                    checkAppDistributionFallback(isManual = isManual)
+                }
+        } else {
+            checkAppDistributionFallback(isManual = isManual)
+        }
+    }
+
+    private fun checkAppDistributionFallback(isManual: Boolean) {
+        val appDistribution = resolveAppDistribution()
+        if (appDistribution == null) {
+            _state.update {
+                it.copy(
+                    isChecking = false,
+                    status = if (isManual) AppUpdateStatus.FAILED else it.status,
+                    statusMessage = if (isManual) appContext.getString(R.string.app_update_msg_generic_failed) else it.statusMessage
+                )
+            }
+            return
+        }
         if (!appDistribution.isTesterSignedIn) {
             if (isManual) {
                 signInAndCheck(appDistribution)
             } else {
                 _state.update {
                     it.copy(
+                        isChecking = false,
                         isSdkAvailable = true,
-                        status = if (it.availableRelease == null) {
-                            AppUpdateStatus.SIGN_IN_REQUIRED
-                        } else {
-                            it.status
-                        },
-                        statusMessage = if (it.availableRelease == null) {
-                            appContext.getString(R.string.app_update_msg_sign_in_prompt)
-                        } else {
-                            it.statusMessage
-                        }
+                        status = if (it.availableRelease == null) AppUpdateStatus.IDLE else it.status
                     )
                 }
             }
             return
         }
-
         fetchNewRelease(appDistribution, isManual)
     }
 
@@ -251,6 +399,7 @@ class AppUpdateManager(private val context: Context) {
                                 lastCheckedAtMs = checkedAt
                             )
                         }
+                        AppUpdateNotifier.notifyIfNewer(appContext, available)
                     } else {
                         _state.update {
                             it.copy(
@@ -260,11 +409,7 @@ class AppUpdateManager(private val context: Context) {
                                 progressPercent = null,
                                 downloadedBytes = 0L,
                                 totalBytes = 0L,
-                                statusMessage = if (isManual) {
-                                    appContext.getString(R.string.app_update_msg_up_to_date)
-                                } else {
-                                    null
-                                },
+                                statusMessage = if (isManual) appContext.getString(R.string.app_update_msg_up_to_date) else null,
                                 lastCheckedAtMs = checkedAt
                             )
                         }
@@ -281,6 +426,33 @@ class AppUpdateManager(private val context: Context) {
     fun startUpdate() {
         val current = _state.value
         if (current.isUpdating || current.isChecking) return
+
+        val release = current.availableRelease
+        if (release != null && release.hasValidDirectPackage) {
+            if (!isOnline()) {
+                _state.update {
+                    it.copy(
+                        status = AppUpdateStatus.OFFLINE,
+                        statusMessage = appContext.getString(R.string.app_update_msg_offline)
+                    )
+                }
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !appContext.packageManager.canRequestPackageInstalls()
+            ) {
+                openUnknownSourcesSettings()
+                _state.update {
+                    it.copy(
+                        status = AppUpdateStatus.UPDATE_AVAILABLE,
+                        statusMessage = appContext.getString(R.string.app_update_msg_allow_unknown_apps)
+                    )
+                }
+                return
+            }
+            downloadAndInstallDirectApk(release)
+            return
+        }
 
         val appDistribution = resolveAppDistribution()
         if (appDistribution == null) {
@@ -315,6 +487,186 @@ class AppUpdateManager(private val context: Context) {
 
         val useCachedUpdate = current.availableRelease != null && appDistribution.isTesterSignedIn
         launchUpdateTask(appDistribution, useCachedUpdate, allowFallback = useCachedUpdate)
+    }
+
+    private fun openUnknownSourcesSettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to open unknown app sources settings", err)
+        }
+    }
+
+    private fun downloadAndInstallDirectApk(release: AvailableAppRelease) {
+        _state.update {
+            it.copy(
+                isUpdating = true,
+                status = AppUpdateStatus.DOWNLOADING,
+                progressPercent = 0,
+                downloadedBytes = 0L,
+                totalBytes = 0L,
+                statusMessage = appContext.getString(R.string.app_update_msg_download_progress, 0)
+            )
+        }
+
+        scope.launch {
+            val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+            val tempFile = File(updatesDir, "fen-shop-update.apk.part")
+            val finalFile = File(updatesDir, "fen-shop-update.apk")
+            if (tempFile.exists()) tempFile.delete()
+
+            try {
+                val request = Request.Builder()
+                    .url(release.downloadUrl.trim())
+                    .header("User-Agent", "FenShop-Android/${BuildConfig.VERSION_NAME}")
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        tempFile.delete()
+                        _state.update {
+                            it.copy(
+                                isUpdating = false,
+                                status = AppUpdateStatus.FAILED,
+                                progressPercent = null,
+                                statusMessage = appContext.getString(R.string.app_update_msg_link_unavailable)
+                            )
+                        }
+                        return@launch
+                    }
+                    val body = response.body ?: throw IllegalStateException("Empty update response")
+                    val total = body.contentLength()
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var downloaded = 0L
+                    var lastPercent = -1
+
+                    body.byteStream().use { input ->
+                        tempFile.outputStream().use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded += read
+                                val pct = AppUpdatePolicy.calculateProgressPercent(downloaded, total)
+                                if (pct != null && pct != lastPercent) {
+                                    lastPercent = pct
+                                    _state.update {
+                                        it.copy(
+                                            isUpdating = true,
+                                            status = AppUpdateStatus.DOWNLOADING,
+                                            downloadedBytes = downloaded,
+                                            totalBytes = total,
+                                            progressPercent = pct,
+                                            statusMessage = appContext.getString(R.string.app_update_msg_download_progress, pct)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    _state.update {
+                        it.copy(
+                            progressPercent = 100,
+                            statusMessage = appContext.getString(R.string.app_update_msg_verifying)
+                        )
+                    }
+
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha256.equals(release.sha256.trim(), ignoreCase = true)) {
+                        tempFile.delete()
+                        Log.e(TAG, "SHA-256 mismatch for update APK")
+                        _state.update {
+                            it.copy(
+                                isUpdating = false,
+                                status = AppUpdateStatus.FAILED,
+                                progressPercent = null,
+                                statusMessage = appContext.getString(R.string.app_update_msg_integrity_failed)
+                            )
+                        }
+                        return@launch
+                    }
+
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!tempFile.renameTo(finalFile)) {
+                        tempFile.copyTo(finalFile, overwrite = true)
+                        tempFile.delete()
+                    }
+
+                    // Validate package ID and versionCode before launching system installer
+                    val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        appContext.packageManager.getPackageArchiveInfo(
+                            finalFile.absolutePath,
+                            PackageManager.PackageInfoFlags.of(0)
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        appContext.packageManager.getPackageArchiveInfo(finalFile.absolutePath, 0)
+                    }
+                    val archiveVersionCode = if (pkgInfo != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        pkgInfo.longVersionCode
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pkgInfo?.versionCode?.toLong() ?: -1L
+                    }
+                    if (pkgInfo == null ||
+                        pkgInfo.packageName != appContext.packageName ||
+                        archiveVersionCode != release.versionCode
+                    ) {
+                        finalFile.delete()
+                        Log.e(TAG, "Update APK metadata mismatch: pkg=${pkgInfo?.packageName}, vc=$archiveVersionCode")
+                        _state.update {
+                            it.copy(
+                                isUpdating = false,
+                                status = AppUpdateStatus.FAILED,
+                                progressPercent = null,
+                                statusMessage = appContext.getString(R.string.app_update_msg_integrity_failed)
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val apkUri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        finalFile
+                    )
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appContext.startActivity(installIntent)
+                    _state.update {
+                        it.copy(
+                            isUpdating = false,
+                            status = AppUpdateStatus.DOWNLOADED,
+                            progressPercent = 100,
+                            statusMessage = appContext.getString(R.string.app_update_msg_downloaded)
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                tempFile.delete()
+                Log.w(TAG, "Direct APK update failed", e)
+                _state.update {
+                    it.copy(
+                        isUpdating = false,
+                        status = AppUpdateStatus.FAILED,
+                        progressPercent = null,
+                        statusMessage = appContext.getString(R.string.app_update_msg_download_failed)
+                    )
+                }
+            }
+        }
     }
 
     private fun launchUpdateTask(
@@ -463,7 +815,7 @@ class AppUpdateManager(private val context: Context) {
     }
 
     private fun handleFailure(error: Throwable, isManual: Boolean, isAuthFlow: Boolean) {
-        Log.w(TAG, "App Distribution update operation failed (manual=$isManual, auth=$isAuthFlow)", error)
+        Log.w(TAG, "App update operation failed (manual=$isManual, auth=$isAuthFlow)", error)
         if (!isManual && error !is FirebaseAppDistributionException) {
             _state.update { it.copy(isChecking = false, isUpdating = false) }
             return
@@ -516,8 +868,9 @@ class AppUpdateManager(private val context: Context) {
     }
 
     fun dismissBanner() {
-        val currentVersion = _state.value.availableRelease?.versionCode ?: return
-        _state.update { it.copy(dismissedVersionCode = currentVersion) }
+        val current = _state.value.availableRelease ?: return
+        if (current.mandatory) return
+        _state.update { it.copy(dismissedVersionCode = current.versionCode) }
     }
 
     companion object {
@@ -525,5 +878,20 @@ class AppUpdateManager(private val context: Context) {
         private const val PREFS_NAME = "fenshop_app_updates"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+
+        fun parseReleaseSnapshot(snap: DocumentSnapshot?): AvailableAppRelease? {
+            if (snap == null || !snap.exists()) return null
+            val versionCode = snap.getLong("versionCode") ?: return null
+            val versionName = snap.getString("versionName").orEmpty().trim()
+            if (versionCode <= 0L || versionName.isBlank()) return null
+            return AvailableAppRelease(
+                displayVersion = versionName,
+                versionCode = versionCode,
+                releaseNotes = snap.getString("releaseNotes").orEmpty().trim(),
+                downloadUrl = snap.getString("downloadUrl").orEmpty().trim(),
+                sha256 = snap.getString("sha256").orEmpty().trim(),
+                mandatory = snap.getBoolean("mandatory") ?: false
+            )
+        }
     }
 }
