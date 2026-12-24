@@ -51,7 +51,13 @@ data class ShopSettings(
     val onboardingCompleted: Boolean = false,
     val referredByAgentId: String = "",
     val referredByAgentCode: String = "",
-    val referredByAgentName: String = ""
+    val referredByAgentName: String = "",
+    val enabledModulesOverride: List<String> = emptyList(),
+    val disabledModulesOverride: List<String> = emptyList(),
+    val serviceChargeBps: Int = 0,
+    val activeTerminalLabel: String = "Terminal 1",
+    val customAttributesConfig: List<String> = emptyList(),
+    val regulatoryNotes: String = ""
 )
 
 data class PasswordStrengthResult(

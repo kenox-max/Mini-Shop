@@ -30,6 +30,8 @@ import com.example.core.backup.GoogleDriveBackupClient
 import com.example.core.backup.GoogleDriveBackupScheduler
 import com.example.core.backup.GoogleDriveBackupSyncRunner
 import com.example.core.category.BusinessCategoryProfile
+import com.example.core.category.BusinessModuleId
+import com.example.core.category.BusinessModuleRegistry
 import com.example.core.category.CategoryProfileRegistry
 import com.example.core.category.ExpiryStatus
 import com.example.core.export.ReceiptAndReportExporter
@@ -70,17 +72,32 @@ import com.example.data.local.CustomerEntity
 import com.example.data.local.CustomerStatement
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.MeasurementUnitEntity
+import com.example.data.local.CashierShiftEntity
+import com.example.data.local.FoodWasteLogEntity
+import com.example.data.local.KitchenOrderEntity
 import com.example.data.local.MiniShopDatabase
 import com.example.data.local.MiniShopRepository
+import com.example.data.local.ModuleBusinessRules
+import com.example.data.local.ModuleDashboardCounters
+import com.example.data.local.ModuleOperationsRepository
+import com.example.data.local.PatientProfileEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentLeg
 import com.example.data.local.PendingReconciliationItem
+import com.example.data.local.PrescriptionRecordEntity
+import com.example.data.local.ProductBatchEntity
 import com.example.data.local.ProductEntity
+import com.example.data.local.ProductVariantEntity
+import com.example.data.local.PromotionRuleEntity
 import com.example.data.local.PurchaseItemEntity
 import com.example.data.local.PurchaseOrderDraftItem
 import com.example.data.local.PurchaseOrderEntity
+import com.example.data.local.RecipeIngredientEntity
+import com.example.data.local.RepairOrderEntity
 import com.example.data.local.ReportSnapshot
+import com.example.data.local.RestaurantTableEntity
 import com.example.data.local.SaleEntity
+import com.example.data.local.SerialUnitEntity
 import com.example.data.local.ShopTypeEntity
 import com.example.data.local.ShopUserEntity
 import com.example.data.local.StockMovementEntity
@@ -93,6 +110,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -144,6 +162,7 @@ data class CartLine(
 class MiniShopViewModel(application: Application) : AndroidViewModel(application) {
     private val db = MiniShopDatabase.getInstance(application)
     val repository = MiniShopRepository(db)
+    val moduleRepository = ModuleOperationsRepository(db)
     val securityService = OwnerSecurityService(application)
     val licenseService = LicenseService(application)
     val backupService = BackupService(application)
@@ -270,6 +289,86 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             SharingStarted.Eagerly,
             CategoryProfileRegistry.resolve(_shopSettings.value.shopType)
         )
+
+    val enabledModules: StateFlow<Set<BusinessModuleId>> = combine(
+        activeCategoryProfile,
+        _shopSettings
+    ) { profile, settings ->
+        BusinessModuleRegistry.resolveEnabledModules(
+            profile = profile,
+            enabledOverrides = settings.enabledModulesOverride,
+            disabledOverrides = settings.disabledModulesOverride
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        BusinessModuleRegistry.resolveEnabledModules(
+            profile = activeCategoryProfile.value,
+            enabledOverrides = _shopSettings.value.enabledModulesOverride,
+            disabledOverrides = _shopSettings.value.disabledModulesOverride
+        )
+    )
+
+    val batches: StateFlow<List<ProductBatchEntity>> = moduleRepository.batches
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val variants: StateFlow<List<ProductVariantEntity>> = moduleRepository.variants
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val serialUnits: StateFlow<List<SerialUnitEntity>> = moduleRepository.serialUnits
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val repairOrders: StateFlow<List<RepairOrderEntity>> = moduleRepository.repairOrders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val patients: StateFlow<List<PatientProfileEntity>> = moduleRepository.patients
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val prescriptions: StateFlow<List<PrescriptionRecordEntity>> = moduleRepository.prescriptions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val tables: StateFlow<List<RestaurantTableEntity>> = moduleRepository.tables
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val kitchenOrders: StateFlow<List<KitchenOrderEntity>> = moduleRepository.kitchenOrders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recipes: StateFlow<List<RecipeIngredientEntity>> = moduleRepository.recipes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val foodWasteLogs: StateFlow<List<FoodWasteLogEntity>> = moduleRepository.foodWasteLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val shifts: StateFlow<List<CashierShiftEntity>> = moduleRepository.shifts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val promotions: StateFlow<List<PromotionRuleEntity>> = moduleRepository.promotions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val moduleCounters: StateFlow<ModuleDashboardCounters> = combine(
+        combine(batches, prescriptions, variants) { b, rx, v -> Triple(b, rx, v) },
+        combine(serialUnits, repairOrders) { s, r -> s to r },
+        combine(tables, kitchenOrders, foodWasteLogs) { t, o, w -> Triple(t, o, w) },
+        combine(shifts, promotions) { sh, pr -> sh to pr }
+    ) { (b, rx, v), (s, r), (t, o, w), (sh, pr) ->
+        val now = System.currentTimeMillis()
+        val soonCutoff = now + 30L * 86_400_000L
+        val todayStart = startOfDayMillis(now)
+        ModuleDashboardCounters(
+            batchExpiredCount = b.count { ModuleBusinessRules.isBatchExpired(it.expiryDateMs, now) && it.quantityMilli > 0L },
+            batchExpiringSoonCount = b.count {
+                val exp = it.expiryDateMs ?: 0L
+                exp > now && exp <= soonCutoff && it.quantityMilli > 0L && it.recallStatus == "ACTIVE"
+            },
+            batchRecalledCount = b.count { it.recallStatus != "ACTIVE" },
+            pendingRxCount = rx.count { it.status == "PENDING_REVIEW" },
+            controlledRxCount = rx.count { it.isControlled },
+            variantCount = v.count { it.isActive },
+            lowStockVariantCount = v.count { it.isActive && it.stockQtyMilli <= 5000L },
+            serialInStockCount = s.count { it.status == "IN_STOCK" },
+            warrantyExpiringSoonCount = s.count {
+                val end = it.warrantyEndMs ?: 0L
+                end > now && end <= soonCutoff && it.status == "SOLD"
+            },
+            openRepairCount = r.count { it.status != "DELIVERED" },
+            occupiedTableCount = t.count { it.status == "OCCUPIED" },
+            totalTableCount = t.size,
+            pendingKitchenCount = o.count { it.status == "PENDING" || it.status == "PREPARING" },
+            activeOrderCount = o.count { it.status !in setOf("SERVED", "CANCELLED") },
+            wasteTodayCents = w.filter { it.createdAt >= todayStart }.sumOf { it.estimatedCostCents },
+            openShiftCount = sh.count { it.status == "OPEN" },
+            activePromoCount = pr.count { it.isActive }
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ModuleDashboardCounters())
 
     private val _licenseState = MutableStateFlow(licenseService.getCurrentState())
     val licenseState: StateFlow<LicenseVerificationState> = _licenseState.asStateFlow()
@@ -2407,6 +2506,211 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.deleteSupportTicket(id)
         }
+    }
+
+    // --- Universal Category Module Operations ---
+    private fun currentActorRoleName(): String = _currentRole.value.name
+
+    fun saveBatch(batch: ProductBatchEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveBatch(batch, currentActorRoleName())
+        }
+    }
+
+    fun deleteBatch(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteBatch(id, currentActorRoleName())
+        }
+    }
+
+    fun saveVariant(variant: ProductVariantEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveVariant(variant, currentActorRoleName())
+        }
+    }
+
+    fun deleteVariant(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteVariant(id, currentActorRoleName())
+        }
+    }
+
+    fun saveSerialUnit(unit: SerialUnitEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveSerialUnit(unit, currentActorRoleName())
+        }
+    }
+
+    fun deleteSerialUnit(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteSerialUnit(id, currentActorRoleName())
+        }
+    }
+
+    fun saveRepairOrder(order: RepairOrderEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveRepairOrder(order, currentActorRoleName())
+        }
+    }
+
+    fun deleteRepairOrder(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteRepairOrder(id, currentActorRoleName())
+        }
+    }
+
+    fun savePatient(patient: PatientProfileEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.savePatient(patient, currentActorRoleName())
+        }
+    }
+
+    fun deletePatient(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deletePatient(id, currentActorRoleName())
+        }
+    }
+
+    fun savePrescription(rx: PrescriptionRecordEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.savePrescription(rx, currentActorRoleName())
+        }
+    }
+
+    fun transitionPrescriptionStatus(rx: PrescriptionRecordEntity, nextStatus: String, notes: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val requiresAuth = activeCategoryProfile.value.rules.requiresProfessionalAuthForRx
+            val reviewer = _shopSettings.value.ownerName.ifBlank { currentActorRoleName() }
+            val result = moduleRepository.transitionPrescriptionStatus(
+                rx = rx,
+                nextStatus = nextStatus,
+                actorRole = currentActorRoleName(),
+                reviewerName = reviewer,
+                reviewNotes = notes,
+                requiresProfessionalAuth = requiresAuth
+            )
+            withContext(Dispatchers.Main) {
+                result.onSuccess {
+                    _statusMessage.value = "Rx ${rx.rxNumber} updated to $nextStatus"
+                }.onFailure { err ->
+                    _statusMessage.value = err.message ?: "Unable to update prescription"
+                }
+            }
+        }
+    }
+
+    fun saveTable(table: RestaurantTableEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveTable(table, currentActorRoleName())
+        }
+    }
+
+    fun deleteTable(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteTable(id, currentActorRoleName())
+        }
+    }
+
+    fun saveKitchenOrder(order: KitchenOrderEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.createOrUpdateKitchenOrder(order, currentActorRoleName())
+        }
+    }
+
+    fun advanceKitchenOrderStatus(order: KitchenOrderEntity, nextStatus: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.advanceKitchenOrderStatus(order, nextStatus, currentActorRoleName())
+        }
+    }
+
+    fun saveRecipe(recipe: RecipeIngredientEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveRecipe(recipe, currentActorRoleName())
+        }
+    }
+
+    fun deleteRecipe(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteRecipe(id, currentActorRoleName())
+        }
+    }
+
+    fun consumeIngredientsForDish(menuProductId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.consumeIngredientsForDish(menuProductId, 1000L, currentActorRoleName())
+            withContext(Dispatchers.Main) {
+                _statusMessage.value = "Ingredients deducted for 1 serving"
+            }
+        }
+    }
+
+    fun recordFoodWaste(log: FoodWasteLogEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.recordFoodWaste(log, currentActorRoleName())
+            withContext(Dispatchers.Main) {
+                _statusMessage.value = "Waste logged"
+            }
+        }
+    }
+
+    fun deleteFoodWaste(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deleteFoodWaste(id, currentActorRoleName())
+        }
+    }
+
+    fun saveShift(shift: CashierShiftEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.saveShift(shift, currentActorRoleName())
+        }
+    }
+
+    fun savePromotion(promo: PromotionRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.savePromotion(promo, currentActorRoleName())
+        }
+    }
+
+    fun deletePromotion(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            moduleRepository.deletePromotion(id, currentActorRoleName())
+        }
+    }
+
+    fun toggleBusinessModule(moduleId: BusinessModuleId, enabled: Boolean) {
+        val current = _shopSettings.value
+        val enabledSet = current.enabledModulesOverride.toMutableSet()
+        val disabledSet = current.disabledModulesOverride.toMutableSet()
+        if (enabled) {
+            enabledSet.add(moduleId.key)
+            disabledSet.remove(moduleId.key)
+        } else {
+            enabledSet.remove(moduleId.key)
+            disabledSet.add(moduleId.key)
+        }
+        saveShopSettings(
+            current.copy(
+                enabledModulesOverride = enabledSet.toList().sorted(),
+                disabledModulesOverride = disabledSet.toList().sorted()
+            )
+        )
+    }
+
+    fun saveModuleConfig(
+        serviceChargeBps: Int,
+        terminalLabel: String,
+        regulatoryNotes: String,
+        customAttributes: List<String>
+    ) {
+        val current = _shopSettings.value
+        saveShopSettings(
+            current.copy(
+                serviceChargeBps = serviceChargeBps,
+                activeTerminalLabel = terminalLabel,
+                regulatoryNotes = regulatoryNotes,
+                customAttributesConfig = customAttributes
+            )
+        )
     }
 
     companion object {

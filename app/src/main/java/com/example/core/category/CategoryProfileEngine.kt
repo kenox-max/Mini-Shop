@@ -70,7 +70,13 @@ data class CategoryRules(
     val tracksBatchNumber: Boolean = false,
     val supportsFlexibleQuantity: Boolean = true,
     val supportsPortionLabel: Boolean = false,
-    val defaultLowStockThreshold: Int = 5
+    val defaultLowStockThreshold: Int = 5,
+    val fefoEnabled: Boolean = false,
+    val requiresProfessionalAuthForRx: Boolean = false,
+    val patientPrivacyMaskDefault: Boolean = false,
+    val controlledLedgerEnabled: Boolean = false,
+    val supportsServiceCharge: Boolean = false,
+    val defaultServiceChargeBps: Int = 0
 )
 
 @Serializable
@@ -84,7 +90,10 @@ data class BusinessCategoryProfile(
     val terms: CategoryTerms,
     val rules: CategoryRules,
     val fields: List<CategoryFieldSpec> = emptyList(),
-    val sampleHighlights: List<String> = emptyList()
+    val sampleHighlights: List<String> = emptyList(),
+    val defaultEnabledModules: List<String> = emptyList(),
+    val availableOptionalModules: List<String> = emptyList(),
+    val dashboardWidgets: List<String> = emptyList()
 )
 
 enum class ExpiryStatus {
@@ -142,9 +151,21 @@ object CategoryProfileRegistry {
             tracksBatchNumber = true,
             supportsFlexibleQuantity = true,
             supportsPortionLabel = false,
-            defaultLowStockThreshold = 10
+            defaultLowStockThreshold = 10,
+            fefoEnabled = true,
+            requiresProfessionalAuthForRx = true,
+            patientPrivacyMaskDefault = true,
+            controlledLedgerEnabled = true
         ),
         fields = listOf(
+            CategoryFieldSpec(
+                key = "genericName",
+                label = LocalizedLabel("Generic Name", "አጠቃላይ ስም", "Maqaa Waliigalaa"),
+                placeholder = LocalizedLabel("e.g. Amoxicillin Trihydrate"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = true,
+                showInPos = false
+            ),
             CategoryFieldSpec(
                 key = "dosage",
                 label = LocalizedLabel("Dosage Form", "የመድሃኒት ዓይነት", "Bifa Qorichaa"),
@@ -179,20 +200,46 @@ object CategoryProfileRegistry {
                 showInPos = false
             ),
             CategoryFieldSpec(
+                key = "packaging",
+                label = LocalizedLabel("Packaging", "ማሸጊያ", "Saamsaa"),
+                placeholder = LocalizedLabel("e.g. 10x10 blister box"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = false,
+                showInPos = false
+            ),
+            CategoryFieldSpec(
+                key = "storage",
+                label = LocalizedLabel("Storage", "አቀማመጥ", "Kuusaa"),
+                inputType = CategoryFieldInputType.SELECT,
+                showInCard = false,
+                showInPos = false,
+                options = listOf("Room Temp (<25°C)", "Cool & Dry", "Refrigerated (2-8°C)", "Protected from Light")
+            ),
+            CategoryFieldSpec(
                 key = "prescriptionRequired",
                 label = LocalizedLabel("Prescription Required (Rx)", "የዶክተር ትዕዛዝ ያስፈልጋል (Rx)", "Ajaja Hakiimaa Barbaachisa (Rx)"),
                 inputType = CategoryFieldInputType.BOOLEAN,
                 showInCard = true,
                 showInPos = true
+            ),
+            CategoryFieldSpec(
+                key = "controlledSubstance",
+                label = LocalizedLabel("Controlled Medicine", "ቁጥጥር የሚደረግበት መድሃኒት", "Qoricha To'atamu"),
+                inputType = CategoryFieldInputType.BOOLEAN,
+                showInCard = true,
+                showInPos = true
             )
         ),
-        sampleHighlights = listOf("Dosage & Strength", "Batch & Expiry", "Blocks Expired Sales")
+        sampleHighlights = listOf("FEFO Batches", "Rx & Dispensing", "Blocks Expired Sales"),
+        defaultEnabledModules = listOf("batch_fefo", "pharmacy_rx"),
+        availableOptionalModules = listOf("cashier_shifts"),
+        dashboardWidgets = listOf("PHARMACY_OPERATIONS_CARD", "EXPIRY_ALERT_BANNER")
     )
 
     val groceryProfile = BusinessCategoryProfile(
         profileId = "grocery",
         displayName = LocalizedLabel("Grocery", "ግሮሰሪ", "Giroosarii"),
-        aliases = listOf("grocery", "supermarket", "mini market", "minimarket", "market", "food store", "spices"),
+        aliases = listOf("grocery", "mini market", "minimarket", "market", "food store", "spices"),
         preferredUnitIds = listOf("kilogram", "gram", "liter", "milliliter", "piece", "bag", "carton", "bottle", "tin"),
         defaultSellingUnitId = "kilogram",
         defaultPurchaseUnitId = "bag",
@@ -256,7 +303,10 @@ object CategoryProfileRegistry {
                 options = listOf("Dry Shelf", "Refrigerated", "Frozen", "Cool & Dark")
             )
         ),
-        sampleHighlights = listOf("Kg / Gram / Liter", "Flexible Weights", "Expiry Reminders")
+        sampleHighlights = listOf("Kg / Gram / Liter", "Flexible Weights", "Expiry Reminders"),
+        defaultEnabledModules = listOf("batch_fefo"),
+        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
     )
 
     val electronicsProfile = BusinessCategoryProfile(
@@ -334,7 +384,10 @@ object CategoryProfileRegistry {
                 options = listOf("Brand New", "Open Box", "Refurbished", "Used")
             )
         ),
-        sampleHighlights = listOf("Brand & Model", "Serial / IMEI Tracking", "Warranty Months")
+        sampleHighlights = listOf("Serial / IMEI Tracking", "Warranty Dates", "Repairs & Service"),
+        defaultEnabledModules = listOf("serial_warranty", "repair_service", "product_variants"),
+        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        dashboardWidgets = listOf("ELECTRONICS_OPERATIONS_CARD")
     )
 
     val clothingProfile = BusinessCategoryProfile(
@@ -404,6 +457,22 @@ object CategoryProfileRegistry {
                 showInPos = false
             ),
             CategoryFieldSpec(
+                key = "brand",
+                label = LocalizedLabel("Brand", "ብራንድ", "Biraandii"),
+                placeholder = LocalizedLabel("e.g. Nike, Zara, Local"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = false,
+                showInPos = false
+            ),
+            CategoryFieldSpec(
+                key = "season",
+                label = LocalizedLabel("Season / Collection", "ወቅት / ስብስብ", "Waqtii / Tuuta"),
+                placeholder = LocalizedLabel("e.g. Summer 2026"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = false,
+                showInPos = false
+            ),
+            CategoryFieldSpec(
                 key = "gender",
                 label = LocalizedLabel("Audience", "ለማን", "Koorniyaa"),
                 inputType = CategoryFieldInputType.SELECT,
@@ -412,7 +481,10 @@ object CategoryProfileRegistry {
                 options = listOf("Unisex", "Women", "Men", "Kids")
             )
         ),
-        sampleHighlights = listOf("Size & Color", "Material Details", "Piece / Pair / Dozen")
+        sampleHighlights = listOf("Size & Color Variants", "SKU & Barcode", "Seasonal Collections"),
+        defaultEnabledModules = listOf("product_variants"),
+        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        dashboardWidgets = listOf("VARIANTS_OVERVIEW_CARD")
     )
 
     val restaurantProfile = BusinessCategoryProfile(
@@ -454,7 +526,9 @@ object CategoryProfileRegistry {
             tracksBatchNumber = false,
             supportsFlexibleQuantity = true,
             supportsPortionLabel = true,
-            defaultLowStockThreshold = 6
+            defaultLowStockThreshold = 6,
+            supportsServiceCharge = true,
+            defaultServiceChargeBps = 1000
         ),
         fields = listOf(
             CategoryFieldSpec(
@@ -482,7 +556,10 @@ object CategoryProfileRegistry {
                 options = listOf("Regular", "Fasting / Vegan", "Vegetarian", "Halal", "Spicy", "Beverage")
             )
         ),
-        sampleHighlights = listOf("Menu & Portions", "Prep Time & Dietary", "Freshness Tracking")
+        sampleHighlights = listOf("Tables & Kitchen Board", "Recipes & Waste", "Dine-in & Takeaway"),
+        defaultEnabledModules = listOf("restaurant_tables_orders", "recipes_waste"),
+        availableOptionalModules = listOf("cashier_shifts", "promotions"),
+        dashboardWidgets = listOf("RESTAURANT_OPERATIONS_CARD", "EXPIRY_ALERT_BANNER")
     )
 
     val cosmeticsProfile = BusinessCategoryProfile(
@@ -552,7 +629,10 @@ object CategoryProfileRegistry {
                 options = listOf("All Types", "Dry", "Oily", "Combination", "Sensitive")
             )
         ),
-        sampleHighlights = listOf("Shade & Skin Type", "Batch & Expiry", "Bottle / ml Units")
+        sampleHighlights = listOf("Shade & Skin Type", "Batch & Expiry", "Variant Tracking"),
+        defaultEnabledModules = listOf("product_variants", "batch_fefo"),
+        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        dashboardWidgets = listOf("VARIANTS_OVERVIEW_CARD", "EXPIRY_ALERT_BANNER")
     )
 
     val hardwareProfile = BusinessCategoryProfile(
@@ -622,13 +702,174 @@ object CategoryProfileRegistry {
                 showInPos = false
             )
         ),
-        sampleHighlights = listOf("Meter / Kg / Roll", "Size & Grade", "Bulk Unit Conversion")
+        sampleHighlights = listOf("Meter / Kg / Roll", "Bulk & Partial Sales", "Project Sales"),
+        defaultEnabledModules = listOf("project_sales"),
+        availableOptionalModules = listOf("product_variants", "cashier_shifts"),
+        dashboardWidgets = listOf("HARDWARE_PROJECTS_CARD")
+    )
+
+    val supermarketProfile = BusinessCategoryProfile(
+        profileId = "supermarket",
+        displayName = LocalizedLabel("Supermarket", "ሱፐርማርኬት", "Suparmaarkeetii"),
+        aliases = listOf("supermarket", "hypermarket", "mega store", "department store"),
+        preferredUnitIds = listOf("piece", "kilogram", "gram", "liter", "milliliter", "carton", "package", "box", "bottle"),
+        defaultSellingUnitId = "piece",
+        defaultPurchaseUnitId = "carton",
+        terms = CategoryTerms(
+            itemsPlural = LocalizedLabel("SKUs & Products", "እቃዎች እና SKU", "Meeshaalee fi SKU"),
+            itemSingular = LocalizedLabel("Product", "እቃ", "Meeshaa"),
+            addItem = LocalizedLabel("Add Product", "እቃ ጨምር", "Meeshaa Dabali"),
+            itemName = LocalizedLabel("Product Name", "የእቃው ስም", "Maqaa Meeshaa"),
+            soldToday = LocalizedLabel("Units Sold Today", "ዛሬ የተሸጡ እቃዎች", "Meeshaa Har'a Gurgurame"),
+            activeItems = LocalizedLabel("Active SKUs", "ያሉ SKU ዎች", "SKU Jiran"),
+            lowStockAlert = LocalizedLabel("Low Department Stock", "እቃ እያለቀ ነው", "Meeshaan Xiqqaate"),
+            expiringAlert = LocalizedLabel("Near Expiry", "ጊዜው ሊያልቅ ነው", "Yeroon Irra Darbuuf"),
+            expiredLabel = LocalizedLabel("Expired", "ጊዜው ያለፈበት", "Yeroon Irra Darbe"),
+            inventoryTitle = LocalizedLabel("Supermarket Stock", "የሱፐርማርኬት ክምችት", "Kuusaa Suparmaarkeetii"),
+            posTitle = LocalizedLabel("Express Checkout", "ፈጣን ካሸር", "Gurgurtaa Saffisaa"),
+            emptyCatalogTitle = LocalizedLabel("No supermarket items yet", "ምንም እቃ አልተመዘገበም", "Meeshaan hin galmoofne"),
+            emptyCatalogSubtitle = LocalizedLabel(
+                "Register barcoded products by department with batch expiry and cashier shift reconciliation.",
+                "ባርኮድ ያላቸው እቃዎችን በክፍል፣ ባች እና ሺፍት ማስታረቂያ ያስተዳድሩ።",
+                "Meeshaalee baarkoodii qaban kutaa, baachii fi shiftii waliin bulchi."
+            ),
+            expiryLabel = LocalizedLabel("Expiry Date", "የአገልግሎት ጊዜ", "Guyyaa Dhumaa"),
+            batchLabel = LocalizedLabel("Batch / Lot", "ባች ቁጥር", "Lakkoofsa Baachii"),
+            categoryGroupLabel = LocalizedLabel("Department", "ክፍል", "Kutaa"),
+            searchItemsHint = LocalizedLabel("Scan barcode or search SKU...", "ባርኮድ ወይም SKU ይፈልጉ...", "Baarkoodii ykn SKU barbaadi..."),
+            stockTabShort = LocalizedLabel("Catalog", "ክምችት", "Kuusaa"),
+            posTabShort = LocalizedLabel("Checkout", "ካሸር", "Kashiyara")
+        ),
+        rules = CategoryRules(
+            tracksExpiry = true,
+            warnsBeforeExpiryDays = 21,
+            blockExpiredSale = false,
+            tracksBatchNumber = true,
+            supportsFlexibleQuantity = true,
+            supportsPortionLabel = true,
+            defaultLowStockThreshold = 12,
+            fefoEnabled = true
+        ),
+        fields = listOf(
+            CategoryFieldSpec(
+                key = "department",
+                label = LocalizedLabel("Department", "ክፍል", "Kutaa"),
+                inputType = CategoryFieldInputType.SELECT,
+                showInCard = true,
+                showInPos = true,
+                options = listOf("Fresh Produce", "Dairy & Cold", "Beverages", "Dry Goods", "Bakery", "Household", "Personal Care")
+            ),
+            CategoryFieldSpec(
+                key = "brand",
+                label = LocalizedLabel("Brand", "ብራንድ", "Biraandii"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = true,
+                showInPos = false
+            )
+        ),
+        sampleHighlights = listOf("Multi-Terminal Shifts", "Promotions & Discounts", "Batch & FEFO"),
+        defaultEnabledModules = listOf("batch_fefo", "cashier_shifts", "promotions"),
+        availableOptionalModules = listOf("product_variants"),
+        dashboardWidgets = listOf("SHIFTS_PROMOS_CARD", "EXPIRY_ALERT_BANNER")
+    )
+
+    val bookshopProfile = BusinessCategoryProfile(
+        profileId = "bookshop",
+        displayName = LocalizedLabel("Bookshop / Stationery", "መጽሃፍ ቤት / ስቴሽነሪ", "Mana Kitaabaa"),
+        aliases = listOf("bookshop", "bookstore", "book shop", "stationery", "books", "library", "school supplies"),
+        preferredUnitIds = listOf("piece", "package", "box", "dozen", "roll"),
+        defaultSellingUnitId = "piece",
+        defaultPurchaseUnitId = "dozen",
+        terms = CategoryTerms(
+            itemsPlural = LocalizedLabel("Books & Stationery", "መጽሃፍት እና ስቴሽነሪ", "Kitaabotaa fi Isteeshinarii"),
+            itemSingular = LocalizedLabel("Title / Item", "መጽሃፍ / እቃ", "Kitaaba / Meeshaa"),
+            addItem = LocalizedLabel("Add Book / Item", "መጽሃፍ / እቃ ጨምር", "Kitaaba Dabali"),
+            itemName = LocalizedLabel("Title / Item Name", "የመጽሃፍ / እቃ ስም", "Mata Duree Kitaabaa"),
+            soldToday = LocalizedLabel("Items Sold Today", "ዛሬ የተሸጡ", "Har'a Gurgurame"),
+            activeItems = LocalizedLabel("Active Titles", "ያሉ እቃዎች", "Kitaabota Jiran"),
+            lowStockAlert = LocalizedLabel("Low Stock", "እያለቀ ነው", "Xiqqaachaa Jira"),
+            expiringAlert = LocalizedLabel("Stock Alerts", "ማስጠንቀቂያ", "Akeekkachiisa"),
+            expiredLabel = LocalizedLabel("Outdated Ed.", "ያረጀ እትም", "Maxxansa Moofaa"),
+            inventoryTitle = LocalizedLabel("Books & Supplies", "የመጽሃፍት ክምችት", "Kuusaa Kitaabaa"),
+            posTitle = LocalizedLabel("Bookshop POS", "የመጽሃፍ ቤት ሽያጭ", "Gurgurtaa Mana Kitaabaa"),
+            emptyCatalogTitle = LocalizedLabel("Your shelves are empty", "መደርደሪያዎ ባዶ ነው", "Kuusaan keessan duwwaa dha"),
+            emptyCatalogSubtitle = LocalizedLabel(
+                "Add books with ISBN, author, publisher, edition, and stationery bundles.",
+                "መጽሃፍትን ከISBN፣ ደራሲ፣ አሳታሚ እና የትምህርት ዕቃ ስብስብ ጋር ያክሉ።",
+                "Kitaabota ISBN, barreessaa, maxxansaa fi tuuta barumsaa waliin dabali."
+            ),
+            expiryLabel = LocalizedLabel("Academic Year", "የትምህርት ዘመን", "Bara Barumsaa"),
+            batchLabel = LocalizedLabel("ISBN / Edition", "ISBN / እትም", "ISBN / Maxxansa"),
+            categoryGroupLabel = LocalizedLabel("Subject / Category", "ትምህርት / ምድብ", "Gosa Barumsaa"),
+            searchItemsHint = LocalizedLabel("Search title, ISBN, author...", "ርዕስ፣ ISBN ወይም ደራሲ ይፈልጉ...", "Kitaaba, ISBN, barreessaa barbaadi..."),
+            stockTabShort = LocalizedLabel("Books", "መጽሃፍ", "Kitaaba"),
+            posTabShort = LocalizedLabel("Sell", "ሽያጭ", "Gurguri")
+        ),
+        rules = CategoryRules(
+            tracksExpiry = false,
+            warnsBeforeExpiryDays = 30,
+            blockExpiredSale = false,
+            tracksBatchNumber = true,
+            supportsFlexibleQuantity = false,
+            supportsPortionLabel = false,
+            defaultLowStockThreshold = 5
+        ),
+        fields = listOf(
+            CategoryFieldSpec(
+                key = "isbn",
+                label = LocalizedLabel("ISBN", "ISBN", "ISBN"),
+                placeholder = LocalizedLabel("e.g. 978-99944-0-000-0"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = true,
+                showInPos = true
+            ),
+            CategoryFieldSpec(
+                key = "author",
+                label = LocalizedLabel("Author", "ደራሲ", "Barreessaa"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = true,
+                showInPos = false
+            ),
+            CategoryFieldSpec(
+                key = "publisher",
+                label = LocalizedLabel("Publisher", "አሳታሚ", "Maxxansaa"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = false,
+                showInPos = false
+            ),
+            CategoryFieldSpec(
+                key = "edition",
+                label = LocalizedLabel("Edition / Year", "እትም / ዓመት", "Maxxansa / Bara"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = false,
+                showInPos = false
+            ),
+            CategoryFieldSpec(
+                key = "academicLevel",
+                label = LocalizedLabel("Academic Level", "የትምህርት ደረጃ", "Sadarkaa Barumsaa"),
+                inputType = CategoryFieldInputType.SELECT,
+                showInCard = true,
+                showInPos = false,
+                options = listOf("General", "KG / Primary", "Secondary", "University", "Professional", "Stationery")
+            ),
+            CategoryFieldSpec(
+                key = "isBundle",
+                label = LocalizedLabel("School Supply Bundle", "የትምህርት ዕቃ ስብስብ", "Tuuta Meeshaa Barumsaa"),
+                inputType = CategoryFieldInputType.BOOLEAN,
+                showInCard = true,
+                showInPos = true
+            )
+        ),
+        sampleHighlights = listOf("ISBN & Author", "Academic Levels", "School Bundles"),
+        defaultEnabledModules = listOf("bookshop_bundles"),
+        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        dashboardWidgets = listOf("BOOKSHOP_CATALOG_CARD")
     )
 
     val generalStoreProfile = BusinessCategoryProfile(
         profileId = "general_store",
         displayName = LocalizedLabel("General Store", "ጠቅላላ ሱቅ", "Suuqii Waliigalaa"),
-        aliases = listOf("general store", "general", "retail", "shop", "mini shop", "other", "kiosk"),
+        aliases = listOf("general store", "general", "retail", "shop", "mini shop", "kiosk"),
         preferredUnitIds = listOf("piece", "kilogram", "gram", "liter", "package", "box", "bottle", "carton", "dozen"),
         defaultSellingUnitId = "piece",
         defaultPurchaseUnitId = "package",
@@ -676,18 +917,90 @@ object CategoryProfileRegistry {
                 showInPos = false
             )
         ),
-        sampleHighlights = listOf("Flexible Retail Units", "Barcode & Stock Alerts", "Optional Expiry Dates")
+        sampleHighlights = listOf("Flexible Retail Units", "Barcode & Stock Alerts", "Optional Expiry Dates"),
+        defaultEnabledModules = emptyList(),
+        availableOptionalModules = listOf("batch_fefo", "product_variants", "promotions", "cashier_shifts"),
+        dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
+    )
+
+    val otherProfile = BusinessCategoryProfile(
+        profileId = "other",
+        displayName = LocalizedLabel("Other Business", "ሌላ ንግድ", "Daldala Biraa"),
+        aliases = listOf("other", "custom", "service", "business"),
+        preferredUnitIds = listOf("piece", "package", "box", "kilogram", "liter", "meter", "pair"),
+        defaultSellingUnitId = "piece",
+        defaultPurchaseUnitId = "package",
+        terms = CategoryTerms(
+            itemsPlural = LocalizedLabel("Products & Services", "እቃዎች እና አገልግሎቶች", "Meeshaalee fi Tajaajila"),
+            itemSingular = LocalizedLabel("Item / Service", "እቃ / አገልግሎት", "Meeshaa / Tajaajila"),
+            addItem = LocalizedLabel("Add Item", "እቃ ጨምር", "Meeshaa Dabali"),
+            itemName = LocalizedLabel("Item / Service Name", "የእቃ / አገልግሎት ስም", "Maqaa Meeshaa"),
+            soldToday = LocalizedLabel("Items Sold Today", "ዛሬ የተሸጡ", "Har'a Gurgurame"),
+            activeItems = LocalizedLabel("Active Items", "ያሉ እቃዎች", "Meeshaalee Jiran"),
+            lowStockAlert = LocalizedLabel("Low Stock", "ክምችት ዝቅተኛ", "Kuusaa Gadi Aanaa"),
+            expiringAlert = LocalizedLabel("Alerts", "ማስጠንቀቂያ", "Akeekkachiisa"),
+            expiredLabel = LocalizedLabel("Expired", "ጊዜው ያለፈበት", "Yeroon Irra Darbe"),
+            inventoryTitle = LocalizedLabel("Catalog & Stock", "ክምችት", "Kuusaa"),
+            posTitle = LocalizedLabel("Sales Counter", "ሽያጭ", "Gurgurtaa"),
+            emptyCatalogTitle = LocalizedLabel("Set up your catalog", "ካታሎግዎን ያዘጋጁ", "Kaataaloogii qopheessi"),
+            emptyCatalogSubtitle = LocalizedLabel(
+                "Configure custom attributes and enable only the modules your business needs.",
+                "ለንግድዎ የሚያስፈልጉ ሞጁሎችን እና መስኮችን ብቻ ያብሩ።",
+                "Moojuloolee fi dirreewwan daldala keessaniif barbaachisan qofa banaa."
+            ),
+            expiryLabel = LocalizedLabel("Reference Date", "የማጣቀሻ ቀን", "Guyyaa Wabii"),
+            batchLabel = LocalizedLabel("Reference Code", "የማጣቀሻ ኮድ", "Koodii Wabii"),
+            categoryGroupLabel = LocalizedLabel("Category", "ምድብ", "Gosa"),
+            searchItemsHint = LocalizedLabel("Search items, SKU, barcode...", "እቃ፣ ኮድ ወይም ባርኮድ ይፈልጉ...", "Meeshaa, koodii barbaadi..."),
+            stockTabShort = LocalizedLabel("Catalog", "ክምችት", "Kuusaa"),
+            posTabShort = LocalizedLabel("Sales", "ሽያጭ", "Gurguri")
+        ),
+        rules = CategoryRules(
+            tracksExpiry = false,
+            warnsBeforeExpiryDays = 30,
+            blockExpiredSale = false,
+            tracksBatchNumber = false,
+            supportsFlexibleQuantity = true,
+            supportsPortionLabel = true,
+            defaultLowStockThreshold = 5
+        ),
+        fields = listOf(
+            CategoryFieldSpec(
+                key = "customNote",
+                label = LocalizedLabel("Custom Attribute", "ተጨማሪ መረጃ", "Amala Dabalataa"),
+                placeholder = LocalizedLabel("Optional specification"),
+                inputType = CategoryFieldInputType.TEXT,
+                showInCard = true,
+                showInPos = false
+            )
+        ),
+        sampleHighlights = listOf("Configurable Modules", "Custom Attributes", "No Forced Workflows"),
+        defaultEnabledModules = emptyList(),
+        availableOptionalModules = listOf(
+            "batch_fefo",
+            "product_variants",
+            "serial_warranty",
+            "repair_service",
+            "cashier_shifts",
+            "promotions",
+            "project_sales",
+            "bookshop_bundles"
+        ),
+        dashboardWidgets = listOf("OTHER_PROFILE_CARD")
     )
 
     val defaultProfiles: List<BusinessCategoryProfile> = listOf(
         groceryProfile,
+        supermarketProfile,
+        pharmacyProfile,
         electronicsProfile,
         clothingProfile,
-        pharmacyProfile,
-        cosmeticsProfile,
         restaurantProfile,
+        cosmeticsProfile,
         hardwareProfile,
-        generalStoreProfile
+        bookshopProfile,
+        generalStoreProfile,
+        otherProfile
     )
 
     fun defaultProfile(): BusinessCategoryProfile = generalStoreProfile

@@ -56,15 +56,68 @@ const DEFAULT_UNITS = [
 
 const DEFAULT_SHOP_TYPES = [
   "Grocery",
+  "Supermarket",
+  "Pharmacy",
   "Electronics",
   "Clothing",
-  "Pharmacy",
-  "Cosmetics",
   "Restaurant",
+  "Cosmetics",
   "Hardware",
+  "Bookshop / Stationery",
   "General Store",
   "Other"
 ];
+
+const INDUSTRY_MODULE_CATALOG = [
+  { key: "batch_fefo", label: "Batches & FEFO" },
+  { key: "pharmacy_rx", label: "Pharmacy & Rx" },
+  { key: "product_variants", label: "Variants & SKUs" },
+  { key: "serial_warranty", label: "Serials & Warranty" },
+  { key: "repair_service", label: "Repairs & Service" },
+  { key: "restaurant_tables_orders", label: "Tables & Kitchen" },
+  { key: "recipes_waste", label: "Recipes & Waste" },
+  { key: "cashier_shifts", label: "Shifts & Terminals" },
+  { key: "promotions", label: "Promotions" },
+  { key: "project_sales", label: "Project Sales" },
+  { key: "bookshop_bundles", label: "ISBN & Bundles" }
+];
+
+const CATEGORY_DEFAULT_MODULES = {
+  grocery: ["batch_fefo"],
+  supermarket: ["batch_fefo", "cashier_shifts", "promotions"],
+  pharmacy: ["batch_fefo", "pharmacy_rx"],
+  electronics: ["product_variants", "serial_warranty", "repair_service"],
+  clothing: ["product_variants"],
+  restaurant: ["restaurant_tables_orders", "recipes_waste"],
+  cosmetics: ["batch_fefo", "product_variants"],
+  hardware: ["project_sales"],
+  bookshop_stationery: ["bookshop_bundles"],
+  general_store: [],
+  other: []
+};
+
+function defaultModulesForCategory(categoryName) {
+  const key = String(categoryName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  const matched = state.shopTypes.find((t) =>
+    t.id === key || String(t.name || "").trim().toLower() === String(categoryName || "").trim().toLowerCase()
+  );
+  if (matched && Array.isArray(matched.defaultModules)) return matched.defaultModules;
+  if (key.includes("pharm")) return CATEGORY_DEFAULT_MODULES.pharmacy;
+  if (key.includes("supermarket")) return CATEGORY_DEFAULT_MODULES.supermarket;
+  if (key.includes("electr")) return CATEGORY_DEFAULT_MODULES.electronics;
+  if (key.includes("cloth") || key.includes("fashion")) return CATEGORY_DEFAULT_MODULES.clothing;
+  if (key.includes("restaur") || key.includes("cafe")) return CATEGORY_DEFAULT_MODULES.restaurant;
+  if (key.includes("cosmet") || key.includes("beauty")) return CATEGORY_DEFAULT_MODULES.cosmetics;
+  if (key.includes("hardwar") || key.includes("construct")) return CATEGORY_DEFAULT_MODULES.hardware;
+  if (key.includes("book") || key.includes("station")) return CATEGORY_DEFAULT_MODULES.bookshop_stationery;
+  if (key.includes("grocer")) return CATEGORY_DEFAULT_MODULES.grocery;
+  return [];
+}
+
+function moduleLabel(key) {
+  const found = INDUSTRY_MODULE_CATALOG.find((m) => m.key === key);
+  return found ? found.label : key;
+}
 
 const state = {
   user: null,
@@ -762,6 +815,13 @@ function openUserModal(uid) {
     ? `${u.referredByAgentName || ""}${u.referredByAgentCode ? ` (${u.referredByAgentCode})` : ""}`
     : "-";
 
+  const categoryName = shop.shopType || u.shopType || "General Store";
+  const baseDefaults = defaultModulesForCategory(categoryName);
+  const enabledOverrides = Array.isArray(shop.enabledModules) ? shop.enabledModules : [];
+  const disabledOverrides = Array.isArray(shop.disabledModules) ? shop.disabledModules : [];
+  const effectiveSet = new Set([...baseDefaults, ...enabledOverrides]);
+  disabledOverrides.forEach((k) => effectiveSet.delete(k));
+
   el("user-modal-title").textContent = `${u.shopName || "Shop Profile"} — ${u.ownerName || ""}`;
   el("user-modal-body").innerHTML = `
     <div class="stack">
@@ -771,12 +831,25 @@ function openUserModal(uid) {
         <div><strong>Owner Name:</strong><div>${escapeHtml(u.ownerName || "-")}</div></div>
         <div><strong>Phone:</strong><div>${escapeHtml(shop.phone || u.phone || "-")}</div></div>
         <div><strong>Shop Name:</strong><div>${escapeHtml(shop.shopName || u.shopName || "-")}</div></div>
-        <div><strong>Category &amp; City:</strong><div>${escapeHtml(shop.shopType || u.shopType || "-")} &bull; ${escapeHtml(shop.city || u.city || "-")}</div></div>
+        <div><strong>Category &amp; City:</strong><div>${escapeHtml(categoryName)} &bull; ${escapeHtml(shop.city || u.city || "-")}</div></div>
         <div><strong>Account Status:</strong><div><span class="badge ${statusBadgeClass(st)}">${escapeHtml(st)}</span>${u.statusReason ? ` &bull; ${escapeHtml(u.statusReason)}` : ""}</div></div>
         <div><strong>Last Status Change:</strong><div>${escapeHtml(u.statusChangedBy || "-")} &bull; ${escapeHtml(fmtDateTime(u.statusChangedAt))}</div></div>
         <div><strong>Referring Agent:</strong><div>${escapeHtml(agentDisplay)}</div></div>
         <div><strong>Currency / Costing:</strong><div>${escapeHtml(shop.currency || "ETB")} / ${escapeHtml(shop.costingMethod || "FIFO")}</div></div>
         <div><strong>Registered / Last Active:</strong><div>${escapeHtml(fmtDateTime(u.createdAt))} / ${escapeHtml(fmtDateTime(u.lastActiveAt))}</div></div>
+      </div>
+      <hr/>
+      <div>
+        <h4>Business Modules (${effectiveSet.size} Industry Active + 11 Core)</h4>
+        <div class="row-2" style="gap:6px;margin:8px 0;">
+          ${INDUSTRY_MODULE_CATALOG.map((m) => `
+            <label class="field checkbox-field" style="margin:0;">
+              <input type="checkbox" data-user-mod="${escapeHtml(m.key)}" ${effectiveSet.has(m.key) ? "checked" : ""} />
+              <span>${escapeHtml(m.label)}</span>
+            </label>
+          `).join("")}
+        </div>
+        <button id="save-user-modules-btn" class="btn btn-primary btn-sm" type="button">Save Module Overrides</button>
       </div>
       <hr/>
       <h4>Submitted Complaints (${userComplaints.length})</h4>
@@ -789,6 +862,28 @@ function openUserModal(uid) {
       `).join("") : `<p class="muted">No complaints submitted by this user.</p>`}
     </div>
   `;
+
+  el("save-user-modules-btn")?.addEventListener("click", async () => {
+    const selected = Array.from(el("user-modal-body").querySelectorAll("[data-user-mod]"))
+      .filter((cb) => cb.checked)
+      .map((cb) => cb.dataset.userMod);
+    const defaultSet = new Set(baseDefaults);
+    const nextEnabled = selected.filter((k) => !defaultSet.has(k));
+    const nextDisabled = baseDefaults.filter((k) => !selected.includes(k));
+    try {
+      await updateDoc(doc(db, "shop_profiles", uid), {
+        enabledModules: nextEnabled,
+        disabledModules: nextDisabled,
+        updatedAt: serverTimestamp()
+      });
+      await writeAuditLog("SHOP_MODULES_UPDATED", uid, `Updated module overrides for ${u.shopName || uid}`);
+      showToast("Saved module overrides");
+      await loadAllData();
+    } catch (err) {
+      showToast(`Module update failed (ensure updated firestore.rules are deployed): ${err.message}`);
+    }
+  });
+
   el("user-modal").classList.remove("hidden");
 }
 
@@ -1034,11 +1129,24 @@ async function seedDefaultUnits() {
 }
 
 function renderShopTypes() {
+  const modContainer = el("type-default-modules");
+  if (modContainer && !modContainer.children.length) {
+    modContainer.innerHTML = INDUSTRY_MODULE_CATALOG.map((m) => `
+      <label class="field checkbox-field" style="margin:0;">
+        <input type="checkbox" data-type-mod="${escapeHtml(m.key)}" />
+        <span>${escapeHtml(m.label)}</span>
+      </label>
+    `).join("");
+  }
+
   el("shop-types-tbody").innerHTML = state.shopTypes.length
-    ? state.shopTypes.map((t) => `
+    ? state.shopTypes.map((t) => {
+      const mods = Array.isArray(t.defaultModules) ? t.defaultModules : defaultModulesForCategory(t.name);
+      return `
       <tr>
         <td class="mono">${escapeHtml(t.id)}</td>
         <td>${escapeHtml(t.name)}</td>
+        <td>${mods.length ? escapeHtml(mods.map(moduleLabel).join(", ")) : `<span class="muted">Core only</span>`}</td>
         <td>${escapeHtml(t.sortOrder ?? 0)}</td>
         <td><span class="badge ${t.active !== false ? "badge-ok" : "badge-danger"}">${t.active !== false ? "Active" : "Disabled"}</span></td>
         <td>
@@ -1047,8 +1155,9 @@ function renderShopTypes() {
           </button>
         </td>
       </tr>
-    `).join("")
-    : `<tr><td colspan="5" class="muted">No shop categories yet. Click "Seed Defaults".</td></tr>`;
+    `;
+    }).join("")
+    : `<tr><td colspan="6" class="muted">No shop categories yet. Click "Seed Defaults".</td></tr>`;
 
   el("shop-types-tbody").querySelectorAll("[data-toggle-type]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1075,13 +1184,14 @@ async function seedDefaultShopTypes() {
       const typeId = name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
       await setDoc(doc(db, "shop_types", typeId), {
         name,
+        defaultModules: CATEGORY_DEFAULT_MODULES[typeId] || [],
         active: true,
         sortOrder: i + 1,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
     }
-    await writeAuditLog("SHOP_TYPES_SEEDED", "shop_types", "Seeded default shop categories");
+    await writeAuditLog("SHOP_TYPES_SEEDED", "shop_types", "Seeded 11 universal shop categories");
     showToast("Default shop categories seeded");
     await loadAllData();
   } catch (err) {
@@ -1105,6 +1215,16 @@ function renderContactForm() {
 function renderReports() {
   const activeCount = state.users.filter((u) => normalizeStatus(u.status) === "ACTIVE").length;
   const openComplaints = state.complaints.filter((c) => ["SUBMITTED", "UNDER_REVIEW", "AWAITING_USER_RESPONSE"].includes(c.status)).length;
+  const byCategory = new Map();
+  state.users.forEach((u) => {
+    const cat = (u.shopType || "General Store").trim() || "General Store";
+    byCategory.set(cat, (byCategory.get(cat) || 0) + 1);
+  });
+  const catRows = Array.from(byCategory.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([cat, count]) => `<div class="stat-row"><span>${escapeHtml(cat)}</span><strong>${count}</strong></div>`)
+    .join("");
+
   el("platform-report-body").innerHTML = `
     <div class="stat-row"><span>Registered Shop Accounts</span><strong>${state.users.length}</strong></div>
     <div class="stat-row"><span>Active Accounts</span><strong>${activeCount}</strong></div>
@@ -1112,6 +1232,9 @@ function renderReports() {
     <div class="stat-row"><span>Configured Multilingual Measurement Units</span><strong>${state.units.length}</strong></div>
     <div class="stat-row"><span>Configured Shop Categories</span><strong>${state.shopTypes.length}</strong></div>
     <div class="stat-row"><span>Total Support Tickets / Open Tickets</span><strong>${state.complaints.length} / ${openComplaints}</strong></div>
+    <hr/>
+    <h4>Businesses by Category</h4>
+    ${catRows || `<p class="muted">No categorized shops yet.</p>`}
   `;
 }
 
@@ -1391,15 +1514,19 @@ function bindEvents() {
     const name = el("type-name").value.trim();
     const rawId = el("type-id").value.trim() || name;
     const typeId = rawId.toLowerCase().replace(/[^a-z0-9_-]+/g, "_");
+    const defaultModules = Array.from(el("type-default-modules")?.querySelectorAll("[data-type-mod]") || [])
+      .filter((cb) => cb.checked)
+      .map((cb) => cb.dataset.typeMod);
     try {
       await setDoc(doc(db, "shop_types", typeId), {
         name,
+        defaultModules,
         active: el("type-active").checked,
         sortOrder: Number(el("type-order").value) || 1,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
-      await writeAuditLog("SHOP_TYPE_UPSERT", typeId, `Saved shop category ${name}`);
+      await writeAuditLog("SHOP_TYPE_UPSERT", typeId, `Saved shop category ${name} (${defaultModules.length} default modules)`);
       showToast(`Saved category "${name}"`);
       e.target.reset();
       await loadAllData();

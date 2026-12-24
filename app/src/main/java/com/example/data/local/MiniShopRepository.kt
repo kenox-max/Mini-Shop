@@ -1538,9 +1538,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         shopSettings: com.example.core.security.ShopSettings? = null
     ): MiniShopBackupPayload {
         return db.withTransaction {
+            val mDao = db.moduleOperationsDao()
             MiniShopBackupPayload(
                 formatVersion = 3,
-                schemaVersion = 8,
+                schemaVersion = 10,
                 shopName = shopName,
                 exportedAtEpochMs = System.currentTimeMillis(),
                 categories = categoryDao.getAll(),
@@ -1557,7 +1558,19 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 auditLogs = auditLogDao.getAll(),
                 shopUsers = shopUserDao.getAll(),
                 inventoryLots = inventoryLotDao.getAll(),
-                shopSettings = shopSettings
+                shopSettings = shopSettings,
+                productBatches = mDao.getAllBatches(),
+                productVariants = mDao.getAllVariants(),
+                serialUnits = mDao.getAllSerialUnits(),
+                repairOrders = mDao.getAllRepairOrders(),
+                patientProfiles = mDao.getAllPatients(),
+                prescriptionRecords = mDao.getAllPrescriptions(),
+                restaurantTables = mDao.getAllTables(),
+                kitchenOrders = mDao.getAllKitchenOrders(),
+                recipeIngredients = mDao.getAllRecipes(),
+                foodWasteLogs = mDao.getAllFoodWaste(),
+                cashierShifts = mDao.getAllShifts(),
+                promotionRules = mDao.getAllPromotions()
             )
         }
     }
@@ -1619,6 +1632,32 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             if (payload.expenses.isNotEmpty()) expenseDao.insertAll(payload.expenses)
             if (payload.auditLogs.isNotEmpty()) auditLogDao.insertAll(payload.auditLogs)
             if (payload.shopUsers.isNotEmpty()) shopUserDao.insertAll(payload.shopUsers)
+
+            val mDao = db.moduleOperationsDao()
+            mDao.deleteAllBatches()
+            mDao.deleteAllVariants()
+            mDao.deleteAllSerialUnits()
+            mDao.deleteAllRepairOrders()
+            mDao.deleteAllPatients()
+            mDao.deleteAllPrescriptions()
+            mDao.deleteAllTables()
+            mDao.deleteAllKitchenOrders()
+            mDao.deleteAllRecipes()
+            mDao.deleteAllFoodWaste()
+            mDao.deleteAllShifts()
+            mDao.deleteAllPromotions()
+            payload.productBatches.forEach { mDao.upsertBatch(it) }
+            payload.productVariants.forEach { mDao.upsertVariant(it) }
+            payload.serialUnits.forEach { mDao.upsertSerialUnit(it) }
+            payload.repairOrders.forEach { mDao.upsertRepairOrder(it) }
+            payload.patientProfiles.forEach { mDao.upsertPatient(it) }
+            payload.prescriptionRecords.forEach { mDao.upsertPrescription(it) }
+            payload.restaurantTables.forEach { mDao.upsertTable(it) }
+            payload.kitchenOrders.forEach { mDao.upsertKitchenOrder(it) }
+            payload.recipeIngredients.forEach { mDao.upsertRecipe(it) }
+            payload.foodWasteLogs.forEach { mDao.insertFoodWaste(it) }
+            payload.cashierShifts.forEach { mDao.upsertShift(it) }
+            payload.promotionRules.forEach { mDao.upsertPromotion(it) }
 
             logAudit(
                 action = "BACKUP_RESTORE",

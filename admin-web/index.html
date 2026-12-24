@@ -397,11 +397,15 @@
                 <button id="seed-types-btn" class="btn btn-outline btn-sm">Seed Defaults</button>
               </div>
               <form id="shop-type-form" class="stack">
-                <label class="field"><span>Category Name *</span><input id="type-name" class="input" required placeholder="e.g. Grocery" /></label>
+                <label class="field"><span>Category Name *</span><input id="type-name" class="input" required placeholder="e.g. Supermarket" /></label>
                 <label class="field"><span>Category ID</span><input id="type-id" class="input" placeholder="auto-generated if blank" /></label>
                 <div class="row-2">
                   <label class="field"><span>Sort Order</span><input id="type-order" type="number" class="input" value="1" /></label>
                   <label class="field checkbox-field"><input id="type-active" type="checkbox" checked /><span>Active Category</span></label>
+                </div>
+                <div class="field">
+                  <span>Default Industry Modules</span>
+                  <div id="type-default-modules" class="row-2" style="gap:6px;margin-top:4px;"></div>
                 </div>
                 <button type="submit" class="btn btn-primary">Save Category</button>
               </form>
@@ -415,6 +419,7 @@
                     <tr>
                       <th>ID</th>
                       <th>Name</th>
+                      <th>Modules</th>
                       <th>Order</th>
                       <th>Status</th>
                       <th>Toggle</th>

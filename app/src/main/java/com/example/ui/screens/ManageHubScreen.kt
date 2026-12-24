@@ -15,12 +15,18 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ContactSupport
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
@@ -32,7 +38,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.category.BusinessModuleId
+import com.example.core.category.LocalEnabledModules
+import com.example.core.category.ModuleStrings
+import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.security.UserRole
 import com.example.ui.navigation.AppRoute
@@ -40,13 +51,22 @@ import com.example.ui.navigation.AppRoute
 @Composable
 fun ManageHubScreen(
     currentRole: UserRole,
+    currentLanguage: AppLanguage = AppLanguage.ENGLISH,
     unreadSupportCount: Int = 0,
     isAdmin: Boolean = false,
     onNavigate: (AppRoute) -> Unit,
     onOpenCalculator: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
+    val enabledModules = LocalEnabledModules.current
     val isCashier = currentRole == UserRole.CASHIER
+
+    val showPharmacy = BusinessModuleId.BATCH_FEFO in enabledModules || BusinessModuleId.PHARMACY_RX in enabledModules
+    val showElectronics = BusinessModuleId.SERIAL_WARRANTY in enabledModules || BusinessModuleId.REPAIR_SERVICE in enabledModules
+    val showVariants = BusinessModuleId.PRODUCT_VARIANTS in enabledModules
+    val showRestaurant = BusinessModuleId.RESTAURANT_TABLES_ORDERS in enabledModules || BusinessModuleId.RECIPES_WASTE in enabledModules
+    val showShiftsPromos = BusinessModuleId.CASHIER_SHIFTS in enabledModules || BusinessModuleId.PROMOTIONS in enabledModules
+    val hasIndustryModules = showPharmacy || showElectronics || showVariants || showRestaurant || showShiftsPromos
 
     LazyColumn(
         modifier = Modifier
@@ -57,6 +77,81 @@ fun ManageHubScreen(
     ) {
         item {
             Text(strings.navMore, style = MaterialTheme.typography.headlineMedium)
+        }
+
+        if (hasIndustryModules) {
+            item {
+                Text(
+                    ModuleStrings.sectionIndustry(currentLanguage),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (showPharmacy) {
+                item {
+                    ManageTile(
+                        title = ModuleStrings.pharmacyTitle(currentLanguage),
+                        icon = Icons.Default.Medication,
+                        locked = false,
+                        onClick = { onNavigate(AppRoute.PharmacyHub) },
+                        modifier = Modifier.testTag("manage_pharmacy_hub")
+                    )
+                }
+            }
+            if (showElectronics) {
+                item {
+                    ManageTile(
+                        title = ModuleStrings.electronicsTitle(currentLanguage),
+                        icon = Icons.Default.Build,
+                        locked = false,
+                        onClick = { onNavigate(AppRoute.ElectronicsHub) },
+                        modifier = Modifier.testTag("manage_electronics_hub")
+                    )
+                }
+            }
+            if (showVariants) {
+                item {
+                    ManageTile(
+                        title = ModuleStrings.variantsTitle(currentLanguage),
+                        icon = Icons.Default.Style,
+                        locked = false,
+                        onClick = { onNavigate(AppRoute.VariantsHub) },
+                        modifier = Modifier.testTag("manage_variants_hub")
+                    )
+                }
+            }
+            if (showRestaurant) {
+                item {
+                    ManageTile(
+                        title = ModuleStrings.restaurantTitle(currentLanguage),
+                        icon = Icons.Default.Restaurant,
+                        locked = false,
+                        onClick = { onNavigate(AppRoute.RestaurantHub) },
+                        modifier = Modifier.testTag("manage_restaurant_hub")
+                    )
+                }
+            }
+            if (showShiftsPromos) {
+                item {
+                    ManageTile(
+                        title = ModuleStrings.shiftsTitle(currentLanguage),
+                        icon = Icons.Default.PointOfSale,
+                        locked = false,
+                        onClick = { onNavigate(AppRoute.ShiftsPromosHub) },
+                        modifier = Modifier.testTag("manage_shifts_hub")
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                ModuleStrings.sectionCore(currentLanguage),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
         item {
             ManageTile(
@@ -101,6 +196,24 @@ fun ManageHubScreen(
                 locked = isCashier,
                 onClick = { onNavigate(AppRoute.Reports) },
                 modifier = Modifier.testTag("manage_reports")
+            )
+        }
+
+        item {
+            Text(
+                ModuleStrings.sectionAdmin(currentLanguage),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        item {
+            ManageTile(
+                title = ModuleStrings.configureModulesTitle(currentLanguage),
+                icon = Icons.Default.Extension,
+                locked = isCashier,
+                onClick = { onNavigate(AppRoute.BusinessModulesSettings) },
+                modifier = Modifier.testTag("manage_business_modules")
             )
         }
         item {

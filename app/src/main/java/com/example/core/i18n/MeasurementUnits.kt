@@ -37,12 +37,14 @@ object MeasurementUnitsCatalog {
 
     val defaultShopTypes: List<String> = listOf(
         "Grocery",
+        "Supermarket",
+        "Pharmacy",
         "Electronics",
         "Clothing",
-        "Pharmacy",
-        "Cosmetics",
         "Restaurant",
+        "Cosmetics",
         "Hardware",
+        "Bookshop / Stationery",
         "General Store",
         "Other"
     )

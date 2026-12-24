@@ -169,6 +169,7 @@ service cloud.firestore {
           'phone', 'currency', 'taxRateBps', 'costingMethod',
           'allowNegativeStock',
           'referredByAgentId', 'referredByAgentCode', 'referredByAgentName',
+          'enabledModules', 'disabledModules',
           'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.userId == shopId &&
@@ -186,6 +187,8 @@ service cloud.firestore {
         (!('referredByAgentId' in request.resource.data) || isOptStr(request.resource.data.referredByAgentId, 128)) &&
         (!('referredByAgentCode' in request.resource.data) || isOptStr(request.resource.data.referredByAgentCode, 64)) &&
         (!('referredByAgentName' in request.resource.data) || isOptStr(request.resource.data.referredByAgentName, 120)) &&
+        (!('enabledModules' in request.resource.data) || request.resource.data.enabledModules is list) &&
+        (!('disabledModules' in request.resource.data) || request.resource.data.disabledModules is list) &&
         isSafeTimestamp(request.resource.data.createdAt) &&
         isSafeTimestamp(request.resource.data.updatedAt);
 
@@ -193,7 +196,7 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'shopName', 'ownerName', 'shopType', 'city',
           'phone', 'currency', 'taxRateBps', 'costingMethod',
-          'allowNegativeStock', 'updatedAt'
+          'allowNegativeStock', 'enabledModules', 'disabledModules', 'updatedAt'
         ]) &&
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.createdAt == resource.data.createdAt &&
@@ -201,6 +204,8 @@ service cloud.firestore {
         isNonEmptyStr(request.resource.data.ownerName, 120) &&
         isNonEmptyStr(request.resource.data.shopType, 80) &&
         isNonEmptyStr(request.resource.data.city, 120) &&
+        (!('enabledModules' in request.resource.data) || request.resource.data.enabledModules is list) &&
+        (!('disabledModules' in request.resource.data) || request.resource.data.disabledModules is list) &&
         isSafeTimestamp(request.resource.data.updatedAt);
 
       allow delete: if isAdmin();
@@ -211,8 +216,15 @@ service cloud.firestore {
       allow get: if isAdmin() || (isSignedIn() && isActiveAccount());
       allow list: if isAdmin() || (isSignedIn() && isActiveAccount());
       allow create, update: if isAdmin() && isValidId(typeId) &&
-        request.resource.data.keys().hasOnly(['name', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly([
+          'name', 'nameAm', 'nameOm', 'defaultModules', 'optionalModules',
+          'active', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
         isNonEmptyStr(request.resource.data.name, 80) &&
+        (!('nameAm' in request.resource.data) || isOptStr(request.resource.data.nameAm, 120)) &&
+        (!('nameOm' in request.resource.data) || isOptStr(request.resource.data.nameOm, 120)) &&
+        (!('defaultModules' in request.resource.data) || request.resource.data.defaultModules is list) &&
+        (!('optionalModules' in request.resource.data) || request.resource.data.optionalModules is list) &&
         request.resource.data.active is bool &&
         request.resource.data.sortOrder is int &&
         isSafeTimestamp(request.resource.data.updatedAt);

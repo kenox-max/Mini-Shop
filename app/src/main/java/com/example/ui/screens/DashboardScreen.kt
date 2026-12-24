@@ -62,7 +62,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.category.BusinessModuleId
 import com.example.core.category.LocalCategoryProfile
+import com.example.core.category.LocalEnabledModules
 import com.example.core.export.formatMoney
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
@@ -73,10 +75,12 @@ import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.core.update.AppUpdateUiState
+import com.example.data.local.ModuleDashboardCounters
 import com.example.data.local.ReportSnapshot
 import com.example.data.local.SaleEntity
 import com.example.ui.components.DashboardAppUpdateBanner
 import com.example.ui.components.DashboardDriveBackupBanner
+import com.example.ui.components.DashboardModuleWidgetsSection
 import com.example.ui.components.KpiCard
 import com.example.ui.components.LanguageSelectorPill
 import com.example.ui.components.RoleStatusChip
@@ -108,7 +112,9 @@ fun DashboardScreen(
     onDriveBackupBannerClick: () -> Unit = {},
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     onUpdateNowClick: () -> Unit = {},
-    onDismissUpdateBanner: () -> Unit = {}
+    onDismissUpdateBanner: () -> Unit = {},
+    moduleCounters: ModuleDashboardCounters = ModuleDashboardCounters(),
+    enabledModules: Set<BusinessModuleId> = LocalEnabledModules.current
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
@@ -454,6 +460,25 @@ fun DashboardScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        item {
+            DashboardModuleWidgetsSection(
+                widgetIds = profile.dashboardWidgets.mapNotNull { key ->
+                    com.example.core.category.DashboardWidgetId.entries.firstOrNull { it.name.equals(key, ignoreCase = true) }
+                },
+                enabledModules = enabledModules,
+                counters = moduleCounters,
+                currency = cur,
+                language = currentLanguage,
+                onOpenPharmacy = { onNavigate(AppRoute.PharmacyHub) },
+                onOpenElectronics = { onNavigate(AppRoute.ElectronicsHub) },
+                onOpenVariants = { onNavigate(AppRoute.VariantsHub) },
+                onOpenRestaurant = { onNavigate(AppRoute.RestaurantHub) },
+                onOpenShiftsPromos = { onNavigate(AppRoute.ShiftsPromosHub) },
+                onOpenInventory = { onNavigate(AppRoute.Inventory) },
+                onOpenModulesSettings = { onNavigate(AppRoute.BusinessModulesSettings) }
+            )
         }
 
         if (activeProductCount == 0) {

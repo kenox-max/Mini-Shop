@@ -414,7 +414,7 @@ data class ComplaintMessageEntity(
 @Serializable
 data class MiniShopBackupPayload(
     val formatVersion: Int = 3,
-    val schemaVersion: Int = 9,
+    val schemaVersion: Int = 10,
     val shopName: String = "Fen Shop",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -431,5 +431,17 @@ data class MiniShopBackupPayload(
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val shopUsers: List<ShopUserEntity> = emptyList(),
     val inventoryLots: List<InventoryLotEntity> = emptyList(),
-    val shopSettings: com.example.core.security.ShopSettings? = null
+    val shopSettings: com.example.core.security.ShopSettings? = null,
+    val productBatches: List<ProductBatchEntity> = emptyList(),
+    val productVariants: List<ProductVariantEntity> = emptyList(),
+    val serialUnits: List<SerialUnitEntity> = emptyList(),
+    val repairOrders: List<RepairOrderEntity> = emptyList(),
+    val patientProfiles: List<PatientProfileEntity> = emptyList(),
+    val prescriptionRecords: List<PrescriptionRecordEntity> = emptyList(),
+    val restaurantTables: List<RestaurantTableEntity> = emptyList(),
+    val kitchenOrders: List<KitchenOrderEntity> = emptyList(),
+    val recipeIngredients: List<RecipeIngredientEntity> = emptyList(),
+    val foodWasteLogs: List<FoodWasteLogEntity> = emptyList(),
+    val cashierShifts: List<CashierShiftEntity> = emptyList(),
+    val promotionRules: List<PromotionRuleEntity> = emptyList()
 )

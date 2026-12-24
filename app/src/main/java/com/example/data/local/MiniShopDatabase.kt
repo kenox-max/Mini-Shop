@@ -26,9 +26,21 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AuditLogEntity::class,
         ShopUserEntity::class,
         SupportTicketEntity::class,
-        ComplaintMessageEntity::class
+        ComplaintMessageEntity::class,
+        ProductBatchEntity::class,
+        ProductVariantEntity::class,
+        SerialUnitEntity::class,
+        RepairOrderEntity::class,
+        PatientProfileEntity::class,
+        PrescriptionRecordEntity::class,
+        RestaurantTableEntity::class,
+        KitchenOrderEntity::class,
+        RecipeIngredientEntity::class,
+        FoodWasteLogEntity::class,
+        CashierShiftEntity::class,
+        PromotionRuleEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class MiniShopDatabase : RoomDatabase() {
@@ -47,6 +59,7 @@ abstract class MiniShopDatabase : RoomDatabase() {
     abstract fun auditLogDao(): AuditLogDao
     abstract fun shopUserDao(): ShopUserDao
     abstract fun supportTicketDao(): SupportTicketDao
+    abstract fun moduleOperationsDao(): ModuleOperationsDao
 
     companion object {
         const val DB_NAME = "mini_shop.db"
@@ -195,6 +208,74 @@ abstract class MiniShopDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `product_batches` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productId` INTEGER NOT NULL, `productNameSnapshot` TEXT NOT NULL, `batchNumber` TEXT NOT NULL, `mfgDateMs` INTEGER, `expiryDateMs` INTEGER, `supplierId` INTEGER, `supplierNameSnapshot` TEXT NOT NULL, `quantityMilli` INTEGER NOT NULL, `unitCostCents` INTEGER NOT NULL, `recallStatus` TEXT NOT NULL, `recallNotes` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_batches_productId` ON `product_batches` (`productId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_batches_expiryDateMs` ON `product_batches` (`expiryDateMs`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `product_variants` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productId` INTEGER NOT NULL, `productNameSnapshot` TEXT NOT NULL, `variantLabel` TEXT NOT NULL, `sku` TEXT NOT NULL, `barcode` TEXT NOT NULL, `size` TEXT NOT NULL, `colorOrShade` TEXT NOT NULL, `styleOrModel` TEXT NOT NULL, `seasonOrLine` TEXT NOT NULL, `stockQtyMilli` INTEGER NOT NULL, `sellPriceCents` INTEGER NOT NULL, `costPriceCents` INTEGER NOT NULL, `isActive` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_variants_productId` ON `product_variants` (`productId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_product_variants_barcode` ON `product_variants` (`barcode`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `serial_units` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productId` INTEGER NOT NULL, `productNameSnapshot` TEXT NOT NULL, `serialNumber` TEXT NOT NULL, `imei` TEXT NOT NULL, `warrantyMonths` INTEGER NOT NULL, `purchaseDateMs` INTEGER NOT NULL, `warrantyEndMs` INTEGER, `status` TEXT NOT NULL, `customerId` INTEGER, `customerNameSnapshot` TEXT NOT NULL, `saleId` INTEGER, `specsNote` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_serial_units_productId` ON `serial_units` (`productId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_serial_units_serialNumber` ON `serial_units` (`serialNumber`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `repair_orders` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ticketCode` TEXT NOT NULL, `customerId` INTEGER, `customerName` TEXT NOT NULL, `customerPhone` TEXT NOT NULL, `deviceName` TEXT NOT NULL, `serialNumber` TEXT NOT NULL, `issueDescription` TEXT NOT NULL, `status` TEXT NOT NULL, `isWarrantyClaim` INTEGER NOT NULL, `estimatedCostCents` INTEGER NOT NULL, `finalCostCents` INTEGER NOT NULL, `notes` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_repair_orders_status` ON `repair_orders` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_repair_orders_createdAt` ON `repair_orders` (`createdAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `patient_profiles` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `patientCode` TEXT NOT NULL, `fullName` TEXT NOT NULL, `phone` TEXT NOT NULL, `dateOfBirthNote` TEXT NOT NULL, `allergiesNote` TEXT NOT NULL, `isPrivacyMasked` INTEGER NOT NULL, `notes` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `prescription_records` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `rxNumber` TEXT NOT NULL, `patientId` INTEGER, `patientNameSnapshot` TEXT NOT NULL, `prescriberName` TEXT NOT NULL, `productId` INTEGER, `medicineNameSnapshot` TEXT NOT NULL, `dosageInstructions` TEXT NOT NULL, `qtyMilli` INTEGER NOT NULL, `batchId` INTEGER, `batchNumberSnapshot` TEXT NOT NULL, `status` TEXT NOT NULL, `reviewedBy` TEXT NOT NULL, `reviewNotes` TEXT NOT NULL, `isControlled` INTEGER NOT NULL, `dispensedAt` INTEGER, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_prescription_records_status` ON `prescription_records` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_prescription_records_createdAt` ON `prescription_records` (`createdAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `restaurant_tables` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `tableNumber` TEXT NOT NULL, `label` TEXT NOT NULL, `capacity` INTEGER NOT NULL, `status` TEXT NOT NULL, `activeOrderCode` TEXT NOT NULL)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `kitchen_orders` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `orderNumber` TEXT NOT NULL, `orderType` TEXT NOT NULL, `tableId` INTEGER, `tableLabel` TEXT NOT NULL, `itemsSummary` TEXT NOT NULL, `itemsJson` TEXT NOT NULL, `subtotalCents` INTEGER NOT NULL, `serviceChargeCents` INTEGER NOT NULL, `taxCents` INTEGER NOT NULL, `totalCents` INTEGER NOT NULL, `status` TEXT NOT NULL, `cashierName` TEXT NOT NULL, `notes` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_kitchen_orders_status` ON `kitchen_orders` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_kitchen_orders_createdAt` ON `kitchen_orders` (`createdAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `recipe_ingredients` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `menuProductId` INTEGER NOT NULL, `menuProductNameSnapshot` TEXT NOT NULL, `ingredientProductId` INTEGER NOT NULL, `ingredientNameSnapshot` TEXT NOT NULL, `quantityMilli` INTEGER NOT NULL, `unitId` TEXT NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recipe_ingredients_menuProductId` ON `recipe_ingredients` (`menuProductId`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `food_waste_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `productId` INTEGER, `itemNameSnapshot` TEXT NOT NULL, `quantityMilli` INTEGER NOT NULL, `unitId` TEXT NOT NULL, `estimatedCostCents` INTEGER NOT NULL, `reason` TEXT NOT NULL, `recordedBy` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_food_waste_logs_createdAt` ON `food_waste_logs` (`createdAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cashier_shifts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `terminalLabel` TEXT NOT NULL, `cashierName` TEXT NOT NULL, `openedAt` INTEGER NOT NULL, `closedAt` INTEGER, `openingCashCents` INTEGER NOT NULL, `expectedCashCents` INTEGER NOT NULL, `countedCashCents` INTEGER NOT NULL, `varianceCents` INTEGER NOT NULL, `status` TEXT NOT NULL, `notes` TEXT NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cashier_shifts_status` ON `cashier_shifts` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cashier_shifts_openedAt` ON `cashier_shifts` (`openedAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `promotion_rules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `productId` INTEGER, `targetLabel` TEXT NOT NULL, `discountPercentBps` INTEGER NOT NULL, `minQtyMilli` INTEGER NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER, `isActive` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniShopDatabase? = null
 
@@ -213,7 +294,8 @@ abstract class MiniShopDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()

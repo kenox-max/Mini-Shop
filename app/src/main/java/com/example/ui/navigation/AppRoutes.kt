@@ -16,12 +16,19 @@ sealed interface AppRoute {
     @Serializable data object DeveloperSupport : AppRoute
     @Serializable data object ContactUs : AppRoute
     @Serializable data object AdminConsole : AppRoute
+    @Serializable data object PharmacyHub : AppRoute
+    @Serializable data object ElectronicsHub : AppRoute
+    @Serializable data object VariantsHub : AppRoute
+    @Serializable data object RestaurantHub : AppRoute
+    @Serializable data object ShiftsPromosHub : AppRoute
+    @Serializable data object BusinessModulesSettings : AppRoute
 }
 
 fun AppRoute.requiresOwnerRole(): Boolean = when (this) {
     AppRoute.Reports,
     AppRoute.Suppliers,
     AppRoute.SecurityBackup,
-    AppRoute.AdminConsole -> true
+    AppRoute.AdminConsole,
+    AppRoute.BusinessModulesSettings -> true
     else -> false
 }

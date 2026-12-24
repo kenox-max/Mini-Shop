@@ -55,6 +55,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.core.category.LocalCategoryProfile
+import com.example.core.category.LocalEnabledModules
 import com.example.core.firebase.GoogleAuthHelper
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
@@ -88,6 +89,12 @@ import com.example.ui.screens.SettingsBackupSecurityScreen
 import com.example.ui.screens.ShopOnboardingScreen
 import com.example.ui.screens.SuppliersPurchasesScreen
 import com.example.ui.screens.SupportScreen
+import com.example.ui.screens.modules.BusinessModulesSettingsScreen
+import com.example.ui.screens.modules.ElectronicsHubScreen
+import com.example.ui.screens.modules.PharmacyHubScreen
+import com.example.ui.screens.modules.RestaurantHubScreen
+import com.example.ui.screens.modules.ShiftsPromosHubScreen
+import com.example.ui.screens.modules.VariantsHubScreen
 import com.example.ui.theme.MiniShopTheme
 
 class MainActivity : ComponentActivity() {
@@ -119,6 +126,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val contactConfig by vm.contactConfig.collectAsStateWithLifecycle()
     val shopSettings by vm.shopSettings.collectAsStateWithLifecycle()
     val activeCategoryProfile by vm.activeCategoryProfile.collectAsStateWithLifecycle()
+    val enabledModules by vm.enabledModules.collectAsStateWithLifecycle()
     val currentRole by vm.currentRole.collectAsStateWithLifecycle()
     val isOwnerPasswordSet by vm.isOwnerPasswordSet.collectAsStateWithLifecycle()
     val ownerCredentialType by vm.ownerCredentialType.collectAsStateWithLifecycle()
@@ -199,7 +207,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
 
     CompositionLocalProvider(
         LocalAppStrings provides strings,
-        LocalCategoryProfile provides activeCategoryProfile
+        LocalCategoryProfile provides activeCategoryProfile,
+        LocalEnabledModules provides enabledModules
     ) {
         MiniShopTheme(darkTheme = useDarkTheme, language = language) {
             if (!isAppUnlockedForSession) {
@@ -278,6 +287,12 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.DeveloperSupport>() -> AppRoute.DeveloperSupport
                         dest.hasRoute<AppRoute.ContactUs>() -> AppRoute.ContactUs
                         dest.hasRoute<AppRoute.AdminConsole>() -> AppRoute.AdminConsole
+                        dest.hasRoute<AppRoute.PharmacyHub>() -> AppRoute.PharmacyHub
+                        dest.hasRoute<AppRoute.ElectronicsHub>() -> AppRoute.ElectronicsHub
+                        dest.hasRoute<AppRoute.VariantsHub>() -> AppRoute.VariantsHub
+                        dest.hasRoute<AppRoute.RestaurantHub>() -> AppRoute.RestaurantHub
+                        dest.hasRoute<AppRoute.ShiftsPromosHub>() -> AppRoute.ShiftsPromosHub
+                        dest.hasRoute<AppRoute.BusinessModulesSettings>() -> AppRoute.BusinessModulesSettings
                         else -> AppRoute.Dashboard
                     }
                 }
@@ -405,6 +420,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val activeProductCount by vm.activeProductCount.collectAsStateWithLifecycle()
                                     val todaySnapshot by vm.todaySnapshot.collectAsStateWithLifecycle()
                                     val recentSales by vm.recentSales.collectAsStateWithLifecycle()
+                                    val moduleCounters by vm.moduleCounters.collectAsStateWithLifecycle()
                                     DashboardScreen(
                                         settings = shopSettings,
                                         activeProductCount = activeProductCount,
@@ -441,7 +457,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         },
                                         appUpdateState = appUpdateState,
                                         onUpdateNowClick = vm::startAppUpdate,
-                                        onDismissUpdateBanner = vm::dismissAppUpdateBanner
+                                        onDismissUpdateBanner = vm::dismissAppUpdateBanner,
+                                        moduleCounters = moduleCounters,
+                                        enabledModules = enabledModules
                                     )
                                 }
 
@@ -505,6 +523,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                 composable<AppRoute.ManageHub> {
                                     ManageHubScreen(
                                         currentRole = currentRole,
+                                        currentLanguage = language,
                                         unreadSupportCount = unreadSupportCount,
                                         isAdmin = accountBootstrapState?.isAdmin == true,
                                         onNavigate = ::navigateWithRbac,
@@ -712,6 +731,118 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onSaveUnit = vm::saveMeasurementUnitAdmin,
                                         onSaveShopType = vm::saveShopTypeAdmin,
                                         onSaveContactConfig = vm::saveContactConfigAdmin,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.PharmacyHub> {
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val batches by vm.batches.collectAsStateWithLifecycle()
+                                    val prescriptions by vm.prescriptions.collectAsStateWithLifecycle()
+                                    val patients by vm.patients.collectAsStateWithLifecycle()
+                                    PharmacyHubScreen(
+                                        language = language,
+                                        currentRole = currentRole,
+                                        products = allProducts,
+                                        batches = batches,
+                                        prescriptions = prescriptions,
+                                        patients = patients,
+                                        regulatoryNotes = shopSettings.regulatoryNotes,
+                                        onSaveBatch = vm::saveBatch,
+                                        onDeleteBatch = vm::deleteBatch,
+                                        onSavePatient = vm::savePatient,
+                                        onDeletePatient = vm::deletePatient,
+                                        onSavePrescription = vm::savePrescription,
+                                        onTransitionRx = vm::transitionPrescriptionStatus,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.ElectronicsHub> {
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val serialUnits by vm.serialUnits.collectAsStateWithLifecycle()
+                                    val repairOrders by vm.repairOrders.collectAsStateWithLifecycle()
+                                    ElectronicsHubScreen(
+                                        language = language,
+                                        currency = shopSettings.currency,
+                                        products = allProducts,
+                                        serialUnits = serialUnits,
+                                        repairOrders = repairOrders,
+                                        onSaveSerial = vm::saveSerialUnit,
+                                        onDeleteSerial = vm::deleteSerialUnit,
+                                        onSaveRepair = vm::saveRepairOrder,
+                                        onDeleteRepair = vm::deleteRepairOrder,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.VariantsHub> {
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val variants by vm.variants.collectAsStateWithLifecycle()
+                                    VariantsHubScreen(
+                                        language = language,
+                                        currency = shopSettings.currency,
+                                        products = allProducts,
+                                        variants = variants,
+                                        onSaveVariant = vm::saveVariant,
+                                        onDeleteVariant = vm::deleteVariant,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.RestaurantHub> {
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val tables by vm.tables.collectAsStateWithLifecycle()
+                                    val kitchenOrders by vm.kitchenOrders.collectAsStateWithLifecycle()
+                                    val recipes by vm.recipes.collectAsStateWithLifecycle()
+                                    val wasteLogs by vm.foodWasteLogs.collectAsStateWithLifecycle()
+                                    RestaurantHubScreen(
+                                        language = language,
+                                        currency = shopSettings.currency,
+                                        serviceChargeBps = if (shopSettings.serviceChargeBps > 0) shopSettings.serviceChargeBps else activeCategoryProfile.rules.defaultServiceChargeBps,
+                                        taxRateBps = shopSettings.taxRateBps,
+                                        products = allProducts,
+                                        tables = tables,
+                                        kitchenOrders = kitchenOrders,
+                                        recipes = recipes,
+                                        wasteLogs = wasteLogs,
+                                        onSaveTable = vm::saveTable,
+                                        onDeleteTable = vm::deleteTable,
+                                        onSaveKitchenOrder = vm::saveKitchenOrder,
+                                        onAdvanceKitchenOrder = vm::advanceKitchenOrderStatus,
+                                        onSaveRecipe = vm::saveRecipe,
+                                        onDeleteRecipe = vm::deleteRecipe,
+                                        onConsumeRecipe = vm::consumeIngredientsForDish,
+                                        onRecordWaste = vm::recordFoodWaste,
+                                        onDeleteWaste = vm::deleteFoodWaste,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.ShiftsPromosHub> {
+                                    val shifts by vm.shifts.collectAsStateWithLifecycle()
+                                    val promotions by vm.promotions.collectAsStateWithLifecycle()
+                                    ShiftsPromosHubScreen(
+                                        language = language,
+                                        currency = shopSettings.currency,
+                                        defaultTerminalLabel = shopSettings.activeTerminalLabel,
+                                        shifts = shifts,
+                                        promotions = promotions,
+                                        onSaveShift = vm::saveShift,
+                                        onSavePromotion = vm::savePromotion,
+                                        onDeletePromotion = vm::deletePromotion,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.BusinessModulesSettings> {
+                                    BusinessModulesSettingsScreen(
+                                        language = language,
+                                        profile = activeCategoryProfile,
+                                        settings = shopSettings,
+                                        enabledModules = enabledModules,
+                                        onToggleModule = vm::toggleBusinessModule,
+                                        onSaveConfig = vm::saveModuleConfig,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
