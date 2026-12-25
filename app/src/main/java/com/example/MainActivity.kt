@@ -230,12 +230,17 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
 
     fun triggerBiometricEnrollment() {
         val host = context as? FragmentActivity ?: return
-        val uid = biometricState.accountUid
-        if (uid.isBlank()) return
-        val allowWeak = biometricState.config.allowWeakFallback ||
-            biometricState.availability == BiometricAvailability.READY_WEAK_ONLY
-        if (biometricState.availability == BiometricAvailability.READY_WEAK_ONLY &&
-            !biometricState.config.allowWeakFallback &&
+        vm.refreshBiometricState(offerEnrollmentAfterLogin = false)
+        val latestBio = vm.biometricState.value
+        val uid = latestBio.accountUid
+        if (uid.isBlank()) {
+            vm.showStatus("Sign in to enable biometric unlock.")
+            return
+        }
+        val allowWeak = latestBio.config.allowWeakFallback ||
+            latestBio.availability == BiometricAvailability.READY_WEAK_ONLY
+        if (latestBio.availability == BiometricAvailability.READY_WEAK_ONLY &&
+            !latestBio.config.allowWeakFallback &&
             !showBiometricEnrollPrompt
         ) {
             vm.showStatus(bioStrings.weakOnlyOptInRequired)
@@ -796,7 +801,10 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                 }
 
                                 composable<AppRoute.SecurityBackup> {
-                                    LaunchedEffect(Unit) { vm.refreshBackupsList() }
+                                    LaunchedEffect(firebaseUser?.uid) {
+                                        vm.refreshBackupsList()
+                                        vm.refreshBiometricState(offerEnrollmentAfterLogin = false)
+                                    }
                                     val activeCashierName by vm.activeCashierName.collectAsStateWithLifecycle()
                                     val isAppLaunchLockEnabled by vm.isAppLaunchLockEnabled.collectAsStateWithLifecycle()
                                     val shopUsers by vm.shopUsers.collectAsStateWithLifecycle()
@@ -872,6 +880,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                 }
 
                                 composable<AppRoute.BiometricSettings> {
+                                    LaunchedEffect(firebaseUser?.uid) {
+                                        vm.refreshBiometricState(offerEnrollmentAfterLogin = false)
+                                    }
                                     BiometricSettingsScreen(
                                         state = biometricState,
                                         language = language,

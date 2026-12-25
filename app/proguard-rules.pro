@@ -36,3 +36,7 @@
 # Firebase App Distribution In-App Update SDK
 -keep class com.google.firebase.appdistribution.** { *; }
 -dontwarn com.google.firebase.appdistribution.**
+
+# Firebase App Check & reCAPTCHA provider SDK (ships without consumer proguard.txt)
+-keep class com.google.firebase.appcheck.** { *; }
+-dontwarn com.google.firebase.appcheck.**

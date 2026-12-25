@@ -2,6 +2,7 @@ package com.example.core.ai
 
 import android.util.Log
 import com.example.core.i18n.AppLanguage
+import com.example.core.security.AppCheckDiagnostics
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -13,13 +14,17 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 class AiStreamError(val kind: Kind, override val message: String, cause: Throwable? = null) :
     Exception(message, cause) {
@@ -220,32 +225,114 @@ class GeminiAssistantService {
                 Log.e(TAG, "Error calling $modelName (emitted=$emittedAny)", t)
                 val shouldFallback = !emittedAny && idx < attempts.lastIndex && isTransientFailure(t)
                 if (!shouldFallback) {
-                    throw classifyError(t)
+                    val classified = classifyError(t)
+                    if (classified.kind == AiStreamError.Kind.APP_CHECK_OR_AUTH) {
+                        val probe = probeAppCheckStatus()
+                        throw AiStreamError(
+                            kind = classified.kind,
+                            message = "${classified.message} | $probe",
+                            cause = classified.cause
+                        )
+                    }
+                    throw classified
                 }
             }
         }
         throw classifyError(lastError ?: IllegalStateException("AI request failed"))
     }
 
+    private suspend fun probeAppCheckStatus(): String {
+        val initStatus = AppCheckDiagnostics.lastStatus
+        val tokenStatus = withTimeoutOrNull(5_000L) {
+            suspendCancellableCoroutine<String> { cont ->
+                try {
+                    FirebaseAppCheck.getInstance()
+                        .getAppCheckToken(false)
+                        .addOnSuccessListener { result ->
+                            val hasToken = result.token.isNotBlank()
+                            if (cont.isActive) {
+                                cont.resume(if (hasToken) "tok=ok" else "tok=empty")
+                            }
+                        }
+                        .addOnFailureListener { e ->
+                            if (cont.isActive) {
+                                cont.resume("tok_err=${safeDiagnosticTag(e)}")
+                            }
+                        }
+                } catch (e: Exception) {
+                    if (cont.isActive) {
+                        cont.resume("tok_exc=${safeDiagnosticTag(e)}")
+                    }
+                }
+            }
+        } ?: "tok=timeout"
+        return "$initStatus; $tokenStatus"
+    }
+
     private fun isTransientFailure(t: Throwable): Boolean {
         if (t is QuotaExceededException || t is RequestTimeoutException || t is ServerException) {
             return true
         }
-        val msg = (t.message.orEmpty() + " " + t.cause?.message.orEmpty()).lowercase()
+        val msg = collectCauseMessages(t).lowercase()
         if (NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
         if (TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return true
         return TRANSIENT_PHRASES.any { msg.contains(it) }
     }
 
+    private fun collectCauseMessages(t: Throwable): String =
+        generateSequence(t) { it.cause }
+            .take(5)
+            .mapNotNull { cur ->
+                val text = cur.message?.trim().orEmpty()
+                if (text.isNotEmpty()) "${cur.javaClass.simpleName}: $text" else cur.javaClass.simpleName
+            }
+            .joinToString(" <- ")
+
+    private fun sanitizeSnippet(raw: String): String =
+        raw
+            .replace(Regex("https?://\\S+"), "<url>")
+            .replace(Regex("AIza[0-9A-Za-z_-]{10,}"), "<key>")
+            .replace(Regex("6L[0-9A-Za-z_-]{15,}"), "<sitekey>")
+            .replace(Regex("eyJ[0-9A-Za-z_.-]{10,}"), "<jwt>")
+            .replace(Regex("[0-9A-Za-z_-]{28,}"), "<id>")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(80)
+
     private fun safeDiagnosticTag(t: Throwable): String {
-        val msg = (t.message.orEmpty() + " " + t.cause?.message.orEmpty()).lowercase()
+        val full = collectCauseMessages(t)
+        val msg = full.lowercase()
         val className = t.javaClass.simpleName
         return when {
-            msg.contains("firebasevertexai") || msg.contains("ai logic") || msg.contains("api has not been used") ->
+            (msg.contains("firebaseappcheck") || msg.contains("app check api")) &&
+                (msg.contains("not been used") || msg.contains("disabled")) ->
+                "App Check API disabled"
+            msg.contains("recaptchaenterprise") &&
+                (msg.contains("not been used") || msg.contains("disabled")) ->
+                "reCAPTCHA Enterprise API disabled"
+            (msg.contains("firebasevertexai") || msg.contains("ai logic") || msg.contains("generativelanguage")) &&
+                (msg.contains("not been used") || msg.contains("disabled")) ->
                 "AI Logic API disabled"
-            msg.contains("recaptcha") -> "reCAPTCHA check failed"
+            msg.contains("api has not been used") || msg.contains("service_disabled") ->
+                "Cloud API disabled (403)"
+            msg.contains("too many attempts") || msg.contains("throttl") ->
+                "App Check throttled"
+            msg.contains("invalid site key") || msg.contains("site key") ->
+                "Invalid reCAPTCHA site key"
+            msg.contains("package") && msg.contains("recaptcha") ->
+                "reCAPTCHA package mismatch"
+            msg.contains("app attestation failed") ->
+                "App attestation failed (403)"
+            msg.contains("app check token is invalid") || msg.contains("token is invalid") ->
+                "App Check token invalid (403)"
+            msg.contains("placeholder") ->
+                "App Check placeholder token"
+            msg.contains("debug") && (msg.contains("token") || msg.contains("invalid")) ->
+                "Debug token rejected"
+            msg.contains("recaptcha") ->
+                "reCAPTCHA: ${sanitizeSnippet(t.message.orEmpty().ifBlank { className })}"
             msg.contains("app check") || msg.contains("appcheck") || msg.contains("attestation") ->
-                "App Check token rejected"
+                "AppCheck: ${sanitizeSnippet(t.message.orEmpty().ifBlank { className })}"
             msg.contains("403") -> "HTTP 403"
             msg.contains("401") -> "HTTP 401"
             msg.contains("404") -> "Model/endpoint not found (404)"
@@ -254,13 +341,13 @@ class GeminiAssistantService {
             msg.contains("unauthenticated") -> "UNAUTHENTICATED"
             msg.contains("unknownhost") || msg.contains("unable to resolve host") -> "DNS/host error"
             msg.contains("ssl") || msg.contains("cert") -> "TLS error"
-            else -> className.ifBlank { "Error" }
+            else -> sanitizeSnippet(className.ifBlank { "Error" })
         }
     }
 
     private fun classifyError(t: Throwable): AiStreamError {
         if (t is AiStreamError) return t
-        val msg = (t.message.orEmpty() + " " + t.cause?.message.orEmpty()).lowercase()
+        val msg = collectCauseMessages(t).lowercase()
         val tag = safeDiagnosticTag(t)
         return when {
             t is TimeoutCancellationException || t is RequestTimeoutException ->
@@ -276,7 +363,8 @@ class GeminiAssistantService {
                 msg.contains("ai logic") ||
                 msg.contains("firebasevertexai") ||
                 msg.contains("api has not been used") ||
-                msg.contains("not enabled") ->
+                msg.contains("not enabled") ||
+                msg.contains("placeholder") ->
                 AiStreamError(AiStreamError.Kind.APP_CHECK_OR_AUTH, tag, t)
             t is ServerException || msg.contains("503") || msg.contains("504") || msg.contains("network") ->
                 AiStreamError(AiStreamError.Kind.NETWORK_OR_SERVER, tag, t)

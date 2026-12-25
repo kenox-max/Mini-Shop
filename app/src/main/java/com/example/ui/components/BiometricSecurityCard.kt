@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.i18n.AppLanguage
@@ -190,7 +193,15 @@ fun BiometricSecurityCard(
 
             if (avail == BiometricAvailability.READY_WEAK_ONLY) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = cfg.allowWeakFallback,
+                            role = Role.Switch,
+                            onValueChange = onToggleAllowWeakFallback
+                        )
+                        .testTag("biometric_weak_fallback_switch"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -204,16 +215,25 @@ fun BiometricSecurityCard(
                     }
                     Switch(
                         checked = cfg.allowWeakFallback,
-                        onCheckedChange = onToggleAllowWeakFallback,
-                        modifier = Modifier.testTag("biometric_weak_fallback_switch")
+                        onCheckedChange = null
                     )
                 }
             }
 
             HorizontalDivider()
 
+            val enableSwitchInteractive = (canEnable || cfg.enabled) && state.accountUid.isNotBlank()
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = cfg.enabled,
+                        enabled = enableSwitchInteractive,
+                        role = Role.Switch,
+                        onValueChange = onToggleEnabled
+                    )
+                    .testTag("biometric_enable_switch"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -227,15 +247,40 @@ fun BiometricSecurityCard(
                 }
                 Switch(
                     checked = cfg.enabled,
-                    onCheckedChange = onToggleEnabled,
-                    enabled = (canEnable || cfg.enabled) && state.accountUid.isNotBlank(),
-                    modifier = Modifier.testTag("biometric_enable_switch")
+                    onCheckedChange = null,
+                    enabled = enableSwitchInteractive
                 )
+            }
+
+            if (!cfg.enabled && enableSwitchInteractive) {
+                Button(
+                    onClick = { onToggleEnabled(true) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("biometric_activate_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(s.enrollDialogEnable)
+                }
             }
 
             if (cfg.enabled) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = cfg.requireOnReopen,
+                            role = Role.Switch,
+                            onValueChange = onToggleRequireOnReopen
+                        )
+                        .testTag("biometric_reopen_switch"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -249,8 +294,7 @@ fun BiometricSecurityCard(
                     }
                     Switch(
                         checked = cfg.requireOnReopen,
-                        onCheckedChange = onToggleRequireOnReopen,
-                        modifier = Modifier.testTag("biometric_reopen_switch")
+                        onCheckedChange = null
                     )
                 }
 
@@ -279,7 +323,15 @@ fun BiometricSecurityCard(
 
                 if (!state.isEmployee) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = cfg.requireForSensitiveOps,
+                                role = Role.Switch,
+                                onValueChange = onToggleRequireSensitiveOps
+                            )
+                            .testTag("biometric_sensitive_ops_switch"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -293,8 +345,7 @@ fun BiometricSecurityCard(
                         }
                         Switch(
                             checked = cfg.requireForSensitiveOps,
-                            onCheckedChange = onToggleRequireSensitiveOps,
-                            modifier = Modifier.testTag("biometric_sensitive_ops_switch")
+                            onCheckedChange = null
                         )
                     }
                 }

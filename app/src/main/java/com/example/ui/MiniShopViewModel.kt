@@ -675,15 +675,19 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun currentBiometricUid(): String = BiometricPolicy.resolveActiveAccountUid(
-        firebaseUid = _firebaseUser.value?.uid,
-        firebaseReady = GoogleAuthHelper.isFirebaseReady(getApplication())
-    )
+    private fun currentBiometricUid(): String {
+        val liveUser = _firebaseUser.value ?: GoogleAuthHelper.currentUserOrNull(getApplication())
+        return BiometricPolicy.resolveActiveAccountUid(
+            firebaseUid = liveUser?.uid,
+            firebaseReady = GoogleAuthHelper.isFirebaseReady(getApplication())
+        )
+    }
 
     fun refreshBiometricState(
         offerEnrollmentAfterLogin: Boolean = false,
         keyInvalidatedNotice: String? = _biometricState.value.keyInvalidatedNotice
     ) {
+        val liveUser = _firebaseUser.value ?: GoogleAuthHelper.currentUserOrNull(getApplication())
         val uid = currentBiometricUid()
         val availability = biometricManager.checkAvailability()
         val config = if (uid.isNotBlank()) biometricManager.configStore.getConfig(uid) else com.example.core.security.BiometricUserConfig()
@@ -691,7 +695,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val session = _permissionSession.value
         val isCloudEmp = session.accountType == AccountType.EMPLOYEE && session.roleId != "local_cashier"
         val isRestricted = _accountBootstrapState.value?.isRestricted == true || !session.isActive
-        val email = _firebaseUser.value?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
+        val email = liveUser?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
 
         val effectiveNotice = if (config.enabled) null else keyInvalidatedNotice
         _biometricState.value = BiometricSecurityUiState(
@@ -2615,6 +2619,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private fun onFirebaseAuthenticated(user: FirebaseUser) {
         _firebaseUser.value = user
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
         lastSyncWasPermissionDenied = false
         cancelCloudListeners()
         viewModelScope.launch {
