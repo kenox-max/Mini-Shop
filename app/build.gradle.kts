@@ -137,6 +137,7 @@ dependencies {
   implementation(libs.googleid)
   implementation(libs.play.services.auth)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.biometric)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)

@@ -62,6 +62,8 @@ import com.example.core.backup.BackupInspection
 import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.security.BiometricAutoLockTimeout
+import com.example.core.security.BiometricSecurityUiState
 import com.example.core.security.DriveBackupStatusSnapshot
 import com.example.core.security.LicenseVerificationState
 import com.example.core.security.OwnerCredentialType
@@ -73,6 +75,7 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.ShopTypeEntity
 import com.example.data.local.ShopUserEntity
 import com.example.ui.components.AppUpdatesSettingsCard
+import com.example.ui.components.BiometricSecurityCard
 import com.example.ui.components.GoogleDriveAutoBackupCard
 import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.theme.JetBrainsMono
@@ -136,7 +139,14 @@ fun SettingsBackupSecurityScreen(
     renderRestoreDialog: Boolean = true,
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     onCheckForUpdates: () -> Unit = {},
-    onStartAppUpdate: () -> Unit = {}
+    onStartAppUpdate: () -> Unit = {},
+    biometricState: BiometricSecurityUiState = BiometricSecurityUiState(),
+    onToggleBiometricEnabled: (Boolean) -> Unit = {},
+    onToggleBiometricRequireReopen: (Boolean) -> Unit = {},
+    onSelectBiometricTimeout: (BiometricAutoLockTimeout) -> Unit = {},
+    onToggleBiometricSensitiveOps: (Boolean) -> Unit = {},
+    onToggleBiometricWeakFallback: (Boolean) -> Unit = {},
+    onOpenDeviceBiometricSettings: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -332,6 +342,19 @@ fun SettingsBackupSecurityScreen(
                     activeCashierName = activeCashierName,
                     onSaveShopUser = onSaveShopUser,
                     onSelectActiveCashier = onSelectActiveCashier
+                )
+            }
+
+            item {
+                BiometricSecurityCard(
+                    state = biometricState,
+                    language = currentLanguage,
+                    onToggleEnabled = onToggleBiometricEnabled,
+                    onToggleRequireOnReopen = onToggleBiometricRequireReopen,
+                    onSelectAutoLockTimeout = onSelectBiometricTimeout,
+                    onToggleRequireSensitiveOps = onToggleBiometricSensitiveOps,
+                    onToggleAllowWeakFallback = onToggleBiometricWeakFallback,
+                    onOpenDeviceSettings = onOpenDeviceBiometricSettings
                 )
             }
 

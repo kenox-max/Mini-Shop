@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Replay
@@ -270,7 +271,10 @@ fun OwnerUnlockDialog(
     credentialType: OwnerCredentialType = OwnerCredentialType.PASSWORD,
     onVerify: suspend (String) -> VerifyPasswordResult,
     onUnlocked: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showBiometricButton: Boolean = false,
+    biometricButtonLabel: String = "Unlock with Biometrics",
+    onBiometricClick: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -325,6 +329,23 @@ fun OwnerUnlockDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error
                     )
+                }
+                if (showBiometricButton) {
+                    OutlinedButton(
+                        onClick = onBiometricClick,
+                        enabled = !isVerifying,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("owner_unlock_biometric_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fingerprint,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(biometricButtonLabel)
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

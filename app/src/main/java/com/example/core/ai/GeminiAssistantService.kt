@@ -237,20 +237,51 @@ class GeminiAssistantService {
         return TRANSIENT_PHRASES.any { msg.contains(it) }
     }
 
+    private fun safeDiagnosticTag(t: Throwable): String {
+        val msg = (t.message.orEmpty() + " " + t.cause?.message.orEmpty()).lowercase()
+        val className = t.javaClass.simpleName
+        return when {
+            msg.contains("firebasevertexai") || msg.contains("ai logic") || msg.contains("api has not been used") ->
+                "AI Logic API disabled"
+            msg.contains("recaptcha") -> "reCAPTCHA check failed"
+            msg.contains("app check") || msg.contains("appcheck") || msg.contains("attestation") ->
+                "App Check token rejected"
+            msg.contains("403") -> "HTTP 403"
+            msg.contains("401") -> "HTTP 401"
+            msg.contains("404") -> "Model/endpoint not found (404)"
+            msg.contains("400") -> "Invalid request (400)"
+            msg.contains("permission_denied") -> "PERMISSION_DENIED"
+            msg.contains("unauthenticated") -> "UNAUTHENTICATED"
+            msg.contains("unknownhost") || msg.contains("unable to resolve host") -> "DNS/host error"
+            msg.contains("ssl") || msg.contains("cert") -> "TLS error"
+            else -> className.ifBlank { "Error" }
+        }
+    }
+
     private fun classifyError(t: Throwable): AiStreamError {
         if (t is AiStreamError) return t
         val msg = (t.message.orEmpty() + " " + t.cause?.message.orEmpty()).lowercase()
+        val tag = safeDiagnosticTag(t)
         return when {
             t is TimeoutCancellationException || t is RequestTimeoutException ->
                 AiStreamError(AiStreamError.Kind.TIMEOUT, "AI response timed out.", t)
             t is QuotaExceededException || msg.contains("429") || msg.contains("quota") || msg.contains("resource_exhausted") ->
                 AiStreamError(AiStreamError.Kind.QUOTA, "AI quota temporarily reached.", t)
-            msg.contains("403") || msg.contains("401") || msg.contains("app check") || msg.contains("appcheck") ->
-                AiStreamError(AiStreamError.Kind.APP_CHECK_OR_AUTH, "App Check or authorization rejected.", t)
+            msg.contains("403") ||
+                msg.contains("401") ||
+                msg.contains("app check") ||
+                msg.contains("appcheck") ||
+                msg.contains("attestation") ||
+                msg.contains("recaptcha") ||
+                msg.contains("ai logic") ||
+                msg.contains("firebasevertexai") ||
+                msg.contains("api has not been used") ||
+                msg.contains("not enabled") ->
+                AiStreamError(AiStreamError.Kind.APP_CHECK_OR_AUTH, tag, t)
             t is ServerException || msg.contains("503") || msg.contains("504") || msg.contains("network") ->
-                AiStreamError(AiStreamError.Kind.NETWORK_OR_SERVER, "Service temporarily unavailable.", t)
+                AiStreamError(AiStreamError.Kind.NETWORK_OR_SERVER, tag, t)
             else ->
-                AiStreamError(AiStreamError.Kind.UNKNOWN, t.localizedMessage ?: "AI request failed.", t)
+                AiStreamError(AiStreamError.Kind.UNKNOWN, tag, t)
         }
     }
 }

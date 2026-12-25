@@ -53,6 +53,14 @@ import com.example.core.i18n.stringsFor
 import com.example.core.security.AccountType
 import com.example.core.security.AppPermission
 import com.example.core.security.AuthorizationDeniedException
+import com.example.core.security.BiometricAuthManager
+import com.example.core.security.BiometricAuthStrength
+import com.example.core.security.BiometricAutoLockTimeout
+import com.example.core.security.BiometricAvailability
+import com.example.core.security.BiometricPolicy
+import com.example.core.security.BiometricPromptOutcome
+import com.example.core.security.BiometricSecurityUiState
+import com.example.core.security.BiometricStrings
 import com.example.core.security.DriveBackupStatusSnapshot
 import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.EmployeeAccountStatus
@@ -177,6 +185,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val moduleRepository = ModuleOperationsRepository(db)
     val accessControlRepository = AccessControlRepository(db)
     val securityService = OwnerSecurityService(application)
+    val biometricManager = BiometricAuthManager(application)
     val licenseService = LicenseService(application)
     val backupService = BackupService(application)
     val exporter = ReceiptAndReportExporter(application)
@@ -284,7 +293,15 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _adminLoading = MutableStateFlow(false)
     val adminLoading: StateFlow<Boolean> = _adminLoading.asStateFlow()
 
-    private val _isAppUnlockedForSession = MutableStateFlow(!securityService.isAppLaunchLockEnabled())
+    private val initialBoundBioUid = biometricManager.configStore.getLastBoundUid()
+    private val initialBioConfig = initialBoundBioUid?.let { biometricManager.configStore.getConfig(it) }
+    private val initialBioLockActive = initialBioConfig?.enabled == true &&
+        initialBioConfig.requireOnReopen &&
+        biometricManager.checkAvailability().isReady
+
+    private val _isAppUnlockedForSession = MutableStateFlow(
+        !securityService.isAppLaunchLockEnabled() && !initialBioLockActive
+    )
     val isAppUnlockedForSession: StateFlow<Boolean> = _isAppUnlockedForSession.asStateFlow()
 
     private val _currentRole = MutableStateFlow(securityService.getCurrentRole())
@@ -301,6 +318,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private val _isAppLaunchLockEnabled = MutableStateFlow(securityService.isAppLaunchLockEnabled())
     val isAppLaunchLockEnabled: StateFlow<Boolean> = _isAppLaunchLockEnabled.asStateFlow()
+
+    private val _biometricState = MutableStateFlow(
+        BiometricSecurityUiState(
+            accountUid = initialBoundBioUid.orEmpty(),
+            availability = biometricManager.checkAvailability(),
+            config = initialBioConfig ?: com.example.core.security.BiometricUserConfig()
+        )
+    )
+    val biometricState: StateFlow<BiometricSecurityUiState> = _biometricState.asStateFlow()
+
+    private val _biometricStatusMessage = MutableStateFlow<String?>(null)
+    val biometricStatusMessage: StateFlow<String?> = _biometricStatusMessage.asStateFlow()
+
+    private val _showBiometricEnrollPrompt = MutableStateFlow(false)
+    val showBiometricEnrollPrompt: StateFlow<Boolean> = _showBiometricEnrollPrompt.asStateFlow()
+
+    private var lastBackgroundedAtMs: Long = 0L
+    private var lastSignInWasInteractive: Boolean = false
 
     private val _shopSettings = MutableStateFlow(securityService.getShopSettings())
     val shopSettings: StateFlow<ShopSettings> = _shopSettings.asStateFlow()
@@ -602,9 +637,282 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun lockOnAppBackground() {
-        if (securityService.isOwnerPasswordSet() && _isAppLaunchLockEnabled.value) {
+        val now = System.currentTimeMillis()
+        lastBackgroundedAtMs = now
+        val bio = _biometricState.value
+        val bioReopenActive = bio.isActiveForUnlock && bio.config.requireOnReopen
+        val ownerPinActive = securityService.isOwnerPasswordSet() && _isAppLaunchLockEnabled.value
+        if (BiometricPolicy.shouldLockAfterBackground(
+                lastBackgroundedAtMs = now,
+                nowMs = now,
+                timeout = bio.config.autoLockTimeout,
+                isBiometricReopenLockActive = bioReopenActive,
+                isOwnerPinLaunchLockActive = ownerPinActive
+            )
+        ) {
+            _biometricStatusMessage.value = null
             _isAppUnlockedForSession.value = false
         }
+    }
+
+    fun onAppForegrounded() {
+        val prevBg = lastBackgroundedAtMs
+        lastBackgroundedAtMs = 0L
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
+        val bio = _biometricState.value
+        val bioReopenActive = bio.isActiveForUnlock && bio.config.requireOnReopen
+        val ownerPinActive = securityService.isOwnerPasswordSet() && _isAppLaunchLockEnabled.value
+        if (prevBg > 0L && BiometricPolicy.shouldLockAfterBackground(
+                lastBackgroundedAtMs = prevBg,
+                nowMs = System.currentTimeMillis(),
+                timeout = bio.config.autoLockTimeout,
+                isBiometricReopenLockActive = bioReopenActive,
+                isOwnerPinLaunchLockActive = ownerPinActive
+            )
+        ) {
+            _biometricStatusMessage.value = null
+            _isAppUnlockedForSession.value = false
+        }
+    }
+
+    private fun currentBiometricUid(): String = BiometricPolicy.resolveActiveAccountUid(
+        firebaseUid = _firebaseUser.value?.uid,
+        firebaseReady = GoogleAuthHelper.isFirebaseReady(getApplication())
+    )
+
+    fun refreshBiometricState(
+        offerEnrollmentAfterLogin: Boolean = false,
+        keyInvalidatedNotice: String? = _biometricState.value.keyInvalidatedNotice
+    ) {
+        val uid = currentBiometricUid()
+        val availability = biometricManager.checkAvailability()
+        val config = if (uid.isNotBlank()) biometricManager.configStore.getConfig(uid) else com.example.core.security.BiometricUserConfig()
+        val dismissed = if (uid.isNotBlank()) biometricManager.configStore.isPromptDismissed(uid) else false
+        val session = _permissionSession.value
+        val isCloudEmp = session.accountType == AccountType.EMPLOYEE && session.roleId != "local_cashier"
+        val isRestricted = _accountBootstrapState.value?.isRestricted == true || !session.isActive
+        val email = _firebaseUser.value?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
+
+        val effectiveNotice = if (config.enabled) null else keyInvalidatedNotice
+        _biometricState.value = BiometricSecurityUiState(
+            accountUid = uid,
+            accountEmail = email,
+            isEmployee = isCloudEmp,
+            availability = availability,
+            config = config,
+            enrollmentPromptDismissed = dismissed,
+            keyInvalidatedNotice = effectiveNotice
+        )
+
+        if (uid.isNotBlank() && config.enabled && !isRestricted) {
+            biometricManager.configStore.setLastBoundUid(uid)
+        }
+
+        if (offerEnrollmentAfterLogin) {
+            val shouldOffer = BiometricPolicy.canOfferEnrollment(
+                availability = availability,
+                alreadyEnabled = config.enabled,
+                dismissedForAccount = dismissed,
+                isAccountAuthenticated = uid.isNotBlank(),
+                isAccountRestricted = isRestricted
+            )
+            if (shouldOffer) {
+                _showBiometricEnrollPrompt.value = true
+            }
+        }
+    }
+
+    fun dismissBiometricEnrollPrompt(permanentlyForAccount: Boolean = true) {
+        _showBiometricEnrollPrompt.value = false
+        if (permanentlyForAccount) {
+            val uid = currentBiometricUid()
+            if (uid.isNotBlank()) {
+                biometricManager.configStore.setPromptDismissed(uid, true)
+            }
+        }
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
+    }
+
+    fun completeBiometricEnrollment(strength: BiometricAuthStrength) {
+        val uid = currentBiometricUid()
+        if (uid.isBlank() || strength == BiometricAuthStrength.NONE) return
+        val existing = biometricManager.configStore.getConfig(uid)
+        val updated = existing.copy(
+            enabled = true,
+            requireOnReopen = true,
+            enrolledAtMs = System.currentTimeMillis(),
+            allowWeakFallback = if (strength == BiometricAuthStrength.WEAK_FALLBACK) true else existing.allowWeakFallback,
+            strength = strength
+        )
+        biometricManager.configStore.saveConfig(uid, updated)
+        biometricManager.configStore.setLastBoundUid(uid)
+        biometricManager.configStore.setPromptDismissed(uid, false)
+        _showBiometricEnrollPrompt.value = false
+        _biometricStatusMessage.value = null
+        refreshBiometricState(offerEnrollmentAfterLogin = false, keyInvalidatedNotice = null)
+        val bs = BiometricStrings.get(language.value)
+        _statusMessage.value = bs.enabledSuccessMessage
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.logAudit(
+                action = "BIOMETRIC_ENABLED",
+                entityType = "SECURITY",
+                entityId = BiometricPolicy.accountScopeHash(uid),
+                summary = "Biometric unlock enabled (${strength.name})",
+                actorRole = _currentRole.value.name
+            )
+        }
+    }
+
+    fun disableBiometricForCurrentAccount() {
+        val uid = currentBiometricUid()
+        if (uid.isBlank()) return
+        biometricManager.disableForAccount(uid)
+        _biometricStatusMessage.value = null
+        refreshBiometricState(offerEnrollmentAfterLogin = false, keyInvalidatedNotice = null)
+        _statusMessage.value = BiometricStrings.get(language.value).disabledMessage
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.logAudit(
+                action = "BIOMETRIC_DISABLED",
+                entityType = "SECURITY",
+                entityId = BiometricPolicy.accountScopeHash(uid),
+                summary = "Biometric unlock disabled",
+                actorRole = _currentRole.value.name
+            )
+        }
+    }
+
+    fun setBiometricRequireOnReopen(enabled: Boolean) {
+        val uid = currentBiometricUid()
+        if (uid.isBlank()) return
+        val existing = biometricManager.configStore.getConfig(uid)
+        biometricManager.configStore.saveConfig(uid, existing.copy(requireOnReopen = enabled))
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
+    }
+
+    fun setBiometricAutoLockTimeout(timeout: BiometricAutoLockTimeout) {
+        val uid = currentBiometricUid()
+        if (uid.isBlank()) return
+        val existing = biometricManager.configStore.getConfig(uid)
+        biometricManager.configStore.saveConfig(uid, existing.copy(autoLockTimeout = timeout))
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
+    }
+
+    fun setBiometricRequireForSensitiveOps(enabled: Boolean) {
+        val uid = currentBiometricUid()
+        if (uid.isBlank()) return
+        val existing = biometricManager.configStore.getConfig(uid)
+        biometricManager.configStore.saveConfig(uid, existing.copy(requireForSensitiveOps = enabled))
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
+    }
+
+    fun setBiometricAllowWeakFallback(allowed: Boolean) {
+        val uid = currentBiometricUid()
+        if (uid.isBlank()) return
+        val existing = biometricManager.configStore.getConfig(uid)
+        if (!allowed && existing.strength == BiometricAuthStrength.WEAK_FALLBACK) {
+            biometricManager.disableForAccount(uid)
+        }
+        val currentAfter = biometricManager.configStore.getConfig(uid)
+        biometricManager.configStore.saveConfig(uid, currentAfter.copy(allowWeakFallback = allowed))
+        refreshBiometricState(offerEnrollmentAfterLogin = false)
+    }
+
+    fun handleBiometricUnlockOutcome(outcome: BiometricPromptOutcome) {
+        val bs = BiometricStrings.get(language.value)
+        when (outcome) {
+            BiometricPromptOutcome.Success -> {
+                _biometricStatusMessage.value = null
+                _isAppUnlockedForSession.value = true
+                val session = _permissionSession.value
+                val isCloudEmp = session.accountType == AccountType.EMPLOYEE && session.roleId != "local_cashier"
+                if (!isCloudEmp) {
+                    securityService.setCurrentRole(UserRole.OWNER)
+                    _currentRole.value = UserRole.OWNER
+                    if (session.roleId == "local_cashier" || session.isOwner) {
+                        val u = _firebaseUser.value
+                        _permissionSession.value = PermissionSession.owner(
+                            businessId = u?.uid.orEmpty(),
+                            uid = u?.uid.orEmpty(),
+                            name = _shopSettings.value.ownerName.ifBlank { "Owner" },
+                            email = u?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
+                        )
+                    }
+                }
+                val uid = currentBiometricUid()
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.logAudit(
+                        action = "BIOMETRIC_UNLOCK",
+                        entityType = "SECURITY",
+                        entityId = if (uid.isNotBlank()) BiometricPolicy.accountScopeHash(uid) else "LOCAL",
+                        summary = "App unlocked via biometric verification",
+                        actorRole = _currentRole.value.name
+                    )
+                }
+            }
+            BiometricPromptOutcome.Cancelled -> {
+                _biometricStatusMessage.value = bs.cancelledMessage
+            }
+            BiometricPromptOutcome.FallbackRequested -> {
+                _biometricStatusMessage.value = null
+            }
+            BiometricPromptOutcome.KeyInvalidated -> {
+                _biometricStatusMessage.value = bs.keyInvalidatedMessage
+                refreshBiometricState(
+                    offerEnrollmentAfterLogin = false,
+                    keyInvalidatedNotice = bs.keyInvalidatedMessage
+                )
+            }
+            BiometricPromptOutcome.NoBoundAccount -> {
+                _biometricStatusMessage.value = bs.keyInvalidatedMessage
+                refreshBiometricState(offerEnrollmentAfterLogin = false)
+            }
+            is BiometricPromptOutcome.Error -> {
+                _biometricStatusMessage.value = if (outcome.isLockout) {
+                    bs.lockoutMessage
+                } else {
+                    outcome.message.ifBlank { bs.cancelledMessage }
+                }
+            }
+        }
+    }
+
+    fun handleBiometricEnrollmentError(outcome: BiometricPromptOutcome) {
+        val bs = BiometricStrings.get(language.value)
+        when (outcome) {
+            BiometricPromptOutcome.Cancelled -> _statusMessage.value = bs.cancelledMessage
+            BiometricPromptOutcome.KeyInvalidated -> {
+                _statusMessage.value = bs.keyInvalidatedMessage
+                refreshBiometricState(offerEnrollmentAfterLogin = false, keyInvalidatedNotice = bs.keyInvalidatedMessage)
+            }
+            is BiometricPromptOutcome.Error -> _statusMessage.value = if (outcome.isLockout) bs.lockoutMessage else outcome.message
+            else -> Unit
+        }
+    }
+
+    fun unlockOwnerViaBiometric() {
+        securityService.setCurrentRole(UserRole.OWNER)
+        _currentRole.value = UserRole.OWNER
+        val u = _firebaseUser.value
+        _permissionSession.value = PermissionSession.owner(
+            businessId = u?.uid.orEmpty(),
+            uid = u?.uid.orEmpty(),
+            name = _shopSettings.value.ownerName.ifBlank { "Owner" },
+            email = u?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.logAudit(
+                action = "OWNER_UNLOCK_BIOMETRIC",
+                entityType = "SECURITY",
+                entityId = "OWNER",
+                summary = "Owner role unlocked with biometrics",
+                actorRole = UserRole.OWNER.name
+            )
+        }
+    }
+
+    fun signOutAndSwitchAccount(context: Context) {
+        _isAppUnlockedForSession.value = !securityService.isAppLaunchLockEnabled()
+        signOut(context)
     }
 
     fun saveShopSettings(settings: ShopSettings) {
@@ -2078,11 +2386,17 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     // --- Google Sign-In, Onboarding & Cloud Sync ---
 
     fun attemptSilentSignIn(context: Context) {
-        if (!GoogleAuthHelper.isFirebaseReady(context)) return
+        if (!GoogleAuthHelper.isFirebaseReady(context)) {
+            refreshBiometricState(offerEnrollmentAfterLogin = false)
+            return
+        }
         viewModelScope.launch {
             val outcome = GoogleAuthHelper.attemptAutoSignIn(context)
             if (outcome is GoogleSignInOutcome.Success) {
+                lastSignInWasInteractive = false
                 onFirebaseAuthenticated(outcome.user)
+            } else {
+                refreshBiometricState(offerEnrollmentAfterLogin = false)
             }
         }
     }
@@ -2093,7 +2407,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             _isSigningIn.value = true
             _signInError.value = null
             when (val outcome = GoogleAuthHelper.signInInteractive(activityContext)) {
-                is GoogleSignInOutcome.Success -> onFirebaseAuthenticated(outcome.user)
+                is GoogleSignInOutcome.Success -> {
+                    lastSignInWasInteractive = true
+                    _isAppUnlockedForSession.value = true
+                    onFirebaseAuthenticated(outcome.user)
+                }
                 GoogleSignInOutcome.Cancelled -> Unit
                 is GoogleSignInOutcome.Error -> _signInError.value = outcome.message
             }
@@ -2111,6 +2429,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             cachedDriveAccessToken = null
             hasCheckedFreshInstallDrive = false
             lastSyncWasPermissionDenied = false
+            lastSignInWasInteractive = false
+            biometricManager.configStore.setLastBoundUid(null)
+            _showBiometricEnrollPrompt.value = false
+            _biometricStatusMessage.value = null
             _cloudSyncError.value = null
             _freshInstallDrivePromptBackup.value = null
             _driveBackupsList.value = emptyList()
@@ -2126,6 +2448,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             _adminUsers.value = emptyList()
             _adminComplaints.value = emptyList()
             _signInError.value = null
+            refreshBiometricState(offerEnrollmentAfterLogin = false, keyInvalidatedNotice = null)
         }
     }
 
@@ -2378,6 +2701,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                 }
+                val isInteractive = lastSignInWasInteractive
+                lastSignInWasInteractive = false
+                if (!isInteractive &&
+                    !securityService.isAppLaunchLockEnabled() &&
+                    initialBoundBioUid != user.uid &&
+                    !biometricManager.configStore.getConfig(user.uid).enabled
+                ) {
+                    _isAppUnlockedForSession.value = true
+                }
+                refreshBiometricState(offerEnrollmentAfterLogin = isInteractive && empStatus == EmployeeAccountStatus.ACTIVE)
                 return@launch
             }
 
@@ -2442,6 +2775,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     setPendingCloudSyncState(pending = false, error = null)
                 }
+                val isInteractive = lastSignInWasInteractive
+                lastSignInWasInteractive = false
+                if (!isInteractive &&
+                    !securityService.isAppLaunchLockEnabled() &&
+                    initialBoundBioUid != user.uid &&
+                    !biometricManager.configStore.getConfig(user.uid).enabled
+                ) {
+                    _isAppUnlockedForSession.value = true
+                }
+                refreshBiometricState(offerEnrollmentAfterLogin = isInteractive && !state.isRestricted)
                 startCloudListeners(user.uid, isAdmin = state.isAdmin)
                 maybeCheckDriveBackupForFreshInstall()
             }.onFailure { err ->
@@ -2458,6 +2801,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 setPendingCloudSyncState(pending = true, error = err.message ?: s().msgSavedOfflinePending)
                 performCloudProfileSync(user = user, settings = effectiveSettings, bootstrapState = null)
                 val isBootstrapAdmin = user.email.equals(GoogleAuthHelper.BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+                val isInteractive = lastSignInWasInteractive
+                lastSignInWasInteractive = false
+                refreshBiometricState(offerEnrollmentAfterLogin = isInteractive)
                 startCloudListeners(user.uid, isAdmin = isBootstrapAdmin)
                 maybeCheckDriveBackupForFreshInstall()
             }

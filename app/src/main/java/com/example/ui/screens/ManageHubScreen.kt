@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ContactSupport
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Medication
@@ -50,6 +51,7 @@ import com.example.core.i18n.AppLanguage
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.security.AccountType
 import com.example.core.security.AppPermission
+import com.example.core.security.BiometricStrings
 import com.example.core.security.LocalPermissionSession
 import com.example.core.security.StaffStrings
 import com.example.core.security.UserRole
@@ -264,6 +266,15 @@ fun ManageHubScreen(
                     modifier = Modifier.testTag("manage_business_modules")
                 )
             }
+        }
+        item {
+            ManageTile(
+                title = BiometricStrings.get(currentLanguage).sectionTitle,
+                icon = Icons.Default.Fingerprint,
+                locked = false,
+                onClick = { onNavigate(AppRoute.BiometricSettings) },
+                modifier = Modifier.testTag("manage_biometric_settings")
+            )
         }
         if (!isCloudEmployee) {
             item {

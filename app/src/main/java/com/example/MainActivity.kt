@@ -2,14 +2,16 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -64,6 +66,10 @@ import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.stringsFor
 import com.example.core.security.AccountType
 import com.example.core.security.AppPermission
+import com.example.core.security.BiometricAvailability
+import com.example.core.security.BiometricPolicy
+import com.example.core.security.BiometricPromptOutcome
+import com.example.core.security.BiometricStrings
 import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.LocalPermissionSession
 import com.example.core.security.UserRole
@@ -71,6 +77,7 @@ import com.example.core.security.configureAppCheck
 import com.example.core.update.AppUpdateNotifier
 import com.example.ui.AiAssistantViewModel
 import com.example.ui.MiniShopViewModel
+import com.example.ui.components.BiometricEnrollmentDialog
 import com.example.ui.components.CalculatorDialog
 import com.example.ui.components.DriveRestoreDialog
 import com.example.ui.components.EnableDriveBackupPasswordDialog
@@ -83,6 +90,7 @@ import com.example.ui.navigation.requiresOwnerRole
 import com.example.ui.screens.AdminConsoleScreen
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AppPrivacyLockScreen
+import com.example.ui.screens.BiometricSettingsScreen
 import com.example.ui.screens.ContactUsScreen
 import com.example.ui.screens.CustomersCreditScreen
 import com.example.ui.screens.DashboardScreen
@@ -106,7 +114,7 @@ import com.example.ui.screens.modules.ShiftsPromosHubScreen
 import com.example.ui.screens.modules.VariantsHubScreen
 import com.example.ui.theme.MiniShopTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
@@ -152,6 +160,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
     val pendingDriveConsentIntent by vm.pendingDriveConsentIntent.collectAsStateWithLifecycle()
     val pendingRestoreGlobal by vm.pendingRestoreInspection.collectAsStateWithLifecycle()
     val appUpdateState by vm.appUpdateState.collectAsStateWithLifecycle()
+    val biometricState by vm.biometricState.collectAsStateWithLifecycle()
+    val biometricStatusMessage by vm.biometricStatusMessage.collectAsStateWithLifecycle()
+    val showBiometricEnrollPrompt by vm.showBiometricEnrollPrompt.collectAsStateWithLifecycle()
+    val isAppLaunchLockEnabled by vm.isAppLaunchLockEnabled.collectAsStateWithLifecycle()
+    val bioStrings = remember(language) { BiometricStrings.get(language) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -189,14 +202,109 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
         vm.setThemeMode(if (useDarkTheme) AppThemeMode.LIGHT else AppThemeMode.DARK)
     }
 
+    fun openDeviceBiometricSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_BIOMETRIC_ENROLL)
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+        }
+    }
+
+    fun triggerBiometricUnlock() {
+        val host = context as? FragmentActivity ?: return
+        val uid = biometricState.accountUid
+        val label = biometricState.accountEmail.ifBlank { shopSettings.shopName.ifBlank { strings.appName } }
+        val negativeText = if (isOwnerPasswordSet) bioStrings.usePinFallback else bioStrings.cancelButton
+        vm.biometricManager.authenticateForUnlock(
+            activity = host,
+            uid = uid,
+            title = bioStrings.promptUnlockTitle,
+            subtitle = "${bioStrings.promptUnlockSubtitlePrefix} $label",
+            negativeButtonText = negativeText,
+            onResult = vm::handleBiometricUnlockOutcome
+        )
+    }
+
+    fun triggerBiometricEnrollment() {
+        val host = context as? FragmentActivity ?: return
+        val uid = biometricState.accountUid
+        if (uid.isBlank()) return
+        val allowWeak = biometricState.config.allowWeakFallback ||
+            biometricState.availability == BiometricAvailability.READY_WEAK_ONLY
+        if (biometricState.availability == BiometricAvailability.READY_WEAK_ONLY &&
+            !biometricState.config.allowWeakFallback &&
+            !showBiometricEnrollPrompt
+        ) {
+            vm.showStatus(bioStrings.weakOnlyOptInRequired)
+            return
+        }
+        vm.biometricManager.authenticateForEnrollment(
+            activity = host,
+            uid = uid,
+            title = bioStrings.promptEnrollTitle,
+            subtitle = bioStrings.promptEnrollSubtitle,
+            negativeButtonText = bioStrings.cancelButton,
+            allowWeakFallback = allowWeak
+        ) { outcome, strength ->
+            if (outcome is BiometricPromptOutcome.Success) {
+                vm.completeBiometricEnrollment(strength)
+            } else {
+                vm.handleBiometricEnrollmentError(outcome)
+            }
+        }
+    }
+
+    fun handleToggleBiometricEnabled(enabled: Boolean) {
+        if (enabled) {
+            triggerBiometricEnrollment()
+        } else {
+            vm.disableBiometricForCurrentAccount()
+        }
+    }
+
+    fun triggerBiometricForOwnerUnlock(onSuccess: () -> Unit) {
+        val host = context as? FragmentActivity ?: return
+        val uid = biometricState.accountUid
+        vm.biometricManager.authenticateForUnlock(
+            activity = host,
+            uid = uid,
+            title = bioStrings.promptSensitiveTitle,
+            subtitle = bioStrings.promptSensitiveSubtitle,
+            negativeButtonText = bioStrings.usePinFallback
+        ) { outcome ->
+            when (outcome) {
+                BiometricPromptOutcome.Success -> {
+                    vm.unlockOwnerViaBiometric()
+                    onSuccess()
+                }
+                BiometricPromptOutcome.KeyInvalidated -> {
+                    vm.handleBiometricEnrollmentError(outcome)
+                }
+                is BiometricPromptOutcome.Error -> {
+                    vm.showStatus(if (outcome.isLockout) bioStrings.lockoutMessage else outcome.message)
+                }
+                else -> Unit
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                val isConfigChange = (context as? Activity)?.isChangingConfigurations == true
-                if (!isConfigChange) {
-                    showOwnerUnlockDialog = false
-                    vm.lockOnAppBackground()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val isConfigChange = (context as? Activity)?.isChangingConfigurations == true
+                    if (!isConfigChange) {
+                        showOwnerUnlockDialog = false
+                        vm.lockOnAppBackground()
+                    }
                 }
+                Lifecycle.Event.ON_START -> {
+                    vm.onAppForegrounded()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -238,17 +346,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
         LocalPermissionSession provides permissionSession
     ) {
         MiniShopTheme(darkTheme = useDarkTheme, language = language) {
-            if (!isAppUnlockedForSession) {
-                AppPrivacyLockScreen(
-                    shopName = shopSettings.shopName,
-                    credentialType = ownerCredentialType,
-                    currentLanguage = language,
-                    themeMode = themeMode,
-                    onSelectLanguage = vm::setLanguage,
-                    onToggleTheme = ::toggleQuickTheme,
-                    onVerify = vm::unlockAppLaunch
-                )
-            } else if (firebaseReady && firebaseUser == null) {
+            if (firebaseReady && firebaseUser == null) {
                 GoogleSignInScreen(
                     currentLanguage = language,
                     themeMode = themeMode,
@@ -257,6 +355,30 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     onSelectLanguage = vm::setLanguage,
                     onToggleTheme = ::toggleQuickTheme,
                     onSignInClick = { vm.signInWithGoogle(context) }
+                )
+            } else if (!isAppUnlockedForSession) {
+                val bioUnlockReady = biometricState.isActiveForUnlock && biometricState.config.requireOnReopen
+                val roleLabel = if (isCloudEmployee) {
+                    permissionSession.roleName
+                } else if (isOwnerPasswordSet) {
+                    strings.roleOwner
+                } else ""
+                AppPrivacyLockScreen(
+                    shopName = shopSettings.shopName,
+                    credentialType = ownerCredentialType,
+                    currentLanguage = language,
+                    themeMode = themeMode,
+                    onSelectLanguage = vm::setLanguage,
+                    onToggleTheme = ::toggleQuickTheme,
+                    onVerify = vm::unlockAppLaunch,
+                    accountEmail = firebaseUser?.email.orEmpty().ifBlank { biometricState.accountEmail },
+                    accountRoleLabel = roleLabel,
+                    biometricAvailable = bioUnlockReady,
+                    autoPromptBiometric = bioUnlockReady,
+                    hasPasswordFallback = isOwnerPasswordSet && isAppLaunchLockEnabled,
+                    biometricStatusMessage = biometricStatusMessage,
+                    onTriggerBiometric = ::triggerBiometricUnlock,
+                    onSwitchAccount = if (firebaseReady) ({ vm.signOutAndSwitchAccount(context) }) else null
                 )
             } else if (accountBootstrapState?.isRestricted == true || !permissionSession.isActive) {
                 DeactivatedAccountScreen(
@@ -323,6 +445,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.BusinessModulesSettings>() -> AppRoute.BusinessModulesSettings
                         dest.hasRoute<AppRoute.EmployeesRoles>() -> AppRoute.EmployeesRoles
                         dest.hasRoute<AppRoute.AiAssistant>() -> AppRoute.AiAssistant
+                        dest.hasRoute<AppRoute.BiometricSettings>() -> AppRoute.BiometricSettings
                         else -> AppRoute.Dashboard
                     }
                 }
@@ -737,7 +860,28 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         renderRestoreDialog = false,
                                         appUpdateState = appUpdateState,
                                         onCheckForUpdates = { vm.checkForAppUpdates(isManual = true) },
-                                        onStartAppUpdate = vm::startAppUpdate
+                                        onStartAppUpdate = vm::startAppUpdate,
+                                        biometricState = biometricState,
+                                        onToggleBiometricEnabled = ::handleToggleBiometricEnabled,
+                                        onToggleBiometricRequireReopen = vm::setBiometricRequireOnReopen,
+                                        onSelectBiometricTimeout = vm::setBiometricAutoLockTimeout,
+                                        onToggleBiometricSensitiveOps = vm::setBiometricRequireForSensitiveOps,
+                                        onToggleBiometricWeakFallback = vm::setBiometricAllowWeakFallback,
+                                        onOpenDeviceBiometricSettings = ::openDeviceBiometricSettings
+                                    )
+                                }
+
+                                composable<AppRoute.BiometricSettings> {
+                                    BiometricSettingsScreen(
+                                        state = biometricState,
+                                        language = language,
+                                        onToggleEnabled = ::handleToggleBiometricEnabled,
+                                        onToggleRequireOnReopen = vm::setBiometricRequireOnReopen,
+                                        onSelectAutoLockTimeout = vm::setBiometricAutoLockTimeout,
+                                        onToggleRequireSensitiveOps = vm::setBiometricRequireForSensitiveOps,
+                                        onToggleAllowWeakFallback = vm::setBiometricAllowWeakFallback,
+                                        onOpenDeviceSettings = ::openDeviceBiometricSettings,
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 
@@ -1012,20 +1156,30 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                 }
 
                 if (showOwnerUnlockDialog) {
+                    val canUseBioForOwner = !isCloudEmployee && BiometricPolicy.shouldRequireBiometricForSensitiveOp(
+                        accountUid = biometricState.accountUid,
+                        config = biometricState.config,
+                        availability = biometricState.availability,
+                        isAccountRestricted = accountBootstrapState?.isRestricted == true
+                    )
+                    val onUnlockSuccess: () -> Unit = {
+                        showOwnerUnlockDialog = false
+                        pendingProtectedRoute?.let { target ->
+                            pendingProtectedRoute = null
+                            navController.navigate(target) { launchSingleTop = true }
+                        }
+                    }
                     OwnerUnlockDialog(
                         credentialType = ownerCredentialType,
                         onVerify = vm::unlockOwner,
-                        onUnlocked = {
-                            showOwnerUnlockDialog = false
-                            pendingProtectedRoute?.let { target ->
-                                pendingProtectedRoute = null
-                                navController.navigate(target) { launchSingleTop = true }
-                            }
-                        },
+                        onUnlocked = onUnlockSuccess,
                         onDismiss = {
                             showOwnerUnlockDialog = false
                             pendingProtectedRoute = null
-                        }
+                        },
+                        showBiometricButton = canUseBioForOwner,
+                        biometricButtonLabel = bioStrings.useBiometricsButton,
+                        onBiometricClick = { triggerBiometricForOwnerUnlock(onUnlockSuccess) }
                     )
                 }
 
@@ -1093,6 +1247,21 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     inspection = inspection,
                     onConfirm = vm::confirmAndRestorePendingBackup,
                     onCancel = vm::cancelPendingRestore
+                )
+            }
+
+            if (showBiometricEnrollPrompt &&
+                isAppUnlockedForSession &&
+                (!firebaseReady || firebaseUser != null) &&
+                accountBootstrapState?.isRestricted != true &&
+                permissionSession.isActive
+            ) {
+                BiometricEnrollmentDialog(
+                    language = language,
+                    accountEmail = firebaseUser?.email.orEmpty(),
+                    isWeakOnly = biometricState.availability == BiometricAvailability.READY_WEAK_ONLY,
+                    onEnable = ::triggerBiometricEnrollment,
+                    onDismiss = { vm.dismissBiometricEnrollPrompt(permanentlyForAccount = true) }
                 )
             }
         }

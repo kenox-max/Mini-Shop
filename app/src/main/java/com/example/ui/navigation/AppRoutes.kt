@@ -24,6 +24,7 @@ sealed interface AppRoute {
     @Serializable data object BusinessModulesSettings : AppRoute
     @Serializable data object EmployeesRoles : AppRoute
     @Serializable data object AiAssistant : AppRoute
+    @Serializable data object BiometricSettings : AppRoute
 }
 
 fun AppRoute.requiresOwnerRole(): Boolean = when (this) {

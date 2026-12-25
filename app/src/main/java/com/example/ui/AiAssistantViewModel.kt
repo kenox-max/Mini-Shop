@@ -374,17 +374,42 @@ class AiAssistantViewModel(
                 }
                 throw ce
             } catch (t: Throwable) {
-                val userFriendly = mapErrorMessage(t, text)
+                val isActualNetworkDrop = isNetworkError(t)
+                val userFriendly = if (isActualNetworkDrop) {
+                    refreshConnectivity()
+                    if (_isOffline.value) text.offlineGeneralError else text.genericAiError
+                } else {
+                    mapErrorMessage(t, text)
+                }
                 val msgId = assistantMsgId
                 if (msgId != null) {
                     // Always preserve verified Business Fact Pack even if Gemini synthesis fails!
+                    // Show the real error + Retry instead of falsely claiming offline mode.
                     conversationRepository.updateMessage(
                         messageId = msgId,
-                        content = if (factPackForFallback != null) text.offlineDataOnlyNote else "",
-                        mode = if (factPackForFallback != null) AiMessageMode.OFFLINE_BUSINESS else AiMessageMode.GENERAL,
+                        content = if (factPackForFallback != null && isActualNetworkDrop && _isOffline.value) {
+                            text.offlineDataOnlyNote
+                        } else {
+                            ""
+                        },
+                        mode = if (factPackForFallback != null && isActualNetworkDrop && _isOffline.value) {
+                            AiMessageMode.OFFLINE_BUSINESS
+                        } else if (factPackForFallback != null) {
+                            AiMessageMode.BUSINESS
+                        } else {
+                            AiMessageMode.GENERAL
+                        },
                         factPack = factPackForFallback,
-                        status = if (factPackForFallback != null) AiMessageStatus.COMPLETED else AiMessageStatus.ERROR,
-                        errorMessage = userFriendly
+                        status = if (factPackForFallback != null && isActualNetworkDrop && _isOffline.value) {
+                            AiMessageStatus.COMPLETED
+                        } else {
+                            AiMessageStatus.ERROR
+                        },
+                        errorMessage = if (factPackForFallback != null && isActualNetworkDrop && _isOffline.value) {
+                            ""
+                        } else {
+                            userFriendly
+                        }
                     )
                 } else {
                     val convId = _activeConversationId.value
@@ -430,13 +455,31 @@ class AiAssistantViewModel(
 
     private fun mapErrorMessage(t: Throwable, text: com.example.core.ai.AiAssistantText): String {
         val err = t as? AiStreamError ?: return text.genericAiError
+        val tag = err.message.trim().take(48)
         return when (err.kind) {
             AiStreamError.Kind.TIMEOUT -> text.timeoutError
             AiStreamError.Kind.QUOTA -> text.quotaError
-            AiStreamError.Kind.APP_CHECK_OR_AUTH -> text.appCheckError
-            AiStreamError.Kind.NETWORK_OR_SERVER -> text.genericAiError
-            AiStreamError.Kind.UNKNOWN -> text.genericAiError
+            AiStreamError.Kind.APP_CHECK_OR_AUTH ->
+                if (tag.isNotBlank()) "${text.appCheckError} ($tag)" else text.appCheckError
+            AiStreamError.Kind.NETWORK_OR_SERVER ->
+                if (tag.isNotBlank()) "${text.genericAiError} ($tag)" else text.genericAiError
+            AiStreamError.Kind.UNKNOWN ->
+                if (tag.isNotBlank()) "${text.genericAiError} ($tag)" else text.genericAiError
         }
+    }
+
+    private fun isNetworkError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is java.net.UnknownHostException ||
+                cur is java.net.ConnectException ||
+                cur is java.net.NoRouteToHostException
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     private fun isNetworkConnected(context: Context): Boolean {
@@ -444,8 +487,15 @@ class AiAssistantViewModel(
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching true
             val network = cm.activeNetwork ?: return@runCatching false
             val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            // Do NOT require NET_CAPABILITY_VALIDATED: VPNs, private DNS, and some mobile/Wi-Fi
+            // networks block Google's connectivity probe even while HTTPS traffic works normally.
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && (
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                )
         }.getOrDefault(true)
     }
 
