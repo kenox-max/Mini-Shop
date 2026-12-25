@@ -455,7 +455,7 @@ class AiAssistantViewModel(
 
     private fun mapErrorMessage(t: Throwable, text: com.example.core.ai.AiAssistantText): String {
         val err = t as? AiStreamError ?: return text.genericAiError
-        val tag = err.message.trim().take(180)
+        val tag = err.message.trim().take(260)
         return when (err.kind) {
             AiStreamError.Kind.TIMEOUT -> text.timeoutError
             AiStreamError.Kind.QUOTA -> text.quotaError

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — Fen Shop</title>
+  <meta name="description" content="Privacy Policy for Fen Shop Android app, including Google Sign-In and Google Drive appDataFolder backup handling." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">
+        <span class="badge">FS</span>
+        <span>Fen Shop</span>
+      </a>
+      <nav>
+        <a href="index.html">Home</a>
+        <a class="active" href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Service</a>
+      </nav>
+    </header>
+
+    <main class="card">
+      <span class="pill">Effective Date: December 25, 2026</span>
+      <h1>Privacy Policy</h1>
+      <p>
+        This Privacy Policy explains how <strong>Fen Shop</strong> (Android package <code>com.aistudio.minishop.kxrqtw</code>)
+        collects, uses, stores, and protects information when you use our mobile application and related services.
+      </p>
+
+      <h2>1. Information We Access and Collect</h2>
+      <ul>
+        <li>
+          <strong>Google Account Information:</strong> When you sign in with Google, Fen Shop receives basic profile
+          information (name, email address, and unique account identifier) via standard OpenID scopes
+          (<code>openid</code>, <code>email</code>, <code>profile</code>) to authenticate you and associate your shop
+          profile and employee roles with your account.
+        </li>
+        <li>
+          <strong>Shop &amp; Business Records:</strong> Products, sales, inventory movements, suppliers, customers,
+          expenses, and reports you enter are stored locally on your device. If you enable multi-device team sync or
+          cloud support tickets, relevant records are securely synchronized through Google Firebase Firestore.
+        </li>
+        <li>
+          <strong>Google Drive App Data Folder (Optional Backups):</strong> If you enable Google Drive Backup, Fen Shop
+          requests the non-sensitive <code>https://www.googleapis.com/auth/drive.appdata</code> scope. Encrypted backup
+          archives are stored exclusively inside your own hidden Google Drive application data folder
+          (<code>appDataFolder</code>). Fen Shop <strong>cannot</strong> see, read, list, modify, or delete any other
+          files in your Google Drive.
+        </li>
+        <li>
+          <strong>Device Permissions:</strong> Camera access is used only on-device for barcode scanning. Notification
+          permission is used only for app update alerts. Biometric unlock uses the Android system biometric prompt and
+          Android Keystore—Fen Shop <strong>never</strong> collects, reads, stores, or uploads fingerprint or face data.
+        </li>
+        <li>
+          <strong>AI Assistant &amp; Translation (Optional):</strong> When you ask a question in Fen Shop AI or use
+          product name translation, the prompt text (and, for shop-figure questions, only the verified numeric summary
+          needed to answer your request) is processed through Firebase AI Logic to generate your reply.
+        </li>
+      </ul>
+
+      <h2>2. How We Use Information</h2>
+      <ul>
+        <li>To authenticate your account and enforce owner/employee access controls.</li>
+        <li>To store, calculate, and display your shop records and financial reports.</li>
+        <li>To create and restore encrypted backups in your personal Google Drive <code>appDataFolder</code> when enabled.</li>
+        <li>To respond to customer support requests and deliver app update notices.</li>
+      </ul>
+
+      <h2>3. Google API Services User Data Policy (Limited Use)</h2>
+      <p>
+        Fen Shop's use and transfer to any other app of information received from Google APIs adheres to the
+        <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">
+          Google API Services User Data Policy
+        </a>, including the Limited Use requirements. Specifically:
+      </p>
+      <ul>
+        <li>We <strong>never</strong> sell your Google user data or business data.</li>
+        <li>We <strong>never</strong> use Google Drive or account data for advertising or marketing profiling.</li>
+        <li>We <strong>never</strong> transfer Google Drive backup contents to third-party servers—backups go directly
+          between your device and your own Google Drive <code>appDataFolder</code>.</li>
+        <li>We do not allow humans to read your Google Drive backup files, which remain encrypted with a password you choose.</li>
+      </ul>
+
+      <h2>4. Data Security</h2>
+      <p>
+        Communications use encrypted HTTPS/TLS connections. Local credentials and security settings are protected using
+        Android Keystore-backed encryption. Google Drive backups are encrypted on-device before upload, and we do not
+        store your backup encryption password on our servers.
+      </p>
+
+      <h2>5. Data Retention, Revocation &amp; Deletion</h2>
+      <ul>
+        <li>
+          You can revoke Fen Shop's Google Drive or Sign-In access at any time from your
+          <a href="https://myaccount.google.com/permissions" rel="noopener noreferrer">Google Account Permissions</a> page.
+        </li>
+        <li>
+          You can disable Google Drive Backup inside Fen Shop Settings at any time, and you can delete local data by
+          uninstalling the app or clearing app storage.
+        </li>
+        <li>
+          To request deletion of your cloud account profile or support records stored in Firebase, contact us at
+          <a href="mailto:lako65582@gmail.com">lako65582@gmail.com</a> from your registered email address.
+        </li>
+      </ul>
+
+      <h2>6. Children's Privacy</h2>
+      <p>
+        Fen Shop is a business management application intended for adult business owners and authorized staff. It is not
+        directed to children under 13, and we do not knowingly collect personal information from children.
+      </p>
+
+      <h2>7. Changes to This Policy</h2>
+      <p>
+        We may update this Privacy Policy as features evolve. Any updates will be published on this page with an updated
+        effective date.
+      </p>
+
+      <h2>8. Contact Us</h2>
+      <p>
+        If you have questions or privacy requests, please email
+        <a href="mailto:lako65582@gmail.com">lako65582@gmail.com</a>.
+      </p>
+    </main>
+
+    <footer>
+      <span>&copy; 2026 Fen Shop. All rights reserved.</span>
+      <span><a href="index.html">Home</a> &middot; <a href="terms.html">Terms</a></span>
+    </footer>
+  </div>
+</body>
+</html>

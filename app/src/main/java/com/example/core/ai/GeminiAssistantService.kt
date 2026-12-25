@@ -44,6 +44,7 @@ class AiStreamError(val kind: Kind, override val message: String, cause: Throwab
 class GeminiAssistantService {
     companion object {
         private const val TAG = "GeminiAssistant"
+        private const val APP_CHECK_LOG_TAG = "FenShopAppCheck"
         private const val PRIMARY_MODEL = "gemini-4-hydrogen"
         private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -227,10 +228,26 @@ class GeminiAssistantService {
                 if (!shouldFallback) {
                     val classified = classifyError(t)
                     if (classified.kind == AiStreamError.Kind.APP_CHECK_OR_AUTH) {
+                        val causeChain = sanitizeForLog(collectCauseMessages(t))
+                        Log.e(
+                            APP_CHECK_LOG_TAG,
+                            "AI failure model=$modelName class=${t.javaClass.name} message=${sanitizeForLog(t.message.orEmpty())} causes=$causeChain",
+                            t
+                        )
                         val probe = probeAppCheckStatus()
+                        Log.e(APP_CHECK_LOG_TAG, "AppCheck probe: $probe")
+                        val rawDetail = sanitizeSnippet(
+                            listOfNotNull(t.javaClass.simpleName, t.message?.trim()?.takeIf { it.isNotBlank() })
+                                .joinToString(": ")
+                        )
+                        val uiDetail = if (rawDetail.isNotBlank() && !classified.message.contains(rawDetail, ignoreCase = true)) {
+                            "${classified.message} [$rawDetail] | $probe"
+                        } else {
+                            "${classified.message} | $probe"
+                        }
                         throw AiStreamError(
                             kind = classified.kind,
-                            message = "${classified.message} | $probe",
+                            message = uiDetail,
                             cause = classified.cause
                         )
                     }
@@ -250,16 +267,28 @@ class GeminiAssistantService {
                         .getAppCheckToken(false)
                         .addOnSuccessListener { result ->
                             val hasToken = result.token.isNotBlank()
+                            Log.i(APP_CHECK_LOG_TAG, "getAppCheckToken(false) succeeded (nonEmpty=$hasToken, expireTimeMs=${result.expireTimeMillis})")
                             if (cont.isActive) {
                                 cont.resume(if (hasToken) "tok=ok" else "tok=empty")
                             }
                         }
                         .addOnFailureListener { e ->
+                            Log.e(
+                                APP_CHECK_LOG_TAG,
+                                "getAppCheckToken(false) failed class=${e.javaClass.name} message=${sanitizeForLog(e.message.orEmpty())} causes=${sanitizeForLog(collectCauseMessages(e))}",
+                                e
+                            )
+                            val detail = sanitizeSnippet("${e.javaClass.simpleName}: ${e.message.orEmpty()}")
                             if (cont.isActive) {
-                                cont.resume("tok_err=${safeDiagnosticTag(e)}")
+                                cont.resume("tok_err=${safeDiagnosticTag(e)} [$detail]")
                             }
                         }
                 } catch (e: Exception) {
+                    Log.e(
+                        APP_CHECK_LOG_TAG,
+                        "getAppCheckToken(false) threw class=${e.javaClass.name} message=${sanitizeForLog(e.message.orEmpty())}",
+                        e
+                    )
                     if (cont.isActive) {
                         cont.resume("tok_exc=${safeDiagnosticTag(e)}")
                     }
@@ -288,16 +317,20 @@ class GeminiAssistantService {
             }
             .joinToString(" <- ")
 
-    private fun sanitizeSnippet(raw: String): String =
+    private fun sanitizeForLog(raw: String): String =
         raw
-            .replace(Regex("https?://\\S+"), "<url>")
             .replace(Regex("AIza[0-9A-Za-z_-]{10,}"), "<key>")
             .replace(Regex("6L[0-9A-Za-z_-]{15,}"), "<sitekey>")
             .replace(Regex("eyJ[0-9A-Za-z_.-]{10,}"), "<jwt>")
-            .replace(Regex("[0-9A-Za-z_-]{28,}"), "<id>")
+            .replace(Regex("Bearer\\s+\\S+", RegexOption.IGNORE_CASE), "Bearer <token>")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(80)
+
+    private fun sanitizeSnippet(raw: String): String =
+        sanitizeForLog(raw)
+            .replace(Regex("https?://\\S+"), "<url>")
+            .replace(Regex("[0-9A-Za-z_-]{28,}"), "<id>")
+            .take(120)
 
     private fun safeDiagnosticTag(t: Throwable): String {
         val full = collectCauseMessages(t)

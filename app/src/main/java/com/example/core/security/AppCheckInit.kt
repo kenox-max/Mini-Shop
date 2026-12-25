@@ -53,6 +53,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             AppCheckDiagnostics.lastStatus = if (!debugToken.isNullOrEmpty()) "debug_with_token" else "debug_no_token"
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            Log.i("FenShopAppCheck", "init status=${AppCheckDiagnostics.lastStatus} buildType=debug pkg=${context.packageName}")
         } else {
             val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
             if (resId != 0) {
@@ -63,17 +64,21 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     )
                     AppCheckDiagnostics.lastStatus = "recaptcha_ok"
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                    Log.i("FenShopAppCheck", "init status=recaptcha_ok buildType=release pkg=${context.packageName} keyLen=${siteKey.length}")
                 } else {
                     AppCheckDiagnostics.lastStatus = "blank_key"
                     Log.e(TAG, "recaptcha_site_key resource string is blank.")
+                    Log.e("FenShopAppCheck", "init status=blank_key buildType=release pkg=${context.packageName}")
                 }
             } else {
                 AppCheckDiagnostics.lastStatus = "missing_key"
                 Log.e(TAG, "recaptcha_site_key string resource not found in package.")
+                Log.e("FenShopAppCheck", "init status=missing_key buildType=release pkg=${context.packageName}")
             }
         }
     } catch (e: Exception) {
         AppCheckDiagnostics.lastStatus = "init_err:${e.javaClass.simpleName}"
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+        Log.e("FenShopAppCheck", "init exception class=${e.javaClass.name} message=${e.message}", e)
     }
 }
