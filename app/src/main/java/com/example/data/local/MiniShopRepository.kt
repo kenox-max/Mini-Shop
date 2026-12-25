@@ -1529,6 +1529,66 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         )
     }
 
+    suspend fun getLargestExpensesBetween(
+        startMs: Long,
+        endMs: Long,
+        limit: Int = 10
+    ): List<ExpenseEntity> {
+        return expenseDao.getBetween(startMs, endMs)
+            .sortedByDescending { it.amountCents }
+            .take(limit.coerceIn(1, 50))
+    }
+
+    suspend fun getDailySalesTotalsBetween(
+        startMs: Long,
+        endMs: Long
+    ): List<Pair<Long, Long>> {
+        val sales = saleDao.getSalesBetween(startMs, endMs).filter { it.status == "COMPLETED" }
+        val cal = java.util.Calendar.getInstance()
+        return sales
+            .groupBy { sale ->
+                cal.timeInMillis = sale.createdAt
+                cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+                cal.set(java.util.Calendar.MINUTE, 0)
+                cal.set(java.util.Calendar.SECOND, 0)
+                cal.set(java.util.Calendar.MILLISECOND, 0)
+                cal.timeInMillis
+            }
+            .map { (dayMs, list) -> dayMs to list.sumOf { it.totalCents } }
+            .sortedBy { it.first }
+    }
+
+    suspend fun getUnsoldActiveProductsSince(sinceMs: Long): List<ProductEntity> = coroutineScope {
+        val activeDeferred = async { productDao.getAll().filter { it.isActive } }
+        val soldIdsDeferred = async {
+            saleDao.getCompletedSaleItemsBetween(sinceMs, System.currentTimeMillis())
+                .map { it.productId }
+                .toSet()
+        }
+        val soldIds = soldIdsDeferred.await()
+        activeDeferred.await().filter { it.id !in soldIds }
+    }
+
+    suspend fun findActiveProductsByQuery(rawQuery: String, limit: Int = 5): List<ProductEntity> {
+        val q = rawQuery.trim().lowercase()
+        if (q.isBlank()) return emptyList()
+        val active = productDao.getAll().filter { it.isActive }
+        val exact = active.filter {
+            it.barcode.equals(q, ignoreCase = true) ||
+                it.sku.equals(q, ignoreCase = true) ||
+                it.name.equals(q, ignoreCase = true) ||
+                it.nameEn.equals(q, ignoreCase = true) ||
+                it.nameAm.equals(q, ignoreCase = true) ||
+                it.nameOm.equals(q, ignoreCase = true)
+        }
+        if (exact.isNotEmpty()) return exact.take(limit)
+        val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
+        return active.filter { p ->
+            val hay = "${p.name} ${p.nameEn} ${p.nameAm} ${p.nameOm} ${p.sku} ${p.barcode}".lowercase()
+            hay.contains(q) || (tokens.isNotEmpty() && tokens.any { hay.contains(it) })
+        }.take(limit)
+    }
+
     suspend fun hasAnyBusinessData(): Boolean {
         return db.withTransaction {
             productDao.getAll().isNotEmpty() ||

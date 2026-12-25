@@ -41,9 +41,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PromotionRuleEntity::class,
         CustomRoleEntity::class,
         BranchEntity::class,
-        DepartmentEntity::class
+        DepartmentEntity::class,
+        AiConversationEntity::class,
+        AiMessageEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class MiniShopDatabase : RoomDatabase() {
@@ -64,6 +66,7 @@ abstract class MiniShopDatabase : RoomDatabase() {
     abstract fun supportTicketDao(): SupportTicketDao
     abstract fun moduleOperationsDao(): ModuleOperationsDao
     abstract fun accessControlDao(): AccessControlDao
+    abstract fun aiConversationDao(): AiConversationDao
 
     companion object {
         const val DB_NAME = "mini_shop.db"
@@ -316,6 +319,23 @@ abstract class MiniShopDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_conversations` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `businessId` TEXT NOT NULL, `actorUid` TEXT NOT NULL, `title` TEXT NOT NULL, `lastLanguageCode` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_conversations_businessId_actorUid_updatedAt` ON `ai_conversations` (`businessId`, `actorUid`, `updatedAt`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_messages` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `conversationId` INTEGER NOT NULL, `role` TEXT NOT NULL, `mode` TEXT NOT NULL, `content` TEXT NOT NULL, `factPackJson` TEXT NOT NULL DEFAULT '', `status` TEXT NOT NULL, `errorMessage` TEXT NOT NULL DEFAULT '', `createdAt` INTEGER NOT NULL, FOREIGN KEY(`conversationId`) REFERENCES `ai_conversations`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_messages_conversationId_createdAt` ON `ai_messages` (`conversationId`, `createdAt`)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniShopDatabase? = null
 
@@ -336,7 +356,8 @@ abstract class MiniShopDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()

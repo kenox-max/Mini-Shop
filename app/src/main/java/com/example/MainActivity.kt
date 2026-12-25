@@ -69,6 +69,7 @@ import com.example.core.security.LocalPermissionSession
 import com.example.core.security.UserRole
 import com.example.core.security.configureAppCheck
 import com.example.core.update.AppUpdateNotifier
+import com.example.ui.AiAssistantViewModel
 import com.example.ui.MiniShopViewModel
 import com.example.ui.components.CalculatorDialog
 import com.example.ui.components.DriveRestoreDialog
@@ -80,6 +81,7 @@ import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.navigation.AppRoute
 import com.example.ui.navigation.requiresOwnerRole
 import com.example.ui.screens.AdminConsoleScreen
+import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AppPrivacyLockScreen
 import com.example.ui.screens.ContactUsScreen
 import com.example.ui.screens.CustomersCreditScreen
@@ -320,6 +322,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.ShiftsPromosHub>() -> AppRoute.ShiftsPromosHub
                         dest.hasRoute<AppRoute.BusinessModulesSettings>() -> AppRoute.BusinessModulesSettings
                         dest.hasRoute<AppRoute.EmployeesRoles>() -> AppRoute.EmployeesRoles
+                        dest.hasRoute<AppRoute.AiAssistant>() -> AppRoute.AiAssistant
                         else -> AppRoute.Dashboard
                     }
                 }
@@ -935,6 +938,71 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onDeleteBranch = vm::deleteBranch,
                                         onSaveDepartment = vm::saveDepartment,
                                         onDeleteDepartment = vm::deleteDepartment,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.AiAssistant> {
+                                    val appInstance = context.applicationContext as android.app.Application
+                                    val aiVm: AiAssistantViewModel = viewModel(
+                                        factory = AiAssistantViewModel.Factory(appInstance, vm.repository)
+                                    )
+                                    LaunchedEffect(permissionSession) {
+                                        aiVm.syncAccountScope(permissionSession)
+                                    }
+                                    val messages by aiVm.messages.collectAsStateWithLifecycle()
+                                    val conversations by aiVm.conversations.collectAsStateWithLifecycle()
+                                    val activeConvId by aiVm.activeConversationId.collectAsStateWithLifecycle()
+                                    val inputDraft by aiVm.inputDraft.collectAsStateWithLifecycle()
+                                    val isGenerating by aiVm.isGenerating.collectAsStateWithLifecycle()
+                                    val isOffline by aiVm.isOffline.collectAsStateWithLifecycle()
+                                    val lastMode by aiVm.lastMode.collectAsStateWithLifecycle()
+                                    val transientNotice by aiVm.transientNotice.collectAsStateWithLifecycle()
+                                    val calendarMode by vm.reportCalendarMode.collectAsStateWithLifecycle()
+                                    val suggested = remember(language, permissionSession) {
+                                        aiVm.buildSuggestedPrompts(language, permissionSession)
+                                    }
+                                    AiAssistantScreen(
+                                        language = language,
+                                        shopName = shopSettings.shopName,
+                                        messages = messages,
+                                        conversations = conversations,
+                                        activeConversationId = activeConvId,
+                                        suggestedPrompts = suggested,
+                                        inputDraft = inputDraft,
+                                        isGenerating = isGenerating,
+                                        isOffline = isOffline,
+                                        lastMode = lastMode,
+                                        transientNotice = transientNotice,
+                                        onInputChange = aiVm::updateDraft,
+                                        onSendPrompt = { prompt ->
+                                            aiVm.sendMessage(
+                                                rawPrompt = prompt,
+                                                language = language,
+                                                session = permissionSession,
+                                                shopName = shopSettings.shopName.ifBlank { "Fen Shop" },
+                                                shopType = shopSettings.shopType.ifBlank { "General Store" },
+                                                currency = shopSettings.currency.ifBlank { "ETB" },
+                                                calendarMode = calendarMode
+                                            )
+                                        },
+                                        onStopGeneration = aiVm::stopGeneration,
+                                        onRetryLast = {
+                                            aiVm.retryLastPrompt(
+                                                language = language,
+                                                session = permissionSession,
+                                                shopName = shopSettings.shopName.ifBlank { "Fen Shop" },
+                                                shopType = shopSettings.shopType.ifBlank { "General Store" },
+                                                currency = shopSettings.currency.ifBlank { "ETB" },
+                                                calendarMode = calendarMode
+                                            )
+                                        },
+                                        onNewChat = aiVm::startNewChat,
+                                        onSelectConversation = aiVm::selectConversation,
+                                        onDeleteConversation = aiVm::deleteConversation,
+                                        onClearChat = aiVm::clearCurrentConversation,
+                                        onDismissNotice = aiVm::clearNotice,
+                                        onRefreshConnectivity = aiVm::refreshConnectivity,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Calculate
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.AiAssistantStrings
 import com.example.core.category.BusinessModuleId
 import com.example.core.category.LocalEnabledModules
 import com.example.core.category.ModuleStrings
@@ -168,6 +170,15 @@ fun ManageHubScreen(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary
+            )
+        }
+        item {
+            ManageTile(
+                title = AiAssistantStrings.get(currentLanguage).screenTitle,
+                icon = Icons.Default.AutoAwesome,
+                locked = false,
+                onClick = { onNavigate(AppRoute.AiAssistant) },
+                modifier = Modifier.testTag("manage_ai_assistant")
             )
         }
         item {
