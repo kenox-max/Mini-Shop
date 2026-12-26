@@ -36,7 +36,10 @@ data class EncryptedBackupEnvelope(
 
 data class BackupInspection(
     val payload: MiniShopBackupPayload,
-    val totalRecords: Int
+    val totalRecords: Int,
+    val sourceFormatVersion: Int = payload.formatVersion,
+    val sourceSchemaVersion: Int = payload.schemaVersion,
+    val migrationSteps: List<String> = emptyList()
 )
 
 class BackupService(private val context: Context) {
@@ -51,18 +54,62 @@ class BackupService(private val context: Context) {
             encodeDefaults = true
         }
 
+        fun tableCounts(payload: MiniShopBackupPayload): Map<String, Int> = linkedMapOf(
+            "categories" to payload.categories.size,
+            "measurement_units" to payload.measurementUnits.size,
+            "shop_types" to payload.shopTypes.size,
+            "products" to payload.products.size,
+            "inventory_lots" to payload.inventoryLots.size,
+            "sales" to payload.sales.size,
+            "sale_items" to payload.saleItems.size,
+            "payments" to payload.payments.size,
+            "stock_movements" to payload.stockMovements.size,
+            "suppliers" to payload.suppliers.size,
+            "purchase_orders" to payload.purchaseOrders.size,
+            "purchase_items" to payload.purchaseItems.size,
+            "customers" to payload.customers.size,
+            "expenses" to payload.expenses.size,
+            "audit_logs" to payload.auditLogs.size,
+            "shop_users" to payload.shopUsers.size,
+            "support_tickets" to payload.supportTickets.size,
+            "complaint_messages" to payload.complaintMessages.size,
+            "product_batches" to payload.productBatches.size,
+            "product_variants" to payload.productVariants.size,
+            "serial_units" to payload.serialUnits.size,
+            "repair_orders" to payload.repairOrders.size,
+            "patient_profiles" to payload.patientProfiles.size,
+            "prescription_records" to payload.prescriptionRecords.size,
+            "restaurant_tables" to payload.restaurantTables.size,
+            "kitchen_orders" to payload.kitchenOrders.size,
+            "recipe_ingredients" to payload.recipeIngredients.size,
+            "food_waste_logs" to payload.foodWasteLogs.size,
+            "cashier_shifts" to payload.cashierShifts.size,
+            "promotion_rules" to payload.promotionRules.size,
+            "custom_roles" to payload.customRoles.size,
+            "branches" to payload.branches.size,
+            "departments" to payload.departments.size,
+            "ai_conversations" to payload.aiConversations.size,
+            "ai_messages" to payload.aiMessages.size,
+            "sync_operations" to payload.syncOperations.size,
+            "sync_checkpoints" to payload.syncCheckpoints.size,
+            "businesses" to payload.businesses.size,
+            "branch_inventory" to payload.branchInventory.size,
+            "stock_transfers" to payload.stockTransfers.size,
+            "stock_transfer_items" to payload.stockTransferItems.size,
+            "accounts" to payload.accounts.size,
+            "journal_entries" to payload.journalEntries.size,
+            "journal_lines" to payload.journalLines.size,
+            "accounting_periods" to payload.accountingPeriods.size,
+            "stock_counts" to payload.stockCounts.size,
+            "stock_count_items" to payload.stockCountItems.size,
+            "stock_write_offs" to payload.stockWriteOffs.size,
+            "purchase_returns" to payload.purchaseReturns.size,
+            "cash_drawer_movements" to payload.cashDrawerMovements.size,
+            "recurring_expenses" to payload.recurringExpenses.size
+        )
+
         fun countRecords(payload: MiniShopBackupPayload): Int =
-            payload.categories.size +
-                payload.products.size +
-                payload.sales.size +
-                payload.saleItems.size +
-                payload.payments.size +
-                payload.stockMovements.size +
-                payload.suppliers.size +
-                payload.purchaseOrders.size +
-                payload.purchaseItems.size +
-                payload.customers.size +
-                payload.expenses.size
+            tableCounts(payload).values.sum()
     }
 
     fun getLocalBackupDir(): File {
@@ -136,9 +183,16 @@ class BackupService(private val context: Context) {
         } else {
             decryptedBytes
         }
-        val payload = json.decodeFromString<MiniShopBackupPayload>(String(jsonBytes, Charsets.UTF_8))
+        val rawPayload = json.decodeFromString<MiniShopBackupPayload>(String(jsonBytes, Charsets.UTF_8))
+        val migrated = BackupMigrator.migrate(rawPayload)
 
-        return BackupInspection(payload = payload, totalRecords = countRecords(payload))
+        return BackupInspection(
+            payload = migrated.payload,
+            totalRecords = countRecords(migrated.payload),
+            sourceFormatVersion = migrated.sourceFormatVersion,
+            sourceSchemaVersion = migrated.sourceSchemaVersion,
+            migrationSteps = migrated.appliedSteps
+        )
     }
 
     private fun gzipBytes(input: ByteArray): ByteArray {

@@ -77,7 +77,10 @@ data class RestoreVerificationReport(
     val expectedPayments: Int,
     val actualPayments: Int,
     val expectedTotalRecords: Int,
-    val actualTotalRecords: Int
+    val actualTotalRecords: Int,
+    val tableMismatches: Map<String, Pair<Int, Int>> = emptyMap(),
+    val schemaVersion: Int = MiniShopDatabase.CURRENT_SCHEMA_VERSION,
+    val sourceFormatVersion: Int = com.example.core.backup.BackupMigrator.CURRENT_FORMAT_VERSION
 )
 
 data class ReportSnapshot(
@@ -1606,12 +1609,16 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         return db.withTransaction {
             val mDao = db.moduleOperationsDao()
             val acDao = db.accessControlDao()
+            val aiDao = db.aiConversationDao()
+            val syncDao = db.syncDao()
             MiniShopBackupPayload(
-                formatVersion = 3,
-                schemaVersion = 11,
+                formatVersion = com.example.core.backup.BackupMigrator.CURRENT_FORMAT_VERSION,
+                schemaVersion = MiniShopDatabase.CURRENT_SCHEMA_VERSION,
                 shopName = shopName,
                 exportedAtEpochMs = System.currentTimeMillis(),
                 categories = categoryDao.getAll(),
+                measurementUnits = measurementUnitDao.getAll(),
+                shopTypes = shopTypeDao.getAll(),
                 products = productDao.getAll(),
                 sales = saleDao.getAllSales(),
                 saleItems = saleDao.getAllSaleItems(),
@@ -1624,6 +1631,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 expenses = expenseDao.getAll(),
                 auditLogs = auditLogDao.getAll(),
                 shopUsers = shopUserDao.getAll(),
+                supportTickets = supportTicketDao.getAll(),
+                complaintMessages = supportTicketDao.getAllMessages(),
                 inventoryLots = inventoryLotDao.getAll(),
                 shopSettings = shopSettings,
                 productBatches = mDao.getAllBatches(),
@@ -1640,7 +1649,25 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 promotionRules = mDao.getAllPromotions(),
                 customRoles = acDao.getAllRoles(),
                 branches = acDao.getAllBranches(),
-                departments = acDao.getAllDepartments()
+                departments = acDao.getAllDepartments(),
+                aiConversations = aiDao.getAllConversations(),
+                aiMessages = aiDao.getAllMessages(),
+                syncOperations = syncDao.getAllOperations(),
+                syncCheckpoints = syncDao.getAllCheckpoints(),
+                businesses = db.organizationDao().getAllBusinesses(),
+                branchInventory = db.organizationDao().getAllBranchInventory(),
+                stockTransfers = db.organizationDao().getAllTransfers(),
+                stockTransferItems = db.organizationDao().getAllTransferItems(),
+                accounts = db.accountingDao().getAllAccounts(),
+                journalEntries = db.accountingDao().getAllEntries(),
+                journalLines = db.accountingDao().getAllLines(),
+                accountingPeriods = db.accountingDao().getAllPeriods(),
+                stockCounts = db.operationsDao().getAllStockCounts(),
+                stockCountItems = db.operationsDao().getAllStockCountItems(),
+                stockWriteOffs = db.operationsDao().getAllWriteOffs(),
+                purchaseReturns = db.operationsDao().getAllPurchaseReturns(),
+                cashDrawerMovements = db.operationsDao().getAllCashDrawerMovements(),
+                recurringExpenses = db.operationsDao().getAllRecurringExpenses()
             )
         }
     }
@@ -1649,7 +1676,16 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         payload: MiniShopBackupPayload,
         actorRole: String = "OWNER"
     ): RestoreVerificationReport {
+        val migrationResult = com.example.core.backup.BackupMigrator.migrate(payload)
+        val migrated = migrationResult.payload
+
         db.withTransaction {
+            val mDao = db.moduleOperationsDao()
+            val acDao = db.accessControlDao()
+            val aiDao = db.aiConversationDao()
+            val syncDao = db.syncDao()
+
+            // Delete child/dependent tables before parents to satisfy foreign key constraints
             saleDao.deleteAllSaleItems()
             saleDao.deleteAllSales()
             purchaseDao.deleteAllItems()
@@ -1659,51 +1695,74 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             inventoryLotDao.deleteAll()
             productDao.deleteAll()
             categoryDao.deleteAll()
+            measurementUnitDao.deleteAll()
+            shopTypeDao.deleteAll()
             supplierDao.deleteAll()
             customerDao.deleteAll()
             expenseDao.deleteAll()
             auditLogDao.deleteAll()
             shopUserDao.deleteAll()
+            supportTicketDao.deleteAllMessages()
+            supportTicketDao.deleteAllTickets()
+            aiDao.deleteAllMessages()
+            aiDao.deleteAllConversations()
+            syncDao.deleteAllOperations()
+            syncDao.deleteAllCheckpoints()
+            val orgDao = db.organizationDao()
+            orgDao.deleteAllTransferItems()
+            orgDao.deleteAllTransfers()
+            orgDao.deleteAllBranchInventory()
+            orgDao.deleteAllBusinesses()
+            val accDao = db.accountingDao()
+            accDao.deleteAllLines()
+            accDao.deleteAllEntries()
+            accDao.deleteAllPeriods()
+            accDao.deleteAllAccounts()
+            val opsDao = db.operationsDao()
+            opsDao.deleteAllStockCountItems()
+            opsDao.deleteAllStockCounts()
+            opsDao.deleteAllWriteOffs()
+            opsDao.deleteAllPurchaseReturns()
+            opsDao.deleteAllCashDrawerMovements()
+            opsDao.deleteAllRecurringExpenses()
 
-            val normalizedProducts = payload.products.map { p ->
-                if (p.stockQtyMilli == 0L && p.stockQty != 0) p.copy(stockQtyMilli = p.stockQty.toLong() * 1000L) else p
-            }
-            val normalizedLots = payload.inventoryLots.map { l ->
-                l.copy(
-                    originalQtyMilli = if (l.originalQtyMilli == 0L && l.originalQtyUnits != 0) l.originalQtyUnits.toLong() * 1000L else l.originalQtyMilli,
-                    remainingQtyMilli = if (l.remainingQtyMilli == 0L && l.remainingQtyUnits != 0) l.remainingQtyUnits.toLong() * 1000L else l.remainingQtyMilli
-                )
-            }
-            val normalizedSaleItems = payload.saleItems.map { si ->
-                si.copy(
-                    quantityMilli = if (si.quantityMilli == 0L && si.quantity != 0 && si.isQuantityKnown) si.quantity.toLong() * 1000L else si.quantityMilli,
-                    standardUnitPriceCentsSnapshot = if (si.standardUnitPriceCentsSnapshot == 0L && si.unitPriceCentsSnapshot > 0L) si.unitPriceCentsSnapshot else si.standardUnitPriceCentsSnapshot,
-                    lineCostCents = if (si.lineCostCents == 0L && si.costCalculable && si.unitCostCentsSnapshot > 0L && si.quantity > 0) si.unitCostCentsSnapshot * si.quantity else si.lineCostCents
-                )
-            }
-            val normalizedMovements = payload.stockMovements.map { m ->
-                m.copy(
-                    deltaQtyMilli = if (m.deltaQtyMilli == 0L && m.deltaQty != 0) m.deltaQty.toLong() * 1000L else m.deltaQtyMilli,
-                    balanceAfterMilli = if (m.balanceAfterMilli == 0L && m.balanceAfter != 0) m.balanceAfter.toLong() * 1000L else m.balanceAfterMilli
-                )
-            }
+            if (migrated.categories.isNotEmpty()) categoryDao.insertAll(migrated.categories)
+            if (migrated.measurementUnits.isNotEmpty()) measurementUnitDao.upsertAll(migrated.measurementUnits)
+            if (migrated.shopTypes.isNotEmpty()) shopTypeDao.upsertAll(migrated.shopTypes)
+            if (migrated.products.isNotEmpty()) productDao.insertAll(migrated.products)
+            if (migrated.inventoryLots.isNotEmpty()) inventoryLotDao.insertAll(migrated.inventoryLots)
+            if (migrated.suppliers.isNotEmpty()) supplierDao.insertAll(migrated.suppliers)
+            if (migrated.customers.isNotEmpty()) customerDao.insertAll(migrated.customers)
+            if (migrated.sales.isNotEmpty()) saleDao.insertAllSales(migrated.sales)
+            if (migrated.saleItems.isNotEmpty()) saleDao.insertSaleItems(migrated.saleItems)
+            if (migrated.purchaseOrders.isNotEmpty()) purchaseDao.insertAllOrders(migrated.purchaseOrders)
+            if (migrated.purchaseItems.isNotEmpty()) purchaseDao.insertItems(migrated.purchaseItems)
+            if (migrated.payments.isNotEmpty()) paymentDao.insertAll(migrated.payments)
+            if (migrated.stockMovements.isNotEmpty()) stockMovementDao.insertAll(migrated.stockMovements)
+            if (migrated.expenses.isNotEmpty()) expenseDao.insertAll(migrated.expenses)
+            if (migrated.auditLogs.isNotEmpty()) auditLogDao.insertAll(migrated.auditLogs)
+            if (migrated.shopUsers.isNotEmpty()) shopUserDao.insertAll(migrated.shopUsers)
+            if (migrated.supportTickets.isNotEmpty()) supportTicketDao.insertAllTickets(migrated.supportTickets)
+            if (migrated.complaintMessages.isNotEmpty()) supportTicketDao.insertAllMessages(migrated.complaintMessages)
+            if (migrated.aiConversations.isNotEmpty()) aiDao.insertAllConversations(migrated.aiConversations)
+            if (migrated.aiMessages.isNotEmpty()) aiDao.insertAllMessages(migrated.aiMessages)
+            if (migrated.syncOperations.isNotEmpty()) syncDao.insertAllOperations(migrated.syncOperations)
+            if (migrated.syncCheckpoints.isNotEmpty()) syncDao.insertAllCheckpoints(migrated.syncCheckpoints)
+            if (migrated.businesses.isNotEmpty()) orgDao.insertAllBusinesses(migrated.businesses)
+            if (migrated.branchInventory.isNotEmpty()) orgDao.insertAllBranchInventory(migrated.branchInventory)
+            if (migrated.stockTransfers.isNotEmpty()) orgDao.insertAllTransfers(migrated.stockTransfers)
+            if (migrated.stockTransferItems.isNotEmpty()) orgDao.insertTransferItems(migrated.stockTransferItems)
+            if (migrated.accounts.isNotEmpty()) accDao.upsertAccounts(migrated.accounts)
+            if (migrated.accountingPeriods.isNotEmpty()) accDao.insertAllPeriods(migrated.accountingPeriods)
+            if (migrated.journalEntries.isNotEmpty()) accDao.insertAllEntries(migrated.journalEntries)
+            if (migrated.journalLines.isNotEmpty()) accDao.insertLines(migrated.journalLines)
+            if (migrated.stockCounts.isNotEmpty()) opsDao.insertAllStockCounts(migrated.stockCounts)
+            if (migrated.stockCountItems.isNotEmpty()) opsDao.insertStockCountItems(migrated.stockCountItems)
+            if (migrated.stockWriteOffs.isNotEmpty()) opsDao.insertAllWriteOffs(migrated.stockWriteOffs)
+            if (migrated.purchaseReturns.isNotEmpty()) opsDao.insertAllPurchaseReturns(migrated.purchaseReturns)
+            if (migrated.cashDrawerMovements.isNotEmpty()) opsDao.insertAllCashDrawerMovements(migrated.cashDrawerMovements)
+            if (migrated.recurringExpenses.isNotEmpty()) opsDao.insertAllRecurringExpenses(migrated.recurringExpenses)
 
-            if (payload.categories.isNotEmpty()) categoryDao.insertAll(payload.categories)
-            if (normalizedProducts.isNotEmpty()) productDao.insertAll(normalizedProducts)
-            if (normalizedLots.isNotEmpty()) inventoryLotDao.insertAll(normalizedLots)
-            if (payload.suppliers.isNotEmpty()) supplierDao.insertAll(payload.suppliers)
-            if (payload.customers.isNotEmpty()) customerDao.insertAll(payload.customers)
-            if (payload.sales.isNotEmpty()) saleDao.insertAllSales(payload.sales)
-            if (normalizedSaleItems.isNotEmpty()) saleDao.insertSaleItems(normalizedSaleItems)
-            if (payload.purchaseOrders.isNotEmpty()) purchaseDao.insertAllOrders(payload.purchaseOrders)
-            if (payload.purchaseItems.isNotEmpty()) purchaseDao.insertItems(payload.purchaseItems)
-            if (payload.payments.isNotEmpty()) paymentDao.insertAll(payload.payments)
-            if (normalizedMovements.isNotEmpty()) stockMovementDao.insertAll(normalizedMovements)
-            if (payload.expenses.isNotEmpty()) expenseDao.insertAll(payload.expenses)
-            if (payload.auditLogs.isNotEmpty()) auditLogDao.insertAll(payload.auditLogs)
-            if (payload.shopUsers.isNotEmpty()) shopUserDao.insertAll(payload.shopUsers)
-
-            val mDao = db.moduleOperationsDao()
             mDao.deleteAllBatches()
             mDao.deleteAllVariants()
             mDao.deleteAllSerialUnits()
@@ -1716,78 +1775,120 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             mDao.deleteAllFoodWaste()
             mDao.deleteAllShifts()
             mDao.deleteAllPromotions()
-            payload.productBatches.forEach { mDao.upsertBatch(it) }
-            payload.productVariants.forEach { mDao.upsertVariant(it) }
-            payload.serialUnits.forEach { mDao.upsertSerialUnit(it) }
-            payload.repairOrders.forEach { mDao.upsertRepairOrder(it) }
-            payload.patientProfiles.forEach { mDao.upsertPatient(it) }
-            payload.prescriptionRecords.forEach { mDao.upsertPrescription(it) }
-            payload.restaurantTables.forEach { mDao.upsertTable(it) }
-            payload.kitchenOrders.forEach { mDao.upsertKitchenOrder(it) }
-            payload.recipeIngredients.forEach { mDao.upsertRecipe(it) }
-            payload.foodWasteLogs.forEach { mDao.insertFoodWaste(it) }
-            payload.cashierShifts.forEach { mDao.upsertShift(it) }
-            payload.promotionRules.forEach { mDao.upsertPromotion(it) }
+            migrated.productBatches.forEach { mDao.upsertBatch(it) }
+            migrated.productVariants.forEach { mDao.upsertVariant(it) }
+            migrated.serialUnits.forEach { mDao.upsertSerialUnit(it) }
+            migrated.repairOrders.forEach { mDao.upsertRepairOrder(it) }
+            migrated.patientProfiles.forEach { mDao.upsertPatient(it) }
+            migrated.prescriptionRecords.forEach { mDao.upsertPrescription(it) }
+            migrated.restaurantTables.forEach { mDao.upsertTable(it) }
+            migrated.kitchenOrders.forEach { mDao.upsertKitchenOrder(it) }
+            migrated.recipeIngredients.forEach { mDao.upsertRecipe(it) }
+            migrated.foodWasteLogs.forEach { mDao.insertFoodWaste(it) }
+            migrated.cashierShifts.forEach { mDao.upsertShift(it) }
+            migrated.promotionRules.forEach { mDao.upsertPromotion(it) }
 
-            val acDao = db.accessControlDao()
             acDao.deleteAllRoles()
             acDao.deleteAllBranches()
             acDao.deleteAllDepartments()
-            payload.customRoles.forEach { acDao.upsertRole(it) }
-            payload.branches.forEach { acDao.upsertBranch(it) }
-            payload.departments.forEach { acDao.upsertDepartment(it) }
-
-            logAudit(
-                action = "BACKUP_RESTORE",
-                entityType = "DATABASE",
-                entityId = "FULL",
-                summary = "Restored archive from ${payload.shopName} (${payload.products.size} products, ${payload.sales.size} sales)",
-                actorRole = actorRole
-            )
+            migrated.customRoles.forEach { acDao.upsertRole(it) }
+            migrated.branches.forEach { acDao.upsertBranch(it) }
+            migrated.departments.forEach { acDao.upsertDepartment(it) }
         }
 
-        val actualProducts = productDao.getAll().size
-        val actualSales = saleDao.getAllSales().size
-        val actualPayments = paymentDao.getAll().size
-        val actualTotal = categoryDao.getAll().size +
-            actualProducts +
-            actualSales +
-            saleDao.getAllSaleItems().size +
-            actualPayments +
-            stockMovementDao.getAll().size +
-            supplierDao.getAll().size +
-            purchaseDao.getAllOrders().size +
-            purchaseDao.getAllItems().size +
-            customerDao.getAll().size +
-            expenseDao.getAll().size
+        // Verify EVERY table count before appending the BACKUP_RESTORE audit entry so audit_logs matches exactly
+        val expectedCounts = com.example.core.backup.BackupService.tableCounts(migrated)
+        val mDao = db.moduleOperationsDao()
+        val acDao = db.accessControlDao()
+        val aiDao = db.aiConversationDao()
+        val syncDao = db.syncDao()
 
-        val expectedTotal = payload.categories.size +
-            payload.products.size +
-            payload.sales.size +
-            payload.saleItems.size +
-            payload.payments.size +
-            payload.stockMovements.size +
-            payload.suppliers.size +
-            payload.purchaseOrders.size +
-            payload.purchaseItems.size +
-            payload.customers.size +
-            payload.expenses.size
+        val actualCounts = linkedMapOf(
+            "categories" to categoryDao.getAll().size,
+            "measurement_units" to measurementUnitDao.getAll().size,
+            "shop_types" to shopTypeDao.getAll().size,
+            "products" to productDao.getAll().size,
+            "inventory_lots" to inventoryLotDao.getAll().size,
+            "sales" to saleDao.getAllSales().size,
+            "sale_items" to saleDao.getAllSaleItems().size,
+            "payments" to paymentDao.getAll().size,
+            "stock_movements" to stockMovementDao.getAll().size,
+            "suppliers" to supplierDao.getAll().size,
+            "purchase_orders" to purchaseDao.getAllOrders().size,
+            "purchase_items" to purchaseDao.getAllItems().size,
+            "customers" to customerDao.getAll().size,
+            "expenses" to expenseDao.getAll().size,
+            "audit_logs" to auditLogDao.getAll().size,
+            "shop_users" to shopUserDao.getAll().size,
+            "support_tickets" to supportTicketDao.getAll().size,
+            "complaint_messages" to supportTicketDao.getAllMessages().size,
+            "product_batches" to mDao.getAllBatches().size,
+            "product_variants" to mDao.getAllVariants().size,
+            "serial_units" to mDao.getAllSerialUnits().size,
+            "repair_orders" to mDao.getAllRepairOrders().size,
+            "patient_profiles" to mDao.getAllPatients().size,
+            "prescription_records" to mDao.getAllPrescriptions().size,
+            "restaurant_tables" to mDao.getAllTables().size,
+            "kitchen_orders" to mDao.getAllKitchenOrders().size,
+            "recipe_ingredients" to mDao.getAllRecipes().size,
+            "food_waste_logs" to mDao.getAllFoodWaste().size,
+            "cashier_shifts" to mDao.getAllShifts().size,
+            "promotion_rules" to mDao.getAllPromotions().size,
+            "custom_roles" to acDao.getAllRoles().size,
+            "branches" to acDao.getAllBranches().size,
+            "departments" to acDao.getAllDepartments().size,
+            "ai_conversations" to aiDao.getAllConversations().size,
+            "ai_messages" to aiDao.getAllMessages().size,
+            "sync_operations" to syncDao.getAllOperations().size,
+            "sync_checkpoints" to syncDao.getAllCheckpoints().size,
+            "businesses" to db.organizationDao().getAllBusinesses().size,
+            "branch_inventory" to db.organizationDao().getAllBranchInventory().size,
+            "stock_transfers" to db.organizationDao().getAllTransfers().size,
+            "stock_transfer_items" to db.organizationDao().getAllTransferItems().size,
+            "accounts" to db.accountingDao().getAllAccounts().size,
+            "journal_entries" to db.accountingDao().getAllEntries().size,
+            "journal_lines" to db.accountingDao().getAllLines().size,
+            "accounting_periods" to db.accountingDao().getAllPeriods().size,
+            "stock_counts" to db.operationsDao().getAllStockCounts().size,
+            "stock_count_items" to db.operationsDao().getAllStockCountItems().size,
+            "stock_write_offs" to db.operationsDao().getAllWriteOffs().size,
+            "purchase_returns" to db.operationsDao().getAllPurchaseReturns().size,
+            "cash_drawer_movements" to db.operationsDao().getAllCashDrawerMovements().size,
+            "recurring_expenses" to db.operationsDao().getAllRecurringExpenses().size
+        )
 
-        val verified = actualProducts == payload.products.size &&
-            actualSales == payload.sales.size &&
-            actualPayments == payload.payments.size &&
-            actualTotal == expectedTotal
+        val mismatches = linkedMapOf<String, Pair<Int, Int>>()
+        for ((table, expectedCount) in expectedCounts) {
+            val actualCount = actualCounts[table] ?: 0
+            if (actualCount != expectedCount) {
+                mismatches[table] = expectedCount to actualCount
+            }
+        }
+
+        val expectedTotal = expectedCounts.values.sum()
+        val actualTotal = actualCounts.values.sum()
+
+        logAudit(
+            action = "BACKUP_RESTORE",
+            entityType = "DATABASE",
+            entityId = "FULL",
+            summary = "Restored archive v${migrationResult.sourceFormatVersion} from ${migrated.shopName} ($actualTotal/$expectedTotal records, ${mismatches.size} mismatches)",
+            actorRole = actorRole
+        )
 
         return RestoreVerificationReport(
-            verified = verified,
-            expectedProducts = payload.products.size,
-            actualProducts = actualProducts,
-            expectedSales = payload.sales.size,
-            actualSales = actualSales,
-            expectedPayments = payload.payments.size,
-            actualPayments = actualPayments,
+            verified = mismatches.isEmpty(),
+            expectedProducts = expectedCounts["products"] ?: 0,
+            actualProducts = actualCounts["products"] ?: 0,
+            expectedSales = expectedCounts["sales"] ?: 0,
+            actualSales = actualCounts["sales"] ?: 0,
+            expectedPayments = expectedCounts["payments"] ?: 0,
+            actualPayments = actualCounts["payments"] ?: 0,
             expectedTotalRecords = expectedTotal,
-            actualTotalRecords = actualTotal
+            actualTotalRecords = actualTotal,
+            tableMismatches = mismatches,
+            schemaVersion = MiniShopDatabase.CURRENT_SCHEMA_VERSION,
+            sourceFormatVersion = migrationResult.sourceFormatVersion
         )
     }
 

@@ -127,4 +127,22 @@ interface AiConversationDao {
         businessId: String,
         actorUid: String
     )
+
+    @Query("SELECT * FROM ai_conversations ORDER BY id ASC")
+    suspend fun getAllConversations(): List<AiConversationEntity>
+
+    @Query("SELECT * FROM ai_messages ORDER BY id ASC")
+    suspend fun getAllMessages(): List<AiMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllConversations(items: List<AiConversationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllMessages(items: List<AiMessageEntity>)
+
+    @Query("DELETE FROM ai_messages")
+    suspend fun deleteAllMessages()
+
+    @Query("DELETE FROM ai_conversations")
+    suspend fun deleteAllConversations()
 }

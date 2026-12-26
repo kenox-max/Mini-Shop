@@ -1,0 +1,13 @@
+{
+  "name": "fen-shop-functions",
+  "description": "Server-side Cloud Functions for Fen Shop atomic subscription verification and security workflows",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.0.1"
+  }
+}

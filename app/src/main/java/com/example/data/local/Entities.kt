@@ -85,6 +85,8 @@ data class ProductEntity(
     @ColumnInfo(defaultValue = "")
     val customAttributesJson: String = "",
     val isActive: Boolean = true,
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -164,6 +166,8 @@ data class SaleEntity(
     val branchId: String = "",
     @ColumnInfo(defaultValue = "")
     val departmentId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -266,6 +270,8 @@ data class SupplierEntity(
     @ColumnInfo(defaultValue = "")
     val notes: String = "",
     val balanceOwedCents: Long = 0,
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -286,6 +292,12 @@ data class PurchaseOrderEntity(
     val totalCents: Long,
     val paidCents: Long = 0,
     val note: String = "",
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val branchId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val departmentId: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val receivedAt: Long? = null
 )
@@ -325,6 +337,8 @@ data class CustomerEntity(
     val address: String = "",
     val note: String = "",
     val creditBalanceCents: Long = 0,
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -341,6 +355,12 @@ data class ExpenseEntity(
     val paymentMethod: String = "CASH",
     @ColumnInfo(defaultValue = "")
     val notes: String = "",
+    @ColumnInfo(defaultValue = "")
+    val businessId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val branchId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val departmentId: String = "",
     val incurredAt: Long = System.currentTimeMillis()
 )
 
@@ -441,11 +461,13 @@ data class ComplaintMessageEntity(
 
 @Serializable
 data class MiniShopBackupPayload(
-    val formatVersion: Int = 3,
-    val schemaVersion: Int = 11,
+    val formatVersion: Int = 4,
+    val schemaVersion: Int = MiniShopDatabase.CURRENT_SCHEMA_VERSION,
     val shopName: String = "Fen Shop",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
     val categories: List<CategoryEntity> = emptyList(),
+    val measurementUnits: List<MeasurementUnitEntity> = emptyList(),
+    val shopTypes: List<ShopTypeEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),
     val sales: List<SaleEntity> = emptyList(),
     val saleItems: List<SaleItemEntity> = emptyList(),
@@ -458,6 +480,8 @@ data class MiniShopBackupPayload(
     val expenses: List<ExpenseEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val shopUsers: List<ShopUserEntity> = emptyList(),
+    val supportTickets: List<SupportTicketEntity> = emptyList(),
+    val complaintMessages: List<ComplaintMessageEntity> = emptyList(),
     val inventoryLots: List<InventoryLotEntity> = emptyList(),
     val shopSettings: com.example.core.security.ShopSettings? = null,
     val productBatches: List<ProductBatchEntity> = emptyList(),
@@ -474,5 +498,23 @@ data class MiniShopBackupPayload(
     val promotionRules: List<PromotionRuleEntity> = emptyList(),
     val customRoles: List<CustomRoleEntity> = emptyList(),
     val branches: List<BranchEntity> = emptyList(),
-    val departments: List<DepartmentEntity> = emptyList()
+    val departments: List<DepartmentEntity> = emptyList(),
+    val aiConversations: List<AiConversationEntity> = emptyList(),
+    val aiMessages: List<AiMessageEntity> = emptyList(),
+    val syncOperations: List<SyncOperationEntity> = emptyList(),
+    val syncCheckpoints: List<SyncCheckpointEntity> = emptyList(),
+    val businesses: List<BusinessEntity> = emptyList(),
+    val branchInventory: List<BranchInventoryEntity> = emptyList(),
+    val stockTransfers: List<StockTransferEntity> = emptyList(),
+    val stockTransferItems: List<StockTransferItemEntity> = emptyList(),
+    val accounts: List<AccountEntity> = emptyList(),
+    val journalEntries: List<JournalEntryEntity> = emptyList(),
+    val journalLines: List<JournalLineEntity> = emptyList(),
+    val accountingPeriods: List<AccountingPeriodEntity> = emptyList(),
+    val stockCounts: List<StockCountEntity> = emptyList(),
+    val stockCountItems: List<StockCountItemEntity> = emptyList(),
+    val stockWriteOffs: List<StockWriteOffEntity> = emptyList(),
+    val purchaseReturns: List<PurchaseReturnEntity> = emptyList(),
+    val cashDrawerMovements: List<CashDrawerMovementEntity> = emptyList(),
+    val recurringExpenses: List<RecurringExpenseEntity> = emptyList()
 )

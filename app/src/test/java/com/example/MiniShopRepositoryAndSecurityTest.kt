@@ -455,7 +455,15 @@ class MiniShopRepositoryAndSecurityTest {
                 MiniShopDatabase.MIGRATION_4_5,
                 MiniShopDatabase.MIGRATION_5_6,
                 MiniShopDatabase.MIGRATION_6_7,
-                MiniShopDatabase.MIGRATION_7_8
+                MiniShopDatabase.MIGRATION_7_8,
+                MiniShopDatabase.MIGRATION_8_9,
+                MiniShopDatabase.MIGRATION_9_10,
+                MiniShopDatabase.MIGRATION_10_11,
+                MiniShopDatabase.MIGRATION_11_12,
+                MiniShopDatabase.MIGRATION_12_13,
+                MiniShopDatabase.MIGRATION_13_14,
+                MiniShopDatabase.MIGRATION_14_15,
+                MiniShopDatabase.MIGRATION_15_16
             )
             .allowMainThreadQueries()
             .build()
@@ -889,7 +897,17 @@ class MiniShopRepositoryAndSecurityTest {
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, MiniShopDatabase::class.java, dbName)
-            .addMigrations(MiniShopDatabase.MIGRATION_7_8)
+            .addMigrations(
+                MiniShopDatabase.MIGRATION_7_8,
+                MiniShopDatabase.MIGRATION_8_9,
+                MiniShopDatabase.MIGRATION_9_10,
+                MiniShopDatabase.MIGRATION_10_11,
+                MiniShopDatabase.MIGRATION_11_12,
+                MiniShopDatabase.MIGRATION_12_13,
+                MiniShopDatabase.MIGRATION_13_14,
+                MiniShopDatabase.MIGRATION_14_15,
+                MiniShopDatabase.MIGRATION_15_16
+            )
             .allowMainThreadQueries()
             .build()
 

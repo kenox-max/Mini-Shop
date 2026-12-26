@@ -3,21 +3,14 @@ package com.example.core.security
 import android.content.Context
 import android.provider.Settings
 import android.util.Base64
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import net.i2p.crypto.eddsa.EdDSAEngine
 import net.i2p.crypto.eddsa.EdDSAPublicKey
 import net.i2p.crypto.eddsa.spec.EdDSANamedCurveTable
 import net.i2p.crypto.eddsa.spec.EdDSAPublicKeySpec
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 @Serializable
 data class LicensePayload(
@@ -232,43 +225,9 @@ class LicenseService(
         }
     }
 
-    suspend fun activateWithServer(serverUrl: String, activationKey: String): Result<LicenseVerificationState> =
-        callLicenseEndpoint(serverUrl, "/api/v1/licenses/activate", activationKey)
-
-    suspend fun renewWithServer(serverUrl: String, activationKey: String): Result<LicenseVerificationState> =
-        callLicenseEndpoint(serverUrl, "/api/v1/licenses/renew", activationKey)
-
-    private suspend fun callLicenseEndpoint(
-        serverUrl: String,
-        path: String,
-        activationKey: String
-    ): Result<LicenseVerificationState> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanUrl = serverUrl.trim().trimEnd('/')
-            require(cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://")) {
-                "Server URL must start with https:// or http://"
-            }
-            setServerUrl(cleanUrl)
-            val client = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .build()
-            val bodyJson = """{"activationKey":"${activationKey.trim()}","deviceId":"${getDeviceId()}"}"""
-            val req = Request.Builder()
-                .url("$cleanUrl$path")
-                .post(bodyJson.toRequestBody("application/json".toMediaType()))
-                .build()
-            val resp = client.newCall(req).execute()
-            val respBody = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Server returned HTTP ${resp.code}: $respBody")
-            }
-            @Serializable
-            data class ActivateResponse(val token: String)
-            val parsed = json.decodeFromString<ActivateResponse>(respBody)
-            importAndVerifyToken(parsed.token)
-        }
-    }
+    // Legacy HTTP /api/v1/licenses/* endpoints were removed in Phase 4.
+    // Subscriptions are now managed via Firestore (SubscriptionRepository) with manual Admin Web verification.
+    // Offline Ed25519 token verification above remains active for signed license/release verification.
 
     private fun decodeRawEd25519PublicKey(b64: String): ByteArray? {
         val decoded = runCatching { Base64.decode(b64.trim(), Base64.DEFAULT) }.getOrNull() ?: return null

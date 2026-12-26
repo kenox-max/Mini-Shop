@@ -24,7 +24,15 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -33,6 +41,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -106,6 +116,11 @@ import com.example.ui.screens.SettingsBackupSecurityScreen
 import com.example.ui.screens.ShopOnboardingScreen
 import com.example.ui.screens.SuppliersPurchasesScreen
 import com.example.ui.screens.SupportScreen
+import com.example.ui.screens.SyncStatusScreen
+import com.example.ui.screens.AccountingHubScreen
+import com.example.ui.screens.OrganizationHubScreen
+import com.example.ui.screens.OperationsHubScreen
+import com.example.ui.screens.SubscriptionScreen
 import com.example.ui.screens.modules.BusinessModulesSettingsScreen
 import com.example.ui.screens.modules.ElectronicsHubScreen
 import com.example.ui.screens.modules.PharmacyHubScreen
@@ -451,6 +466,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.EmployeesRoles>() -> AppRoute.EmployeesRoles
                         dest.hasRoute<AppRoute.AiAssistant>() -> AppRoute.AiAssistant
                         dest.hasRoute<AppRoute.BiometricSettings>() -> AppRoute.BiometricSettings
+                        dest.hasRoute<AppRoute.SyncStatus>() -> AppRoute.SyncStatus
+                        dest.hasRoute<AppRoute.OrganizationHub>() -> AppRoute.OrganizationHub
+                        dest.hasRoute<AppRoute.AccountingHub>() -> AppRoute.AccountingHub
+                        dest.hasRoute<AppRoute.Subscription>() -> AppRoute.Subscription
+                        dest.hasRoute<AppRoute.OperationsHub>() -> AppRoute.OperationsHub
                         else -> AppRoute.Dashboard
                     }
                 }
@@ -464,6 +484,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         AppRoute.Expenses -> AppPermission.FINANCIAL_VIEW_EXPENSES
                         AppRoute.EmployeesRoles -> AppPermission.EMPLOYEES_VIEW
                         AppRoute.BusinessModulesSettings -> AppPermission.SETTINGS_BUSINESS
+                        AppRoute.OrganizationHub -> AppPermission.SETTINGS_BUSINESS
+                        AppRoute.AccountingHub -> AppPermission.FINANCIAL_VIEW_PROFIT
                         AppRoute.SecurityBackup -> null // Owner-only in multi-device mode
                         AppRoute.Reports -> null // Checked with hasAny below
                         else -> null
@@ -814,6 +836,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val licenseState by vm.licenseState.collectAsStateWithLifecycle()
                                     val pendingProfileCloudSync by vm.pendingProfileCloudSync.collectAsStateWithLifecycle()
                                     val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
+                                    val syncSummary by vm.syncStatusSummary.collectAsStateWithLifecycle()
                                     SettingsBackupSecurityScreen(
                                         settings = shopSettings,
                                         currentLanguage = language,
@@ -875,7 +898,142 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onSelectBiometricTimeout = vm::setBiometricAutoLockTimeout,
                                         onToggleBiometricSensitiveOps = vm::setBiometricRequireForSensitiveOps,
                                         onToggleBiometricWeakFallback = vm::setBiometricAllowWeakFallback,
-                                        onOpenDeviceBiometricSettings = ::openDeviceBiometricSettings
+                                        onOpenDeviceBiometricSettings = ::openDeviceBiometricSettings,
+                                        syncStatusSummary = syncSummary,
+                                        onOpenSyncStatus = { navController.navigate(AppRoute.SyncStatus) }
+                                    )
+                                }
+
+                                composable<AppRoute.SyncStatus> {
+                                    val syncSummary by vm.syncStatusSummary.collectAsStateWithLifecycle()
+                                    val syncOps by vm.syncOperations.collectAsStateWithLifecycle()
+                                    val isSyncing by vm.isSyncingQueue.collectAsStateWithLifecycle()
+                                    SyncStatusScreen(
+                                        summary = syncSummary,
+                                        operations = syncOps,
+                                        isSyncing = isSyncing,
+                                        onSyncNow = vm::syncQueueNow,
+                                        onRetryAllFailed = vm::retryAllFailedSync,
+                                        onRetryOperation = vm::retrySyncOperation,
+                                        onKeepLocalConflict = vm::resolveSyncConflictKeepLocal,
+                                        onAcceptServerConflict = vm::resolveSyncConflictAcceptServer,
+                                        onClearSynced = vm::clearSyncedQueueHistory,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.OrganizationHub> {
+                                    val activeBid by vm.activeBusinessId.collectAsStateWithLifecycle()
+                                    val businesses by vm.businesses.collectAsStateWithLifecycle()
+                                    val branches by vm.branches.collectAsStateWithLifecycle()
+                                    val departments by vm.departments.collectAsStateWithLifecycle()
+                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val branchInv by vm.branchInventory.collectAsStateWithLifecycle()
+                                    val transfers by vm.stockTransfers.collectAsStateWithLifecycle()
+                                    val transferItems by vm.stockTransferItems.collectAsStateWithLifecycle()
+                                    val orgSummary by vm.organizationSummary.collectAsStateWithLifecycle()
+                                    LaunchedEffect(Unit) { vm.ensureAndRefreshOrganization() }
+                                    OrganizationHubScreen(
+                                        currency = shopSettings.currency,
+                                        activeBusinessId = activeBid,
+                                        businesses = businesses,
+                                        branches = branches,
+                                        departments = departments,
+                                        products = allProducts,
+                                        branchInventory = branchInv,
+                                        transfers = transfers,
+                                        transferItems = transferItems,
+                                        summary = orgSummary,
+                                        onCreateBusiness = vm::createBusiness,
+                                        onSwitchBusiness = vm::switchActiveBusiness,
+                                        onSetBranchStock = vm::setBranchStock,
+                                        onCreateTransfer = vm::createStockTransfer,
+                                        onDispatchTransfer = vm::dispatchStockTransfer,
+                                        onReceiveTransfer = vm::receiveStockTransfer,
+                                        onRejectTransfer = vm::rejectStockTransfer,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.AccountingHub> {
+                                    val accounts by vm.accounts.collectAsStateWithLifecycle()
+                                    val entries by vm.journalEntries.collectAsStateWithLifecycle()
+                                    val periods by vm.accountingPeriods.collectAsStateWithLifecycle()
+                                    val tb by vm.trialBalance.collectAsStateWithLifecycle()
+                                    val bs by vm.balanceSheet.collectAsStateWithLifecycle()
+                                    val cf by vm.cashFlowReport.collectAsStateWithLifecycle()
+                                    val rec by vm.posReconciliation.collectAsStateWithLifecycle()
+                                    val syncing by vm.isSyncingAccounting.collectAsStateWithLifecycle()
+                                    LaunchedEffect(Unit) { vm.ensureAndRefreshAccounting() }
+                                    AccountingHubScreen(
+                                        currency = shopSettings.currency,
+                                        accounts = accounts,
+                                        journalEntries = entries,
+                                        periods = periods,
+                                        trialBalance = tb,
+                                        balanceSheet = bs,
+                                        cashFlow = cf,
+                                        reconciliation = rec,
+                                        isSyncing = syncing,
+                                        onSyncFromPos = vm::syncAccountingFromPos,
+                                        onPostManualEntry = vm::postManualJournalEntry,
+                                        onReverseEntry = vm::reverseJournalEntry,
+                                        onClosePeriod = vm::closeAccountingPeriod,
+                                        onReopenPeriod = vm::reopenAccountingPeriod,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.Subscription> {
+                                    val sub by vm.userSubscription.collectAsStateWithLifecycle()
+                                    val plans by vm.subscriptionPlans.collectAsStateWithLifecycle()
+                                    val methods by vm.subscriptionMethods.collectAsStateWithLifecycle()
+                                    val submissions by vm.paymentSubmissions.collectAsStateWithLifecycle()
+                                    val gifts by vm.giftRecords.collectAsStateWithLifecycle()
+                                    val isSubmitting by vm.isSubmittingSubscription.collectAsStateWithLifecycle()
+                                    LaunchedEffect(firebaseUser?.uid) { vm.startSubscriptionListeners() }
+                                    SubscriptionScreen(
+                                        shopName = shopSettings.shopName,
+                                        ownerName = shopSettings.ownerName,
+                                        subscription = sub,
+                                        plans = plans,
+                                        paymentMethods = methods,
+                                        submissions = submissions,
+                                        gifts = gifts,
+                                        isSubmitting = isSubmitting,
+                                        onSubmitPayment = vm::submitSubscriptionPayment,
+                                        onSubmitGift = vm::submitSupportGift,
+                                        onNotify = vm::postStatusMessage,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<AppRoute.OperationsHub> {
+                                    val products by vm.allProducts.collectAsStateWithLifecycle()
+                                    val counts by vm.stockCounts.collectAsStateWithLifecycle()
+                                    val writeOffs by vm.stockWriteOffs.collectAsStateWithLifecycle()
+                                    val returns by vm.purchaseReturns.collectAsStateWithLifecycle()
+                                    val movements by vm.cashDrawerMovements.collectAsStateWithLifecycle()
+                                    val totals by vm.cashDrawerTotals.collectAsStateWithLifecycle()
+                                    val recurring by vm.recurringExpenses.collectAsStateWithLifecycle()
+                                    LaunchedEffect(Unit) { vm.refreshCashDrawerTotals() }
+                                    OperationsHubScreen(
+                                        currency = shopSettings.currency,
+                                        products = products,
+                                        stockCounts = counts,
+                                        writeOffs = writeOffs,
+                                        purchaseReturns = returns,
+                                        cashDrawerMovements = movements,
+                                        cashDrawerTotals = totals,
+                                        recurringExpenses = recurring,
+                                        onCreateStockCount = vm::recordStockCount,
+                                        onCreateWriteOff = vm::recordStockWriteOff,
+                                        onCreatePurchaseReturn = vm::recordPurchaseReturn,
+                                        onRecordCashMovement = vm::recordCashDrawerMovement,
+                                        onCreateRecurringExpense = vm::createRecurringExpense,
+                                        onToggleRecurringExpense = vm::toggleRecurringExpense,
+                                        onRunDueRecurring = vm::runDueRecurringExpenses,
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 
@@ -1221,6 +1379,82 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         onDismiss = vm::dismissReceipt,
                         currentLanguage = language,
                         products = allProductsForReceipt
+                    )
+                }
+
+                if (appUpdateState.isUpdateRequired && currentDestination?.hasRoute<AppRoute.SecurityBackup>() != true) {
+                    val rel = appUpdateState.availableRelease
+                    AlertDialog(
+                        onDismissRequest = { /* Mandatory update — cannot be dismissed */ },
+                        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+                        title = {
+                            Text(
+                                text = if (rel != null) "Update Required (v${rel.displayVersion})" else "Update Required"
+                            )
+                        },
+                        text = {
+                            Column {
+                                Text(
+                                    text = "This version (${appUpdateState.currentVersionName}) is no longer supported. " +
+                                        "Please update to continue using Fen Shop safely. Your local data remains intact, " +
+                                        "and you can export an encrypted backup before updating.",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                if (rel != null && rel.releaseNotes.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = rel.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (rel != null && rel.signature.isNotBlank() && !rel.signatureVerified) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Signature check pending operator public key rotation.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (appUpdateState.isUpdating) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    val pct = appUpdateState.progressPercent
+                                    if (pct != null) {
+                                        LinearProgressIndicator(
+                                            progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                                appUpdateState.statusMessage?.let { msg ->
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = vm::startAppUpdate,
+                                enabled = !appUpdateState.isUpdating,
+                                modifier = Modifier.testTag("mandatory_update_now_button")
+                            ) {
+                                Text(if (appUpdateState.isUpdating) "Downloading..." else "Update Now")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { navController.navigate(AppRoute.SecurityBackup) { launchSingleTop = true } },
+                                modifier = Modifier.testTag("mandatory_update_backup_button")
+                            ) {
+                                Text("Export Backup First")
+                            }
+                        }
                     )
                 }
             }

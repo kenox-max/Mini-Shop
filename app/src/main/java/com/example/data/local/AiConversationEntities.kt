@@ -5,7 +5,9 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 
+@Serializable
 @Entity(
     tableName = "ai_conversations",
     indices = [
@@ -22,6 +24,7 @@ data class AiConversationEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Serializable
 @Entity(
     tableName = "ai_messages",
     foreignKeys = [

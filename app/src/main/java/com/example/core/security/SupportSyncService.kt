@@ -5,17 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import com.example.data.local.SupportTicketEntity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 @Serializable
 data class SupportSubmitPayload(
@@ -39,77 +29,21 @@ data class RemoteTicketReply(
 )
 
 class SupportSyncService(private val context: Context) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-    }
 
+    // Legacy HTTP /api/v1/support/tickets endpoints removed in Phase 5.
+    // Complaints & replies sync securely through Cloud Firestore (`complaints/{ticketId}`).
     suspend fun submitTicketOnline(
         portalUrl: String,
         ticket: SupportTicketEntity,
         ownerName: String,
         phone: String
-    ): Result<SupportTicketEntity> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanUrl = validatePortalUrl(portalUrl)
-            val bodyJson = json.encodeToString(
-                SupportSubmitPayload(
-                    ticketCode = ticket.ticketCode,
-                    deviceId = ticket.deviceId,
-                    shopName = ticket.shopName,
-                    ownerName = ownerName,
-                    phone = phone,
-                    category = ticket.category,
-                    subject = ticket.subject,
-                    message = ticket.message,
-                    createdAt = ticket.createdAt
-                )
-            )
-            val req = Request.Builder()
-                .url("$cleanUrl/api/v1/support/tickets")
-                .post(bodyJson.toRequestBody("application/json".toMediaType()))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Portal returned HTTP ${resp.code}: $respBody")
-                }
-                val reply = runCatching { json.decodeFromString<RemoteTicketReply>(respBody) }
-                    .getOrNull()
-                ticket.copy(
-                    status = reply?.status?.ifBlank { "SUBMITTED" } ?: "SUBMITTED",
-                    developerSolution = reply?.developerSolution ?: ticket.developerSolution,
-                    portalUrl = cleanUrl,
-                    updatedAt = reply?.updatedAt ?: System.currentTimeMillis()
-                )
-            }
-        }
-    }
+    ): Result<SupportTicketEntity> =
+        Result.failure(UnsupportedOperationException("Use Firestore support submission instead of legacy HTTP portal."))
 
     suspend fun fetchTicketUpdates(
         portalUrl: String,
         deviceId: String
-    ): Result<List<RemoteTicketReply>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanUrl = validatePortalUrl(portalUrl)
-            val encoded = URLEncoder.encode(deviceId, Charsets.UTF_8.name())
-            val req = Request.Builder()
-                .url("$cleanUrl/api/v1/support/tickets?deviceId=$encoded")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Portal returned HTTP ${resp.code}: $respBody")
-                }
-                if (respBody.isBlank()) emptyList()
-                else json.decodeFromString<List<RemoteTicketReply>>(respBody)
-            }
-        }
-    }
+    ): Result<List<RemoteTicketReply>> = Result.success(emptyList())
 
     fun buildDiagnosticMessage(
         ticket: SupportTicketEntity,

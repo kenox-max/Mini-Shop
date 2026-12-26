@@ -307,6 +307,60 @@ service cloud.firestore {
         allow update, delete: if isAdmin() || isShopOwner(shopId);
       }
 
+      match /categories/{categoryId} {
+        allow get, list: if canAccessShop(shopId);
+        allow create, update, delete: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'products.create') || employeeHasPerm(shopId, 'products.edit');
+      }
+
+      match /inventory_lots/{lotId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view');
+        allow create: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.adjust') || employeeHasPerm(shopId, 'inventory.receive_purchase');
+        allow update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.adjust') || employeeHasPerm(shopId, 'sales.create');
+        allow delete: if false; // Lot history is immutable
+      }
+
+      match /stock_movements/{movementId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view');
+        allow create: if (isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId)) && isValidId(movementId);
+        allow update, delete: if false; // Stock movement ledger is append-only
+      }
+
+      match /suppliers/{supplierId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view') || employeeHasPerm(shopId, 'inventory.receive_purchase');
+        allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.receive_purchase');
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      match /purchase_orders/{orderId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view') || employeeHasPerm(shopId, 'inventory.receive_purchase');
+        allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.receive_purchase');
+        allow delete: if false; // Purchase history is preserved
+      }
+
+      match /payments/{paymentId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'financial.view_expenses') || employeeHasPerm(shopId, 'reports.financial') || employeeHasPerm(shopId, 'sales.view_history');
+        allow create: if (isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId)) && isValidId(paymentId);
+        allow update, delete: if false; // Financial payment records are immutable; use reversal payments
+      }
+
+      match /cashier_shifts/{shiftId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId);
+        allow create, update: if isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId);
+        allow delete: if false; // Shift reconciliation history is preserved
+      }
+
+      match /branch_inventory/{itemId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view');
+        allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.adjust') || employeeHasPerm(shopId, 'inventory.transfer');
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
+      match /stock_transfers/{transferId} {
+        allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view') || employeeHasPerm(shopId, 'inventory.transfer');
+        allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.transfer');
+        allow delete: if false; // Transfer history is preserved for auditing
+      }
+
       // Immutable business audit logs
       match /audit_logs/{logId} {
         allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'employees.view');
@@ -318,6 +372,26 @@ service cloud.firestore {
           isSafeTimestamp(request.resource.data.createdAt);
         allow update, delete: if false;
       }
+    }
+
+    // Multi-business records strictly isolated to their owner or platform admin
+    match /businesses/{businessId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        isActiveAccount() &&
+        isValidId(businessId) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        isNonEmptyStr(request.resource.data.name, 120) &&
+        isSafeTimestamp(request.resource.data.updatedAt)
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        isSafeTimestamp(request.resource.data.updatedAt)
+      );
+      allow delete: if isAdmin();
     }
 
     // Employee business memberships (maps employee auth UID -> assigned owner businessId & roleId)
@@ -338,6 +412,8 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)) &&
           get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.email == request.auth.token.email &&
           get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.status == 'PENDING' &&
+          (!('expiresAt' in get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data) ||
+            get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.expiresAt > request.time) &&
           get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.businessId == request.resource.data.businessId &&
           get(/databases/$(database)/documents/employee_invites/$(request.resource.data.inviteId)).data.roleId == request.resource.data.roleId);
 
@@ -372,14 +448,23 @@ service cloud.firestore {
       );
 
       allow update: if isAdmin() ||
-        (isSignedIn() && resource.data.businessId == request.auth.uid && request.resource.data.roleId != 'OWNER') ||
+        (isSignedIn() &&
+          resource.data.businessId == request.auth.uid &&
+          request.resource.data.roleId != 'OWNER' &&
+          request.resource.data.status in ['PENDING', 'ACCEPTED', 'EXPIRED', 'REVOKED']) ||
         (isSignedIn() &&
           request.auth.token.email_verified == true &&
           resource.data.email == request.auth.token.email &&
           resource.data.status == 'PENDING' &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt']) &&
-          request.resource.data.status == 'ACCEPTED' &&
-          request.resource.data.acceptedByUid == request.auth.uid);
+          (
+            (request.resource.data.status == 'ACCEPTED' &&
+              (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time) &&
+              request.resource.data.acceptedByUid == request.auth.uid) ||
+            (request.resource.data.status == 'EXPIRED' &&
+              'expiresAt' in resource.data &&
+              resource.data.expiresAt <= request.time)
+          ));
 
       allow delete: if isAdmin() || (isSignedIn() && resource.data.businessId == request.auth.uid);
     }
@@ -433,7 +518,8 @@ service cloud.firestore {
           configId == 'latest_release' &&
           request.resource.data.keys().hasOnly([
             'versionCode', 'versionName', 'releaseNotes', 'downloadUrl',
-            'sha256', 'mandatory', 'updatedAt'
+            'sha256', 'mandatory', 'minSupportedVersionCode',
+            'signature', 'signatureAlg', 'channel', 'updatedAt'
           ]) &&
           request.resource.data.versionCode is int &&
           request.resource.data.versionCode >= 1 &&
@@ -443,6 +529,10 @@ service cloud.firestore {
           (request.resource.data.downloadUrl == '' || request.resource.data.downloadUrl.matches('^https://.*')) &&
           isOptStr(request.resource.data.sha256, 64) &&
           (!('mandatory' in request.resource.data) || request.resource.data.mandatory is bool) &&
+          (!('minSupportedVersionCode' in request.resource.data) || (request.resource.data.minSupportedVersionCode is int && request.resource.data.minSupportedVersionCode >= 0)) &&
+          (!('signature' in request.resource.data) || isOptStr(request.resource.data.signature, 256)) &&
+          (!('signatureAlg' in request.resource.data) || request.resource.data.signatureAlg in ['', 'Ed25519']) &&
+          (!('channel' in request.resource.data) || request.resource.data.channel in ['', 'stable', 'beta']) &&
           isSafeTimestamp(request.resource.data.updatedAt)
         ) || (
           configId != 'latest_release' &&
@@ -464,6 +554,32 @@ service cloud.firestore {
         )
       );
       allow delete: if isAdmin();
+    }
+
+    // Immutable release history for Admin Web publishing & rollback audit trail
+    match /app_releases/{releaseId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(releaseId) &&
+        request.resource.data.keys().hasOnly([
+          'versionCode', 'versionName', 'minSupportedVersionCode',
+          'releaseNotes', 'downloadUrl', 'sha256', 'mandatory',
+          'signature', 'signatureAlg', 'channel', 'publishedBy', 'createdAt'
+        ]) &&
+        request.resource.data.versionCode is int &&
+        request.resource.data.versionCode >= 1 &&
+        isNonEmptyStr(request.resource.data.versionName, 40) &&
+        (!('minSupportedVersionCode' in request.resource.data) || (request.resource.data.minSupportedVersionCode is int && request.resource.data.minSupportedVersionCode >= 0)) &&
+        isOptStr(request.resource.data.releaseNotes, 2000) &&
+        isOptStr(request.resource.data.downloadUrl, 500) &&
+        (request.resource.data.downloadUrl == '' || request.resource.data.downloadUrl.matches('^https://.*')) &&
+        isOptStr(request.resource.data.sha256, 64) &&
+        (!('mandatory' in request.resource.data) || request.resource.data.mandatory is bool) &&
+        (!('signature' in request.resource.data) || isOptStr(request.resource.data.signature, 256)) &&
+        (!('signatureAlg' in request.resource.data) || request.resource.data.signatureAlg in ['', 'Ed25519']) &&
+        (!('channel' in request.resource.data) || request.resource.data.channel in ['', 'stable', 'beta']) &&
+        isOptStr(request.resource.data.publishedBy, 128) &&
+        isSafeTimestamp(request.resource.data.createdAt);
+      allow update, delete: if false;
     }
 
     // Complaint & support tickets
@@ -562,6 +678,148 @@ service cloud.firestore {
         isNonEmptyStr(request.resource.data.summary, 500) &&
         isSafeTimestamp(request.resource.data.createdAt);
       allow update, delete: if false;
+    }
+
+    // ─── Phase 4: Manual Subscriptions & Gifts (Zero-Trust) ───
+
+    // Editable subscription plans managed exclusively by Admin Web
+    match /subscription_plans/{planId} {
+      allow get, list: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow create, update: if isAdmin() && isValidId(planId) &&
+        request.resource.data.keys().hasOnly([
+          'code', 'name', 'durationDays', 'priceEtb', 'currency',
+          'description', 'isLifetime', 'active', 'sortOrder', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(request.resource.data.code, 40) &&
+        isNonEmptyStr(request.resource.data.name, 80) &&
+        request.resource.data.durationDays is int &&
+        request.resource.data.durationDays >= 0 &&
+        request.resource.data.durationDays <= 36500 &&
+        request.resource.data.priceEtb is number &&
+        request.resource.data.priceEtb >= 0 &&
+        isNonEmptyStr(request.resource.data.currency, 8) &&
+        (!('description' in request.resource.data) || isOptStr(request.resource.data.description, 400)) &&
+        request.resource.data.isLifetime is bool &&
+        request.resource.data.active is bool &&
+        request.resource.data.sortOrder is int &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // Editable manual payment methods (CBE, Telebirr, etc.) managed exclusively by Admin Web
+    match /payment_methods/{methodId} {
+      allow get, list: if isAdmin() || (isSignedIn() && isActiveAccount());
+      allow create, update: if isAdmin() && isValidId(methodId) &&
+        request.resource.data.keys().hasOnly([
+          'name', 'accountNumber', 'accountHolder', 'instructions',
+          'active', 'sortOrder', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(request.resource.data.name, 80) &&
+        isNonEmptyStr(request.resource.data.accountNumber, 80) &&
+        isNonEmptyStr(request.resource.data.accountHolder, 120) &&
+        (!('instructions' in request.resource.data) || isOptStr(request.resource.data.instructions, 500)) &&
+        request.resource.data.active is bool &&
+        request.resource.data.sortOrder is int &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // Active subscriptions: users can ONLY read their own; clients can NEVER create/modify/extend
+    match /subscriptions/{userId} {
+      allow get: if isAdmin() || isOwner(userId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Manual payment submissions (NO screenshots required; clients can only submit PENDING)
+    match /payment_submissions/{submissionId} {
+      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isActiveAccount() && isValidId(submissionId) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'userEmail', 'shopName',
+          'planId', 'planName', 'durationDays', 'isLifetime',
+          'methodId', 'methodName', 'amountEtb', 'currency',
+          'transactionReference', 'payerPhone', 'notes',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.userId == request.auth.uid &&
+        isOptStr(request.resource.data.userEmail, 200) &&
+        isNonEmptyStr(request.resource.data.shopName, 120) &&
+        isNonEmptyStr(request.resource.data.planId, 128) &&
+        isNonEmptyStr(request.resource.data.planName, 80) &&
+        request.resource.data.durationDays is int &&
+        request.resource.data.isLifetime is bool &&
+        isNonEmptyStr(request.resource.data.methodId, 128) &&
+        isNonEmptyStr(request.resource.data.methodName, 80) &&
+        request.resource.data.amountEtb is number &&
+        request.resource.data.amountEtb > 0 &&
+        isNonEmptyStr(request.resource.data.currency, 8) &&
+        isNonEmptyStr(request.resource.data.transactionReference, 120) &&
+        (!('payerPhone' in request.resource.data) || isOptStr(request.resource.data.payerPhone, 40)) &&
+        (!('notes' in request.resource.data) || isOptStr(request.resource.data.notes, 400)) &&
+        request.resource.data.status == 'PENDING' &&
+        isSafeTimestamp(request.resource.data.createdAt) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow update: if isAdmin() &&
+        resource.data.status == 'PENDING' &&
+        request.resource.data.status in ['APPROVED', 'REJECTED'] &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if false; // Payment submissions are permanent audit records
+    }
+
+    // Optional gifts (completely separate from subscriptions)
+    match /gifts/{giftId} {
+      allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isActiveAccount() && isValidId(giftId) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'userEmail', 'senderName',
+          'methodId', 'methodName', 'amountEtb', 'currency',
+          'transactionReference', 'message', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.userId == request.auth.uid &&
+        isOptStr(request.resource.data.userEmail, 200) &&
+        isNonEmptyStr(request.resource.data.senderName, 120) &&
+        isNonEmptyStr(request.resource.data.methodId, 128) &&
+        isNonEmptyStr(request.resource.data.methodName, 80) &&
+        request.resource.data.amountEtb is number &&
+        request.resource.data.amountEtb > 0 &&
+        isNonEmptyStr(request.resource.data.currency, 8) &&
+        isNonEmptyStr(request.resource.data.transactionReference, 120) &&
+        (!('message' in request.resource.data) || isOptStr(request.resource.data.message, 400)) &&
+        request.resource.data.status == 'PENDING' &&
+        isSafeTimestamp(request.resource.data.createdAt) &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow update: if isAdmin() &&
+        request.resource.data.status in ['RECEIVED', 'THANKED', 'NOT_FOUND'] &&
+        request.resource.data.userId == resource.data.userId &&
+        isSafeTimestamp(request.resource.data.updatedAt);
+      allow delete: if false;
+    }
+
+    // ─── Phase 5: Append-Only Security Events Monitor ───
+    match /security_events/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(eventId) &&
+        request.resource.data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'eventType', 'severity',
+          'businessId', 'summary', 'createdAt'
+        ]) &&
+        request.resource.data.actorUid == request.auth.uid &&
+        isOptStr(request.resource.data.actorEmail, 200) &&
+        request.resource.data.eventType in [
+          'EXPIRED_INVITE_ATTEMPT', 'INVITE_REVOKED', 'UNAUTHORIZED_ACCESS_ATTEMPT',
+          'ACCOUNT_LOCKED', 'SUSPICIOUS_ACTIVITY', 'SYNC_CONFLICT_ESCALATION',
+          'MANUAL_JOURNAL_REVERSAL', 'PERIOD_REOPENED'
+        ] &&
+        request.resource.data.severity in ['INFO', 'WARN', 'CRITICAL'] &&
+        (!('businessId' in request.resource.data) || isOptStr(request.resource.data.businessId, 128)) &&
+        isNonEmptyStr(request.resource.data.summary, 400) &&
+        isSafeTimestamp(request.resource.data.createdAt);
+      allow update, delete: if false; // Immutable security audit trail
     }
 
     // Default deny fallback

@@ -453,4 +453,19 @@ interface SupportTicketDao {
 
     @Query("DELETE FROM complaint_messages WHERE ticketCode = :ticketCode")
     suspend fun deleteMessagesForTicket(ticketCode: String)
+
+    @Query("SELECT * FROM complaint_messages ORDER BY id ASC")
+    suspend fun getAllMessages(): List<ComplaintMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllTickets(items: List<SupportTicketEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllMessages(items: List<ComplaintMessageEntity>)
+
+    @Query("DELETE FROM complaint_messages")
+    suspend fun deleteAllMessages()
+
+    @Query("DELETE FROM support_tickets")
+    suspend fun deleteAllTickets()
 }

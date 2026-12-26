@@ -43,9 +43,25 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BranchEntity::class,
         DepartmentEntity::class,
         AiConversationEntity::class,
-        AiMessageEntity::class
+        AiMessageEntity::class,
+        SyncOperationEntity::class,
+        SyncCheckpointEntity::class,
+        BusinessEntity::class,
+        BranchInventoryEntity::class,
+        StockTransferEntity::class,
+        StockTransferItemEntity::class,
+        AccountEntity::class,
+        JournalEntryEntity::class,
+        JournalLineEntity::class,
+        AccountingPeriodEntity::class,
+        StockCountEntity::class,
+        StockCountItemEntity::class,
+        StockWriteOffEntity::class,
+        PurchaseReturnEntity::class,
+        CashDrawerMovementEntity::class,
+        RecurringExpenseEntity::class
     ],
-    version = 12,
+    version = MiniShopDatabase.CURRENT_SCHEMA_VERSION,
     exportSchema = false
 )
 abstract class MiniShopDatabase : RoomDatabase() {
@@ -67,9 +83,14 @@ abstract class MiniShopDatabase : RoomDatabase() {
     abstract fun moduleOperationsDao(): ModuleOperationsDao
     abstract fun accessControlDao(): AccessControlDao
     abstract fun aiConversationDao(): AiConversationDao
+    abstract fun syncDao(): SyncDao
+    abstract fun organizationDao(): OrganizationDao
+    abstract fun accountingDao(): AccountingDao
+    abstract fun operationsDao(): OperationsDao
 
     companion object {
         const val DB_NAME = "mini_shop.db"
+        const val CURRENT_SCHEMA_VERSION = 16
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -336,6 +357,340 @@ abstract class MiniShopDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_operations` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `operationId` TEXT NOT NULL,
+                        `businessId` TEXT NOT NULL,
+                        `entityType` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `operationType` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `entityVersion` INTEGER NOT NULL DEFAULT 1,
+                        `baseUpdatedAtMs` INTEGER NOT NULL DEFAULT 0,
+                        `status` TEXT NOT NULL DEFAULT 'PENDING',
+                        `retryCount` INTEGER NOT NULL DEFAULT 0,
+                        `maxRetries` INTEGER NOT NULL DEFAULT 5,
+                        `nextRetryAtMs` INTEGER NOT NULL DEFAULT 0,
+                        `lastError` TEXT NOT NULL DEFAULT '',
+                        `errorCategory` TEXT NOT NULL DEFAULT 'NONE',
+                        `conflictServerJson` TEXT NOT NULL DEFAULT '',
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_operations_operationId` ON `sync_operations` (`operationId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_operations_status_nextRetryAtMs` ON `sync_operations` (`status`, `nextRetryAtMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_operations_businessId_entityType_entityId` ON `sync_operations` (`businessId`, `entityType`, `entityId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_checkpoints` (
+                        `checkpointKey` TEXT NOT NULL PRIMARY KEY,
+                        `businessId` TEXT NOT NULL,
+                        `entityType` TEXT NOT NULL,
+                        `lastPulledAtMs` INTEGER NOT NULL,
+                        `lastSuccessfulSyncAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_checkpoints_businessId_entityType` ON `sync_checkpoints` (`businessId`, `entityType`)")
+            }
+        }
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive businessId / branchId / departmentId columns preserving all existing rows
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `suppliers` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `purchase_orders` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `purchase_orders` ADD COLUMN `branchId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `purchase_orders` ADD COLUMN `departmentId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `customers` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `expenses` ADD COLUMN `businessId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `expenses` ADD COLUMN `branchId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `expenses` ADD COLUMN `departmentId` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `businesses` (
+                        `businessId` TEXT NOT NULL PRIMARY KEY,
+                        `name` TEXT NOT NULL,
+                        `shopType` TEXT NOT NULL,
+                        `currency` TEXT NOT NULL,
+                        `ownerUid` TEXT NOT NULL DEFAULT '',
+                        `isActive` INTEGER NOT NULL DEFAULT 1,
+                        `isDefault` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_businesses_ownerUid` ON `businesses` (`ownerUid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_businesses_isActive` ON `businesses` (`isActive`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `branch_inventory` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `businessId` TEXT NOT NULL,
+                        `branchKey` TEXT NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productNameSnapshot` TEXT NOT NULL,
+                        `stockQtyMilli` INTEGER NOT NULL,
+                        `lowStockThresholdMilli` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_branch_inventory_businessId_branchKey_productId` ON `branch_inventory` (`businessId`, `branchKey`, `productId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_branch_inventory_businessId_branchKey` ON `branch_inventory` (`businessId`, `branchKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_branch_inventory_productId` ON `branch_inventory` (`productId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `stock_transfers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `transferCode` TEXT NOT NULL,
+                        `businessId` TEXT NOT NULL,
+                        `fromBranchKey` TEXT NOT NULL,
+                        `fromBranchName` TEXT NOT NULL,
+                        `toBranchKey` TEXT NOT NULL,
+                        `toBranchName` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL DEFAULT '',
+                        `rejectionReason` TEXT NOT NULL DEFAULT '',
+                        `createdBy` TEXT NOT NULL,
+                        `dispatchedBy` TEXT NOT NULL DEFAULT '',
+                        `receivedBy` TEXT NOT NULL DEFAULT '',
+                        `createdAt` INTEGER NOT NULL,
+                        `dispatchedAt` INTEGER,
+                        `receivedAt` INTEGER,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_stock_transfers_transferCode` ON `stock_transfers` (`transferCode`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transfers_businessId_status` ON `stock_transfers` (`businessId`, `status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transfers_createdAt` ON `stock_transfers` (`createdAt`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `stock_transfer_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `transferId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productNameSnapshot` TEXT NOT NULL,
+                        `requestedQtyMilli` INTEGER NOT NULL,
+                        `dispatchedQtyMilli` INTEGER NOT NULL,
+                        `receivedQtyMilli` INTEGER NOT NULL,
+                        `unitId` TEXT NOT NULL,
+                        `unitCostCents` INTEGER NOT NULL,
+                        FOREIGN KEY(`transferId`) REFERENCES `stock_transfers`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transfer_items_transferId` ON `stock_transfer_items` (`transferId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transfer_items_productId` ON `stock_transfer_items` (`productId`)")
+            }
+        }
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `accounts` (
+                        `accountCode` TEXT NOT NULL PRIMARY KEY,
+                        `name` TEXT NOT NULL,
+                        `accountType` TEXT NOT NULL,
+                        `normalBalance` TEXT NOT NULL,
+                        `isSystemAccount` INTEGER NOT NULL DEFAULT 0,
+                        `isActive` INTEGER NOT NULL DEFAULT 1,
+                        `description` TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_accounts_accountType_isActive` ON `accounts` (`accountType`, `isActive`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `journal_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `entryNumber` TEXT NOT NULL,
+                        `businessId` TEXT NOT NULL,
+                        `branchId` TEXT NOT NULL DEFAULT '',
+                        `departmentId` TEXT NOT NULL DEFAULT '',
+                        `entryDateMs` INTEGER NOT NULL,
+                        `periodKey` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `reversalOfEntryId` INTEGER,
+                        `createdBy` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_journal_entries_entryNumber` ON `journal_entries` (`entryNumber`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_entries_businessId_entryDateMs` ON `journal_entries` (`businessId`, `entryDateMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_entries_businessId_periodKey` ON `journal_entries` (`businessId`, `periodKey`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_journal_entries_businessId_sourceType_sourceId` ON `journal_entries` (`businessId`, `sourceType`, `sourceId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `journal_lines` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `entryId` INTEGER NOT NULL,
+                        `accountCode` TEXT NOT NULL,
+                        `debitCents` INTEGER NOT NULL,
+                        `creditCents` INTEGER NOT NULL,
+                        `memo` TEXT NOT NULL DEFAULT '',
+                        FOREIGN KEY(`entryId`) REFERENCES `journal_entries`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_lines_entryId` ON `journal_lines` (`entryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_journal_lines_accountCode_entryId` ON `journal_lines` (`accountCode`, `entryId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `accounting_periods` (
+                        `periodKey` TEXT NOT NULL PRIMARY KEY,
+                        `businessId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `closedAt` INTEGER,
+                        `closedBy` TEXT NOT NULL DEFAULT '',
+                        `notes` TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_accounting_periods_businessId_status` ON `accounting_periods` (`businessId`, `status`)")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `stock_counts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `countCode` TEXT NOT NULL,
+                        `businessId` TEXT NOT NULL DEFAULT '',
+                        `branchId` TEXT NOT NULL DEFAULT '',
+                        `status` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL DEFAULT '',
+                        `createdBy` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `finalizedAt` INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_stock_counts_countCode` ON `stock_counts` (`countCode`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_counts_businessId_status` ON `stock_counts` (`businessId`, `status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_counts_createdAt` ON `stock_counts` (`createdAt`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `stock_count_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `countId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productNameSnapshot` TEXT NOT NULL,
+                        `systemQtyMilli` INTEGER NOT NULL,
+                        `countedQtyMilli` INTEGER NOT NULL,
+                        `varianceQtyMilli` INTEGER NOT NULL,
+                        `unitCostCents` INTEGER NOT NULL,
+                        FOREIGN KEY(`countId`) REFERENCES `stock_counts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_count_items_countId` ON `stock_count_items` (`countId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_count_items_productId` ON `stock_count_items` (`productId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `stock_write_offs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `businessId` TEXT NOT NULL DEFAULT '',
+                        `productId` INTEGER NOT NULL,
+                        `productNameSnapshot` TEXT NOT NULL,
+                        `qtyMilli` INTEGER NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `costLossCents` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL DEFAULT '',
+                        `createdBy` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_write_offs_businessId_createdAt` ON `stock_write_offs` (`businessId`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_write_offs_productId` ON `stock_write_offs` (`productId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `purchase_returns` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `businessId` TEXT NOT NULL DEFAULT '',
+                        `purchaseOrderId` INTEGER,
+                        `supplierId` INTEGER,
+                        `productId` INTEGER NOT NULL,
+                        `productNameSnapshot` TEXT NOT NULL,
+                        `returnedQtyMilli` INTEGER NOT NULL,
+                        `creditAmountCents` INTEGER NOT NULL,
+                        `reason` TEXT NOT NULL DEFAULT '',
+                        `createdBy` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_returns_businessId_createdAt` ON `purchase_returns` (`businessId`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_returns_purchaseOrderId` ON `purchase_returns` (`purchaseOrderId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_purchase_returns_productId` ON `purchase_returns` (`productId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cash_drawer_movements` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `businessId` TEXT NOT NULL DEFAULT '',
+                        `shiftId` INTEGER,
+                        `movementType` TEXT NOT NULL,
+                        `amountCents` INTEGER NOT NULL,
+                        `reason` TEXT NOT NULL DEFAULT '',
+                        `createdBy` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cash_drawer_movements_businessId_createdAt` ON `cash_drawer_movements` (`businessId`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cash_drawer_movements_shiftId` ON `cash_drawer_movements` (`shiftId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recurring_expenses` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `businessId` TEXT NOT NULL DEFAULT '',
+                        `category` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `amountCents` INTEGER NOT NULL,
+                        `paymentMethod` TEXT NOT NULL,
+                        `frequency` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `lastGeneratedAt` INTEGER,
+                        `nextDueAt` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_expenses_businessId_isActive` ON `recurring_expenses` (`businessId`, `isActive`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MiniShopDatabase? = null
 
@@ -357,7 +712,11 @@ abstract class MiniShopDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13,
+                        MIGRATION_13_14,
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()

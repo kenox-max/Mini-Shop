@@ -8,11 +8,17 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.firebase.GoogleAuthHelper
+import com.example.core.security.LicenseService
+import net.i2p.crypto.eddsa.EdDSAEngine
+import net.i2p.crypto.eddsa.EdDSAPublicKey
+import net.i2p.crypto.eddsa.spec.EdDSANamedCurveTable
+import net.i2p.crypto.eddsa.spec.EdDSAPublicKeySpec
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appdistribution.AppDistributionRelease
 import com.google.firebase.appdistribution.FirebaseAppDistribution
@@ -56,7 +62,12 @@ data class AvailableAppRelease(
     val releaseNotes: String,
     val downloadUrl: String = "",
     val sha256: String = "",
-    val mandatory: Boolean = false
+    val mandatory: Boolean = false,
+    val minSupportedVersionCode: Long = 0L,
+    val signature: String = "",
+    val signatureAlg: String = "",
+    val channel: String = "stable",
+    val signatureVerified: Boolean = false
 ) {
     val hasValidDirectPackage: Boolean
         get() = AppUpdatePolicy.isValidDirectUpdate(downloadUrl, sha256)
@@ -75,7 +86,9 @@ data class AppUpdateUiState(
     val isChecking: Boolean = false,
     val isUpdating: Boolean = false,
     val isSdkAvailable: Boolean = true,
-    val dismissedVersionCode: Long? = null
+    val dismissedVersionCode: Long? = null,
+    val minSupportedVersionCode: Long = 0L,
+    val isUpdateRequired: Boolean = false
 ) {
     val shouldShowDashboardBanner: Boolean
         get() = AppUpdatePolicy.shouldShowBanner(
@@ -88,6 +101,10 @@ data class AppUpdateUiState(
 object AppUpdatePolicy {
     const val AUTO_CHECK_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L
     private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")
+
+    // Public Ed25519 release-signing key ONLY (never ship private signing keys in the app).
+    // Defaults to LicenseService placeholder until operator rotates in their release key.
+    const val DEFAULT_RELEASE_PUBLIC_KEY_B64: String = LicenseService.DEFAULT_EMBEDDED_PUBLIC_KEY_B64
 
     fun shouldRunAutoCheck(
         lastCheckMs: Long,
@@ -103,10 +120,73 @@ object AppUpdatePolicy {
         return candidateVersionCode > installedVersionCode.toLong()
     }
 
+    fun isMandatoryUpdateRequired(
+        installedVersionCode: Int,
+        minSupportedVersionCode: Long,
+        releaseMandatory: Boolean = false,
+        releaseVersionCode: Long = 0L
+    ): Boolean {
+        if (minSupportedVersionCode > 0L && installedVersionCode.toLong() < minSupportedVersionCode) {
+            return true
+        }
+        return releaseMandatory && releaseVersionCode > installedVersionCode.toLong()
+    }
+
     fun isValidDirectUpdate(downloadUrl: String, sha256: String): Boolean {
         val cleanUrl = downloadUrl.trim()
         val cleanHash = sha256.trim()
         return cleanUrl.startsWith("https://", ignoreCase = true) && SHA256_REGEX.matches(cleanHash)
+    }
+
+    fun canonicalSigningPayload(
+        versionCode: Long,
+        versionName: String,
+        minSupportedVersionCode: Long,
+        sha256: String,
+        downloadUrl: String
+    ): ByteArray {
+        val canonical = "$versionCode|${versionName.trim()}|$minSupportedVersionCode|${sha256.trim().lowercase()}|${downloadUrl.trim()}"
+        return canonical.toByteArray(Charsets.UTF_8)
+    }
+
+    fun isRealPublicKeyConfigured(publicKeyBase64: String): Boolean {
+        val clean = publicKeyBase64.trim()
+        return clean.isNotEmpty() && clean != LicenseService.DEFAULT_EMBEDDED_PUBLIC_KEY_B64
+    }
+
+    fun verifyReleaseSignature(
+        versionCode: Long,
+        versionName: String,
+        minSupportedVersionCode: Long,
+        sha256: String,
+        downloadUrl: String,
+        signatureBase64Url: String,
+        publicKeyBase64: String = DEFAULT_RELEASE_PUBLIC_KEY_B64
+    ): Boolean {
+        val sigText = signatureBase64Url.trim()
+        if (sigText.isEmpty()) return false
+        val pubKeyBytes = decodeRawEd25519PublicKey(publicKeyBase64) ?: return false
+        val sigBytes = runCatching {
+            Base64.decode(sigText, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }.getOrNull() ?: return false
+        val payload = canonicalSigningPayload(versionCode, versionName, minSupportedVersionCode, sha256, downloadUrl)
+        return runCatching {
+            val spec = EdDSANamedCurveTable.getByName("Ed25519")
+            val pubKey = EdDSAPublicKey(EdDSAPublicKeySpec(pubKeyBytes, spec))
+            val engine = EdDSAEngine(MessageDigest.getInstance(spec.hashAlgorithm))
+            engine.initVerify(pubKey)
+            engine.update(payload)
+            engine.verify(sigBytes)
+        }.getOrDefault(false)
+    }
+
+    private fun decodeRawEd25519PublicKey(b64: String): ByteArray? {
+        val decoded = runCatching { Base64.decode(b64.trim(), Base64.DEFAULT) }.getOrNull() ?: return null
+        return when {
+            decoded.size == 32 -> decoded
+            decoded.size == 44 -> decoded.copyOfRange(12, 44)
+            else -> null
+        }
     }
 
     fun calculateProgressPercent(downloadedBytes: Long, totalBytes: Long): Int? {
@@ -145,12 +225,20 @@ class AppUpdateManager(private val context: Context) {
 
     private var releaseListener: ListenerRegistration? = null
 
+    private val cachedMinVersion = prefs.getLong(KEY_MIN_SUPPORTED_VERSION, 0L)
+    private val cachedUpdateRequired = AppUpdatePolicy.isMandatoryUpdateRequired(
+        installedVersionCode = BuildConfig.VERSION_CODE,
+        minSupportedVersionCode = cachedMinVersion
+    )
+
     private val _state = MutableStateFlow(
         AppUpdateUiState(
             currentVersionName = BuildConfig.VERSION_NAME,
             currentVersionCode = BuildConfig.VERSION_CODE,
             lastCheckedAtMs = prefs.getLong(KEY_LAST_CHECK_MS, 0L),
-            isSdkAvailable = GoogleAuthHelper.isFirebaseReady(appContext)
+            isSdkAvailable = GoogleAuthHelper.isFirebaseReady(appContext),
+            minSupportedVersionCode = cachedMinVersion,
+            isUpdateRequired = cachedUpdateRequired
         )
     )
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
@@ -211,26 +299,58 @@ class AppUpdateManager(private val context: Context) {
 
     private fun applyPublicReleaseResult(release: AvailableAppRelease, isManual: Boolean) {
         val checkedAt = System.currentTimeMillis()
-        prefs.edit().putLong(KEY_LAST_CHECK_MS, checkedAt).apply()
-        if (AppUpdatePolicy.isNewerRelease(BuildConfig.VERSION_CODE, release.versionCode)) {
+        val sigKeyConfigured = AppUpdatePolicy.isRealPublicKeyConfigured(AppUpdatePolicy.DEFAULT_RELEASE_PUBLIC_KEY_B64)
+        val verifiedRelease = if (release.signature.isNotBlank() && sigKeyConfigured) {
+            release.copy(
+                signatureVerified = AppUpdatePolicy.verifyReleaseSignature(
+                    versionCode = release.versionCode,
+                    versionName = release.displayVersion,
+                    minSupportedVersionCode = release.minSupportedVersionCode,
+                    sha256 = release.sha256,
+                    downloadUrl = release.downloadUrl,
+                    signatureBase64Url = release.signature
+                )
+            )
+        } else {
+            release
+        }
+        val required = AppUpdatePolicy.isMandatoryUpdateRequired(
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            minSupportedVersionCode = verifiedRelease.minSupportedVersionCode,
+            releaseMandatory = verifiedRelease.mandatory,
+            releaseVersionCode = verifiedRelease.versionCode
+        )
+        prefs.edit()
+            .putLong(KEY_LAST_CHECK_MS, checkedAt)
+            .putLong(KEY_MIN_SUPPORTED_VERSION, verifiedRelease.minSupportedVersionCode)
+            .apply()
+
+        if (AppUpdatePolicy.isNewerRelease(BuildConfig.VERSION_CODE, verifiedRelease.versionCode) || required) {
             _state.update {
                 if (it.isUpdating) {
-                    it.copy(availableRelease = release, lastCheckedAtMs = checkedAt)
+                    it.copy(
+                        availableRelease = verifiedRelease,
+                        lastCheckedAtMs = checkedAt,
+                        minSupportedVersionCode = verifiedRelease.minSupportedVersionCode,
+                        isUpdateRequired = required
+                    )
                 } else {
                     it.copy(
                         isSdkAvailable = true,
                         isChecking = false,
                         status = AppUpdateStatus.UPDATE_AVAILABLE,
-                        availableRelease = release,
+                        availableRelease = verifiedRelease,
                         progressPercent = null,
                         downloadedBytes = 0L,
                         totalBytes = 0L,
                         statusMessage = null,
-                        lastCheckedAtMs = checkedAt
+                        lastCheckedAtMs = checkedAt,
+                        minSupportedVersionCode = verifiedRelease.minSupportedVersionCode,
+                        isUpdateRequired = required
                     )
                 }
             }
-            AppUpdateNotifier.notifyIfNewer(appContext, release)
+            AppUpdateNotifier.notifyIfNewer(appContext, verifiedRelease)
         } else {
             _state.update {
                 if (it.isUpdating) it else it.copy(
@@ -242,7 +362,9 @@ class AppUpdateManager(private val context: Context) {
                     downloadedBytes = 0L,
                     totalBytes = 0L,
                     statusMessage = if (isManual) appContext.getString(R.string.app_update_msg_up_to_date) else null,
-                    lastCheckedAtMs = checkedAt
+                    lastCheckedAtMs = checkedAt,
+                    minSupportedVersionCode = verifiedRelease.minSupportedVersionCode,
+                    isUpdateRequired = false
                 )
             }
         }
@@ -429,6 +551,18 @@ class AppUpdateManager(private val context: Context) {
 
         val release = current.availableRelease
         if (release != null && release.hasValidDirectPackage) {
+            if (AppUpdatePolicy.isRealPublicKeyConfigured(AppUpdatePolicy.DEFAULT_RELEASE_PUBLIC_KEY_B64) &&
+                release.signature.isNotBlank() &&
+                !release.signatureVerified
+            ) {
+                _state.update {
+                    it.copy(
+                        status = AppUpdateStatus.FAILED,
+                        statusMessage = "Update rejected: release metadata signature verification failed."
+                    )
+                }
+                return
+            }
             if (!isOnline()) {
                 _state.update {
                     it.copy(
@@ -878,6 +1012,7 @@ class AppUpdateManager(private val context: Context) {
         private const val PREFS_NAME = "fenshop_app_updates"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+        private const val KEY_MIN_SUPPORTED_VERSION = "min_supported_version_code"
 
         fun parseReleaseSnapshot(snap: DocumentSnapshot?): AvailableAppRelease? {
             if (snap == null || !snap.exists()) return null
@@ -890,7 +1025,11 @@ class AppUpdateManager(private val context: Context) {
                 releaseNotes = snap.getString("releaseNotes").orEmpty().trim(),
                 downloadUrl = snap.getString("downloadUrl").orEmpty().trim(),
                 sha256 = snap.getString("sha256").orEmpty().trim(),
-                mandatory = snap.getBoolean("mandatory") ?: false
+                mandatory = snap.getBoolean("mandatory") ?: false,
+                minSupportedVersionCode = snap.getLong("minSupportedVersionCode") ?: 0L,
+                signature = snap.getString("signature").orEmpty().trim(),
+                signatureAlg = snap.getString("signatureAlg").orEmpty().trim(),
+                channel = snap.getString("channel").orEmpty().trim().ifBlank { "stable" }
             )
         }
     }

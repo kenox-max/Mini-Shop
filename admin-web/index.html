@@ -123,6 +123,10 @@
           <span class="nav-label">Complaints &amp; Support</span>
           <span id="nav-complaints-badge" class="pill-badge hidden">0</span>
         </button>
+        <button class="nav-item" data-section="subscriptions">
+          <span class="nav-label">Subscriptions &amp; Gifts</span>
+          <span id="nav-subs-badge" class="pill-badge hidden">0</span>
+        </button>
         <button class="nav-item" data-section="units">
           <span class="nav-label">Measurement Units</span>
         </button>
@@ -470,6 +474,111 @@
           </div>
         </section>
 
+        <!-- SUBSCRIPTIONS & GIFTS SECTION -->
+        <section id="sec-subscriptions" class="section">
+          <div class="stack" style="gap:16px;">
+            <div class="card">
+              <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <h3>Manual Payment Submissions</h3>
+                <span class="muted small">Atomic approval prevents duplicate credits.</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Submitted</th>
+                      <th>User / Shop</th>
+                      <th>Plan</th>
+                      <th>Method &amp; Ref</th>
+                      <th>Amount</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sub-submissions-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="card">
+                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3>Subscription Plans</h3>
+                  <button id="seed-plans-btn" type="button" class="btn btn-outline btn-sm">Seed Defaults</button>
+                </div>
+                <form id="sub-plan-form" class="stack" style="margin-bottom:14px;">
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <input id="plan-code-input" class="input" placeholder="Code (e.g. monthly)" required />
+                    <input id="plan-name-input" class="input" placeholder="Name (e.g. Monthly)" required />
+                    <input id="plan-price-input" class="input" type="number" step="1" min="0" placeholder="Price (ETB)" required />
+                    <input id="plan-days-input" class="input" type="number" step="1" min="0" placeholder="Days (0=Lifetime)" required />
+                  </div>
+                  <input id="plan-desc-input" class="input" placeholder="Short description (optional)" />
+                  <div style="display:flex;gap:12px;align-items:center;">
+                    <label style="display:flex;gap:6px;align-items:center;"><input id="plan-lifetime-chk" type="checkbox" /> Lifetime</label>
+                    <label style="display:flex;gap:6px;align-items:center;"><input id="plan-active-chk" type="checkbox" checked /> Active</label>
+                    <button type="submit" class="btn btn-primary btn-sm" style="margin-left:auto;">Save Plan</button>
+                  </div>
+                </form>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>Plan</th><th>Price</th><th>Duration</th><th>Status</th><th></th></tr></thead>
+                    <tbody id="sub-plans-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3>Payment Methods</h3>
+                  <button id="seed-methods-btn" type="button" class="btn btn-outline btn-sm">Seed Defaults</button>
+                </div>
+                <form id="sub-method-form" class="stack" style="margin-bottom:14px;">
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <input id="method-id-input" class="input" placeholder="ID (e.g. cbe)" required />
+                    <input id="method-name-input" class="input" placeholder="Name (e.g. CBE)" required />
+                    <input id="method-acct-input" class="input" placeholder="Account / Phone" required />
+                    <input id="method-holder-input" class="input" placeholder="Account Holder" required />
+                  </div>
+                  <input id="method-inst-input" class="input" placeholder="Instructions (optional)" />
+                  <div style="display:flex;gap:12px;align-items:center;">
+                    <label style="display:flex;gap:6px;align-items:center;"><input id="method-active-chk" type="checkbox" checked /> Active</label>
+                    <button type="submit" class="btn btn-primary btn-sm" style="margin-left:auto;">Save Method</button>
+                  </div>
+                </form>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>Method</th><th>Account</th><th>Holder</th><th>Status</th><th></th></tr></thead>
+                    <tbody id="sub-methods-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Optional Gifts (Separate from Subscriptions)</h3>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Sender</th>
+                      <th>Method &amp; Ref</th>
+                      <th>Amount</th>
+                      <th>Message</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sub-gifts-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- AUDIT LOGS SECTION -->
         <section id="sec-audit" class="section">
           <div class="card">
@@ -510,6 +619,102 @@
                 </div>
                 <span class="badge badge-ok">Connected</span>
               </div>
+              <div class="setting-row">
+                <div>
+                  <strong>Admin Multi-Factor Authentication (TOTP MFA)</strong>
+                  <p class="muted small">Enable TOTP MFA under Firebase Console &rarr; Authentication &rarr; Identity Platform &rarr; Multi-factor Authentication, and store recovery codes offline. Also enable 2-Step Verification on the primary Google account.</p>
+                </div>
+                <span class="badge badge-warn">Console Setup</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;">
+              <h3>Release Management</h3>
+              <span id="release-current-badge" class="badge badge-neutral">No release loaded</span>
+            </div>
+            <form id="release-publish-form" class="stack">
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
+                <label class="field">
+                  <span>Version Code *</span>
+                  <input id="rel-version-code" type="number" min="1" class="input" required placeholder="e.g. 12" />
+                </label>
+                <label class="field">
+                  <span>Version Name *</span>
+                  <input id="rel-version-name" type="text" maxlength="40" class="input" required placeholder="e.g. 1.12.0" />
+                </label>
+                <label class="field">
+                  <span>Min Supported Code</span>
+                  <input id="rel-min-version-code" type="number" min="0" class="input" value="0" placeholder="0 = optional" />
+                </label>
+                <label class="field">
+                  <span>Channel</span>
+                  <select id="rel-channel" class="input">
+                    <option value="stable">stable</option>
+                    <option value="beta">beta</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span>APK Download URL (HTTPS)</span>
+                <input id="rel-download-url" type="url" maxlength="500" class="input" placeholder="https://github.com/.../fen-shop.apk" />
+              </label>
+              <label class="field">
+                <span>SHA-256 Checksum (64 hex chars)</span>
+                <input id="rel-sha256" type="text" maxlength="64" class="input mono" placeholder="e.g. a1b2c3..." />
+              </label>
+              <label class="field">
+                <span>Ed25519 Signature (optional Base64URL)</span>
+                <input id="rel-signature" type="text" maxlength="256" class="input mono" placeholder="Optional signed release metadata token" />
+              </label>
+              <label class="field">
+                <span>Release Notes</span>
+                <textarea id="rel-notes" rows="2" maxlength="2000" class="input" placeholder="What changed in this release..."></textarea>
+              </label>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input id="rel-mandatory" type="checkbox" />
+                  <span>Mark as Mandatory Update</span>
+                </label>
+                <button type="submit" class="btn btn-primary">Publish Release</button>
+              </div>
+            </form>
+            <div class="table-wrap" style="margin-top:16px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Published</th>
+                    <th>Version</th>
+                    <th>Min Code</th>
+                    <th>Channel</th>
+                    <th>Flags</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="release-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;">
+              <h3>Security Events Monitor</h3>
+              <button id="refresh-security-events-btn" type="button" class="btn btn-outline btn-sm">Refresh Events</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Severity</th>
+                    <th>Event</th>
+                    <th>Actor</th>
+                    <th>Summary</th>
+                  </tr>
+                </thead>
+                <tbody id="security-events-tbody"></tbody>
+              </table>
             </div>
           </div>
         </section>

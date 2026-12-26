@@ -21,6 +21,20 @@ import com.example.core.ai.ProductTranslationService
 import com.example.core.ai.TranslatedProductNames
 import com.example.core.backup.BackupInspection
 import com.example.core.backup.BackupService
+import com.example.core.sync.FirestoreSyncTransport
+import com.example.core.sync.SyncQueueRepository
+import com.example.core.sync.SyncStatusSummary
+import com.example.core.sync.SyncWorkScheduler
+import com.example.data.local.SyncEntityType
+import com.example.data.local.SyncOperationEntity
+import com.example.data.local.SyncOperationType
+import com.example.data.local.BranchInventoryEntity
+import com.example.data.local.BusinessEntity
+import com.example.data.local.ConsolidatedBusinessSummary
+import com.example.data.local.OrganizationRepository
+import com.example.data.local.StockTransferEntity
+import com.example.data.local.StockTransferItemEntity
+import com.example.data.local.TransferDraftLine
 import com.example.core.backup.DriveAuthException
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.backup.DriveBackupFileMeta
@@ -75,12 +89,35 @@ import com.example.core.security.UserRole
 import com.example.core.security.VerifyPasswordResult
 import com.example.core.time.EthiopianCalendar
 import com.example.core.time.EthiopianDate
+import com.example.core.subscription.GiftRecord
+import com.example.core.subscription.PaymentMethodInfo
+import com.example.core.subscription.PaymentSubmissionRecord
+import com.example.core.subscription.SubscriptionPlan
+import com.example.core.subscription.SubscriptionRepository
+import com.example.core.subscription.UserSubscription
 import com.example.core.update.AppUpdateCheckWorker
 import com.example.core.update.AppUpdateManager
 import com.example.core.update.AppUpdateUiState
 import com.example.data.local.AccessControlRepository
+import com.example.data.local.AccountEntity
+import com.example.data.local.AccountingPeriodEntity
+import com.example.data.local.AccountingRepository
 import com.example.data.local.AuditLogEntity
+import com.example.data.local.BalanceSheetReport
 import com.example.data.local.BranchEntity
+import com.example.data.local.CashDrawerMovementEntity
+import com.example.data.local.CashDrawerTotalsRow
+import com.example.data.local.CashFlowReport
+import com.example.data.local.JournalEntryEntity
+import com.example.data.local.JournalLineInput
+import com.example.data.local.OperationsRepository
+import com.example.data.local.PosReconciliationReport
+import com.example.data.local.PurchaseReturnEntity
+import com.example.data.local.RecurringExpenseEntity
+import com.example.data.local.StockCountDraftLine
+import com.example.data.local.StockCountEntity
+import com.example.data.local.StockWriteOffEntity
+import com.example.data.local.TrialBalanceReport
 import com.example.data.local.CartRequestItem
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ComplaintMessageEntity
@@ -192,6 +229,70 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val supportSyncService = SupportSyncService(application)
     private val firestoreRepo = FirestoreSyncRepository(application)
     private val employeeCloudSync = EmployeeCloudSyncRepository(application)
+    val syncQueueRepository = SyncQueueRepository(db.syncDao())
+    val syncStatusSummary: StateFlow<SyncStatusSummary> = syncQueueRepository.observeStatusSummary()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SyncStatusSummary())
+    val syncOperations: StateFlow<List<SyncOperationEntity>> = syncQueueRepository.observeRecentOperations()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _isSyncingQueue = MutableStateFlow(false)
+    val isSyncingQueue: StateFlow<Boolean> = _isSyncingQueue.asStateFlow()
+    val organizationRepository = OrganizationRepository(db)
+    private val _activeBusinessId = MutableStateFlow("")
+    val activeBusinessId: StateFlow<String> = _activeBusinessId.asStateFlow()
+    val businesses: StateFlow<List<BusinessEntity>> = organizationRepository.activeBusinesses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _branchInventory = MutableStateFlow<List<BranchInventoryEntity>>(emptyList())
+    val branchInventory: StateFlow<List<BranchInventoryEntity>> = _branchInventory.asStateFlow()
+    private val _stockTransfers = MutableStateFlow<List<StockTransferEntity>>(emptyList())
+    val stockTransfers: StateFlow<List<StockTransferEntity>> = _stockTransfers.asStateFlow()
+    val stockTransferItems: StateFlow<List<StockTransferItemEntity>> = organizationRepository.allTransferItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _organizationSummary = MutableStateFlow<ConsolidatedBusinessSummary?>(null)
+    val organizationSummary: StateFlow<ConsolidatedBusinessSummary?> = _organizationSummary.asStateFlow()
+    val accountingRepository = AccountingRepository(db)
+    val accounts: StateFlow<List<AccountEntity>> = accountingRepository.accounts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _journalEntries = MutableStateFlow<List<JournalEntryEntity>>(emptyList())
+    val journalEntries: StateFlow<List<JournalEntryEntity>> = _journalEntries.asStateFlow()
+    private val _accountingPeriods = MutableStateFlow<List<AccountingPeriodEntity>>(emptyList())
+    val accountingPeriods: StateFlow<List<AccountingPeriodEntity>> = _accountingPeriods.asStateFlow()
+    private val _trialBalance = MutableStateFlow<TrialBalanceReport?>(null)
+    val trialBalance: StateFlow<TrialBalanceReport?> = _trialBalance.asStateFlow()
+    private val _balanceSheet = MutableStateFlow<BalanceSheetReport?>(null)
+    val balanceSheet: StateFlow<BalanceSheetReport?> = _balanceSheet.asStateFlow()
+    private val _cashFlowReport = MutableStateFlow<CashFlowReport?>(null)
+    val cashFlowReport: StateFlow<CashFlowReport?> = _cashFlowReport.asStateFlow()
+    private val _posReconciliation = MutableStateFlow<PosReconciliationReport?>(null)
+    val posReconciliation: StateFlow<PosReconciliationReport?> = _posReconciliation.asStateFlow()
+    private val _isSyncingAccounting = MutableStateFlow(false)
+    val isSyncingAccounting: StateFlow<Boolean> = _isSyncingAccounting.asStateFlow()
+    private val subscriptionRepository by lazy { SubscriptionRepository(application) }
+    private val _subscriptionPlans = MutableStateFlow<List<SubscriptionPlan>>(emptyList())
+    val subscriptionPlans: StateFlow<List<SubscriptionPlan>> = _subscriptionPlans.asStateFlow()
+    private val _subscriptionMethods = MutableStateFlow<List<PaymentMethodInfo>>(emptyList())
+    val subscriptionMethods: StateFlow<List<PaymentMethodInfo>> = _subscriptionMethods.asStateFlow()
+    private val _userSubscription = MutableStateFlow<UserSubscription?>(null)
+    val userSubscription: StateFlow<UserSubscription?> = _userSubscription.asStateFlow()
+    private val _paymentSubmissions = MutableStateFlow<List<PaymentSubmissionRecord>>(emptyList())
+    val paymentSubmissions: StateFlow<List<PaymentSubmissionRecord>> = _paymentSubmissions.asStateFlow()
+    private val _giftRecords = MutableStateFlow<List<GiftRecord>>(emptyList())
+    val giftRecords: StateFlow<List<GiftRecord>> = _giftRecords.asStateFlow()
+    private val _isSubmittingSubscription = MutableStateFlow(false)
+    val isSubmittingSubscription: StateFlow<Boolean> = _isSubmittingSubscription.asStateFlow()
+    private var subscriptionListenerJob: kotlinx.coroutines.Job? = null
+    val operationsRepository = OperationsRepository(db)
+    val stockCounts: StateFlow<List<StockCountEntity>> = operationsRepository.stockCounts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val stockWriteOffs: StateFlow<List<StockWriteOffEntity>> = operationsRepository.writeOffs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val purchaseReturns: StateFlow<List<PurchaseReturnEntity>> = operationsRepository.purchaseReturns
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val cashDrawerMovements: StateFlow<List<CashDrawerMovementEntity>> = operationsRepository.cashDrawerMovements
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _cashDrawerTotals = MutableStateFlow(CashDrawerTotalsRow(0L, 0L))
+    val cashDrawerTotals: StateFlow<CashDrawerTotalsRow> = _cashDrawerTotals.asStateFlow()
+    val recurringExpenses: StateFlow<List<RecurringExpenseEntity>> = operationsRepository.recurringExpenses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val contactConfigStore = ContactConfigStore(application)
     private val localePreferences = LocalePreferences(application)
     private val translationService = ProductTranslationService()
@@ -1393,7 +1494,28 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     refreshReports()
                     notifyDriveBackupDirty()
                     if (actor.businessId.isNotBlank() && _firebaseUser.value != null) {
+                        val saleJson = org.json.JSONObject().apply {
+                            put("receiptNumber", receipt.sale.receiptNumber)
+                            put("status", receipt.sale.status)
+                            put("totalCents", receipt.sale.totalCents)
+                            put("subtotalCents", receipt.sale.subtotalCents)
+                            put("discountCents", receipt.sale.discountCents)
+                            put("taxCents", receipt.sale.taxCents)
+                            put("paymentMethod", receipt.sale.paymentMethod)
+                            put("cashierName", receipt.sale.cashierName)
+                            put("branchId", receipt.sale.branchId)
+                            put("departmentId", receipt.sale.departmentId)
+                            put("saleCreatedAtMs", receipt.sale.createdAt)
+                        }.toString()
                         launch(Dispatchers.IO) {
+                            enqueueSyncAndSchedule(
+                                businessId = actor.businessId,
+                                entityType = SyncEntityType.SALE,
+                                entityId = receipt.sale.receiptNumber.ifBlank { receipt.sale.id.toString() },
+                                operationType = SyncOperationType.CREATE,
+                                payloadJson = saleJson,
+                                operationId = "sale_create_${receipt.sale.idempotencyKey}"
+                            )
                             employeeCloudSync.syncSale(actor.businessId, actor, receipt.sale)
                         }
                     }
@@ -1422,7 +1544,21 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess {
                 val actor = _permissionSession.value
                 if (actor.businessId.isNotBlank() && _firebaseUser.value != null) {
+                    val auditJson = org.json.JSONObject().apply {
+                        put("action", "SALE_REFUNDED")
+                        put("summary", "Refunded sale #$saleId: $reason")
+                        put("actorRole", actor.roleName)
+                        put("branchId", actor.branchId)
+                        put("departmentId", actor.departmentId)
+                    }.toString()
                     launch(Dispatchers.IO) {
+                        enqueueSyncAndSchedule(
+                            businessId = actor.businessId,
+                            entityType = SyncEntityType.AUDIT_LOG,
+                            entityId = "refund_${saleId}_${System.currentTimeMillis()}",
+                            operationType = SyncOperationType.CREATE,
+                            payloadJson = auditJson
+                        )
                         employeeCloudSync.syncAuditLog(actor.businessId, actor, "SALE_REFUNDED", "Refunded sale #$saleId: $reason")
                     }
                 }
@@ -2182,27 +2318,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun activateLicenseOnline(serverUrl: String, activationKey: String) {
-        viewModelScope.launch {
-            val res = licenseService.activateWithServer(serverUrl, activationKey)
-            res.onSuccess {
-                _licenseState.value = it
-                _statusMessage.value = it.message
-            }.onFailure {
-                _statusMessage.value = it.message ?: s().msgActivationRequestFailed
-            }
-        }
+        _statusMessage.value = "Use More → Subscription & Gifts to submit a manual payment reference."
     }
 
     fun renewLicenseOnline(serverUrl: String, activationKey: String) {
-        viewModelScope.launch {
-            val res = licenseService.renewWithServer(serverUrl, activationKey)
-            res.onSuccess {
-                _licenseState.value = it
-                _statusMessage.value = it.message
-            }.onFailure {
-                _statusMessage.value = it.message ?: s().msgRenewalRequestFailed
-            }
-        }
+        _statusMessage.value = "Use More → Subscription & Gifts to renew your subscription."
     }
 
     fun clearLicense() {
@@ -3288,7 +3408,17 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { saved ->
                     val bid = currentBusinessId()
                     if (bid.isNotBlank() && _firebaseUser.value != null && actor.isOwner) {
-                        launch(Dispatchers.IO) { employeeCloudSync.syncRole(bid, saved) }
+                        val roleJson = org.json.JSONObject().apply {
+                            put("roleKey", saved.roleKey)
+                            put("name", saved.name)
+                            put("description", saved.description)
+                            put("permissionsCsv", saved.permissionsCsv)
+                            put("isTemplate", saved.isTemplate)
+                        }.toString()
+                        launch(Dispatchers.IO) {
+                            enqueueSyncAndSchedule(bid, SyncEntityType.ROLE, saved.roleKey, SyncOperationType.UPDATE, roleJson)
+                            employeeCloudSync.syncRole(bid, saved)
+                        }
                     }
                     _statusMessage.value = "Saved role '${saved.name}'."
                 }
@@ -3404,7 +3534,17 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { saved ->
                     val bid = currentBusinessId()
                     if (bid.isNotBlank() && _firebaseUser.value != null && actor.isOwner) {
-                        launch(Dispatchers.IO) { employeeCloudSync.syncBranch(bid, saved) }
+                        val branchJson = org.json.JSONObject().apply {
+                            put("branchKey", saved.branchKey)
+                            put("name", saved.name)
+                            put("city", saved.city)
+                            put("phone", saved.phone)
+                            put("isActive", saved.isActive)
+                        }.toString()
+                        launch(Dispatchers.IO) {
+                            enqueueSyncAndSchedule(bid, SyncEntityType.BRANCH, saved.branchKey, SyncOperationType.UPDATE, branchJson)
+                            employeeCloudSync.syncBranch(bid, saved)
+                        }
                     }
                     _statusMessage.value = "Saved branch '${saved.name}'."
                 }
@@ -3428,7 +3568,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { saved ->
                     val bid = currentBusinessId()
                     if (bid.isNotBlank() && _firebaseUser.value != null && actor.isOwner) {
-                        launch(Dispatchers.IO) { employeeCloudSync.syncDepartment(bid, saved) }
+                        val deptJson = org.json.JSONObject().apply {
+                            put("departmentKey", saved.departmentKey)
+                            put("name", saved.name)
+                            put("branchKey", saved.branchKey)
+                            put("isActive", saved.isActive)
+                        }.toString()
+                        launch(Dispatchers.IO) {
+                            enqueueSyncAndSchedule(bid, SyncEntityType.DEPARTMENT, saved.departmentKey, SyncOperationType.UPDATE, deptJson)
+                            employeeCloudSync.syncDepartment(bid, saved)
+                        }
                     }
                     _statusMessage.value = "Saved department '${saved.name}'."
                 }
@@ -3518,4 +3667,565 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+
+    // --- Durable Offline Sync Queue Actions ---
+
+    private suspend fun enqueueSyncAndSchedule(
+        businessId: String,
+        entityType: String,
+        entityId: String,
+        operationType: String,
+        payloadJson: String,
+        entityVersion: Long = 1L,
+        operationId: String = UUID.randomUUID().toString()
+    ) {
+        runCatching {
+            syncQueueRepository.enqueueOperation(
+                businessId = businessId,
+                entityType = entityType,
+                entityId = entityId,
+                operationType = operationType,
+                payloadJson = payloadJson,
+                entityVersion = entityVersion,
+                operationId = operationId
+            )
+            val app = getApplication<Application>()
+            SyncWorkScheduler.ensurePeriodicSyncScheduled(app)
+            SyncWorkScheduler.scheduleNow(app)
+        }.onFailure {
+            Log.w("MiniShopSyncQueue", "Failed to enqueue $entityType/$entityId: ${it.message}")
+        }
+    }
+
+    fun syncQueueNow() {
+        val uid = _firebaseUser.value?.uid.orEmpty()
+        if (uid.isBlank()) {
+            _statusMessage.value = "Sign in with Google to sync cloud records."
+            return
+        }
+        if (_isSyncingQueue.value) return
+        viewModelScope.launch {
+            _isSyncingQueue.value = true
+            try {
+                val transport = FirestoreSyncTransport(getApplication()) { uid }
+                val report = withContext(Dispatchers.IO) {
+                    syncQueueRepository.processPendingOperations(transport)
+                }
+                _statusMessage.value = when {
+                    report.processed == 0 -> "No pending records to sync."
+                    report.conflicts > 0 -> "Synced ${report.synced}, ${report.conflicts} conflict(s) need review."
+                    report.failedPermanent > 0 || report.needsAuth > 0 ->
+                        "Synced ${report.synced}, ${report.failedPermanent + report.needsAuth} failed."
+                    else -> "Synced ${report.synced + report.skippedDuplicate} record(s)."
+                }
+            } catch (t: Throwable) {
+                _statusMessage.value = "Sync failed: ${t.message ?: "Unknown error"}"
+            } finally {
+                _isSyncingQueue.value = false
+            }
+        }
+    }
+
+    fun retrySyncOperation(operationId: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { syncQueueRepository.retryOperation(operationId) }
+            syncQueueNow()
+        }
+    }
+
+    fun retryAllFailedSync() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { syncQueueRepository.retryAllFailed() }
+            if (count > 0) syncQueueNow() else _statusMessage.value = "No failed records to retry."
+        }
+    }
+
+    fun resolveSyncConflictKeepLocal(operationId: Long) {
+        val uid = _firebaseUser.value?.uid.orEmpty()
+        if (uid.isBlank()) {
+            _statusMessage.value = "Sign in required to resolve conflicts."
+            return
+        }
+        viewModelScope.launch {
+            val transport = FirestoreSyncTransport(getApplication()) { uid }
+            withContext(Dispatchers.IO) {
+                syncQueueRepository.resolveConflictKeepLocal(operationId, transport)
+            }.onSuccess {
+                _statusMessage.value = "Conflict resolved by keeping local version."
+            }.onFailure {
+                _statusMessage.value = "Failed to resolve conflict: ${it.message}"
+            }
+        }
+    }
+
+    fun resolveSyncConflictAcceptServer(operationId: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                syncQueueRepository.resolveConflictAcceptServer(operationId) { entityType, entityId, serverJson ->
+                    repository.logAudit(
+                        action = "SYNC_CONFLICT_ACCEPT_SERVER",
+                        entityType = entityType,
+                        entityId = entityId,
+                        summary = "Accepted cloud version (${serverJson.take(120)})",
+                        actorRole = currentActorRoleName()
+                    )
+                }
+            }.onSuccess {
+                _statusMessage.value = "Conflict resolved by accepting cloud version."
+            }.onFailure {
+                _statusMessage.value = "Failed to accept cloud version: ${it.message}"
+            }
+        }
+    }
+
+    fun clearSyncedQueueHistory() {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { syncQueueRepository.clearSyncedHistory() }
+            _statusMessage.value = "Cleared $removed synced history item(s)."
+        }
+    }
+
+    // --- Organization: Multi-Business, Branch Inventory & Transfers ---
+
+    fun ensureAndRefreshOrganization() {
+        viewModelScope.launch {
+            val settings = _shopSettings.value
+            val ownerUid = _firebaseUser.value?.uid.orEmpty()
+            val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+            val biz = withContext(Dispatchers.IO) {
+                organizationRepository.ensureDefaultBusiness(
+                    businessId = bid,
+                    name = settings.shopName,
+                    shopType = settings.shopType,
+                    currency = settings.currency,
+                    ownerUid = ownerUid
+                )
+            }
+            _activeBusinessId.value = biz.businessId
+            refreshOrganizationSummary(biz.businessId)
+        }
+    }
+
+    fun refreshOrganizationSummary(targetBusinessId: String = _activeBusinessId.value) {
+        val bid = targetBusinessId.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            val (inv, trs, sum) = withContext(Dispatchers.IO) {
+                val i = db.organizationDao().getAllBranchInventory().filter { it.businessId == bid }
+                val t = db.organizationDao().getAllTransfers().filter { it.businessId == bid }.sortedByDescending { it.updatedAt }
+                val s = organizationRepository.computeConsolidatedSummary(bid)
+                Triple(i, t, s)
+            }
+            _branchInventory.value = inv
+            _stockTransfers.value = trs
+            _organizationSummary.value = sum
+        }
+    }
+
+    fun switchActiveBusiness(businessId: String) {
+        _activeBusinessId.value = businessId
+        refreshOrganizationSummary(businessId)
+        _statusMessage.value = "Switched active business view."
+    }
+
+    fun createBusiness(name: String, shopType: String, currency: String) {
+        viewModelScope.launch {
+            val ownerUid = _firebaseUser.value?.uid.orEmpty()
+            withContext(Dispatchers.IO) {
+                organizationRepository.createBusiness(name, shopType, currency, ownerUid, currentActorRoleName())
+            }.onSuccess { created ->
+                _activeBusinessId.value = created.businessId
+                refreshOrganizationSummary(created.businessId)
+                _statusMessage.value = "Created business '${created.name}'."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to create business."
+            }
+        }
+    }
+
+    fun setBranchStock(branchKey: String, product: ProductEntity, qtyMilli: Long) {
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.setBranchStock(
+                    businessId = bid,
+                    branchKey = branchKey,
+                    productId = product.id,
+                    productName = product.name,
+                    qtyMilli = qtyMilli,
+                    lowStockThresholdMilli = product.lowStockThreshold.toLong() * 1000L,
+                    actorRole = currentActorRoleName()
+                )
+            }.onSuccess {
+                refreshOrganizationSummary(bid)
+                _statusMessage.value = "Updated branch stock for ${product.name}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to update branch stock."
+            }
+        }
+    }
+
+    fun createStockTransfer(
+        fromBranch: BranchEntity,
+        toBranch: BranchEntity,
+        items: List<TransferDraftLine>,
+        notes: String
+    ) {
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.createTransferDraft(
+                    businessId = bid,
+                    fromBranchKey = fromBranch.branchKey,
+                    fromBranchName = fromBranch.name,
+                    toBranchKey = toBranch.branchKey,
+                    toBranchName = toBranch.name,
+                    items = items,
+                    notes = notes,
+                    createdBy = currentActorRoleName()
+                )
+            }.onSuccess { tr ->
+                refreshOrganizationSummary(bid)
+                _statusMessage.value = "Created draft transfer ${tr.transferCode}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to create transfer."
+            }
+        }
+    }
+
+    fun dispatchStockTransfer(transferId: Long) {
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.dispatchTransfer(transferId, currentActorRoleName())
+            }.onSuccess { tr ->
+                refreshOrganizationSummary(bid)
+                _statusMessage.value = "Dispatched transfer ${tr.transferCode}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to dispatch transfer."
+            }
+        }
+    }
+
+    fun receiveStockTransfer(transferId: Long, receiveDeltaByItemId: Map<Long, Long>) {
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.receiveTransfer(transferId, receiveDeltaByItemId, currentActorRoleName())
+            }.onSuccess { tr ->
+                refreshOrganizationSummary(bid)
+                _statusMessage.value = "Transfer ${tr.transferCode} updated: ${tr.status}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to receive transfer."
+            }
+        }
+    }
+
+    fun rejectStockTransfer(transferId: Long, reason: String) {
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.rejectTransfer(transferId, reason, currentActorRoleName())
+            }.onSuccess { tr ->
+                refreshOrganizationSummary(bid)
+                _statusMessage.value = "Rejected transfer ${tr.transferCode}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to reject transfer."
+            }
+        }
+    }
+
+    // ─── Phase 3: Double-Entry Accounting & POS Reconciliation ───
+
+    private fun accountingBusinessId(): String =
+        _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+
+    fun ensureAndRefreshAccounting() {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            val (entries, periods, tb, bs, cf, rec) = withContext(Dispatchers.IO) {
+                accountingRepository.ensureDefaultAccountsSeeded()
+                val rec = accountingRepository.reconcileWithPos(bid, isDefaultBusiness = true)
+                val tb = accountingRepository.computeTrialBalance(bid)
+                val bs = accountingRepository.computeBalanceSheet(bid)
+                val cf = accountingRepository.computeCashFlow(bid)
+                val entries = db.accountingDao().getRecentEntries(bid, limit = 150)
+                val periods = db.accountingDao().getPeriodsForBusiness(bid)
+                AccountingSnapshot(entries, periods, tb, bs, cf, rec)
+            }
+            _journalEntries.value = entries
+            _accountingPeriods.value = periods
+            _trialBalance.value = tb
+            _balanceSheet.value = bs
+            _cashFlowReport.value = cf
+            _posReconciliation.value = rec
+        }
+    }
+
+    fun syncAccountingFromPos() {
+        if (_isSyncingAccounting.value) return
+        _isSyncingAccounting.value = true
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            try {
+                val rec = withContext(Dispatchers.IO) {
+                    accountingRepository.reconcileWithPos(bid, isDefaultBusiness = true)
+                }
+                ensureAndRefreshAccounting()
+                _statusMessage.value = if (rec.entriesSyncedCount > 0) {
+                    "Synced ${rec.entriesSyncedCount} POS entries to ledger."
+                } else {
+                    if (rec.isReconciled) "Ledger is up to date and 100% reconciled." else "Sync complete; check variance details."
+                }
+            } finally {
+                _isSyncingAccounting.value = false
+            }
+        }
+    }
+
+    fun postManualJournalEntry(description: String, lines: List<JournalLineInput>) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                accountingRepository.postJournalEntry(
+                    businessId = bid,
+                    entryDateMs = System.currentTimeMillis(),
+                    description = description,
+                    lines = lines,
+                    actorRole = currentActorRoleName()
+                )
+            }.onSuccess { entry ->
+                ensureAndRefreshAccounting()
+                _statusMessage.value = "Posted journal entry ${entry.entryNumber}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to post journal entry."
+            }
+        }
+    }
+
+    fun reverseJournalEntry(entryId: Long, reason: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                accountingRepository.reverseEntry(entryId, reason, currentActorRoleName())
+            }.onSuccess { rev ->
+                ensureAndRefreshAccounting()
+                _statusMessage.value = "Created reversal ${rev.entryNumber}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to reverse entry."
+            }
+        }
+    }
+
+    fun closeAccountingPeriod(periodKey: String, notes: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                accountingRepository.closePeriod(bid, periodKey, notes, currentActorRoleName())
+            }.onSuccess {
+                ensureAndRefreshAccounting()
+                _statusMessage.value = "Closed accounting period $periodKey."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to close period."
+            }
+        }
+    }
+
+    fun reopenAccountingPeriod(periodKey: String, reason: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                accountingRepository.reopenPeriod(bid, periodKey, reason, currentActorRoleName())
+            }.onSuccess {
+                ensureAndRefreshAccounting()
+                _statusMessage.value = "Reopened accounting period $periodKey."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to reopen period."
+            }
+        }
+    }
+
+    private data class AccountingSnapshot(
+        val entries: List<JournalEntryEntity>,
+        val periods: List<AccountingPeriodEntity>,
+        val trialBalance: TrialBalanceReport,
+        val balanceSheet: BalanceSheetReport,
+        val cashFlow: CashFlowReport,
+        val reconciliation: PosReconciliationReport
+    )
+
+    // ─── Phase 4: Manual Subscriptions & Gifts ───
+
+    fun startSubscriptionListeners() {
+        val uid = _firebaseUser.value?.uid.orEmpty()
+        if (uid.isBlank()) return
+        // Instant cached read before remote snapshots arrive
+        subscriptionRepository.getCachedSubscription(uid)?.let { _userSubscription.value = it }
+        subscriptionListenerJob?.cancel()
+        subscriptionListenerJob = viewModelScope.launch {
+            launch { subscriptionRepository.observeActivePlans().collect { _subscriptionPlans.value = it } }
+            launch { subscriptionRepository.observeActivePaymentMethods().collect { _subscriptionMethods.value = it } }
+            launch { subscriptionRepository.observeMySubscription(uid).collect { _userSubscription.value = it } }
+            launch { subscriptionRepository.observeMySubmissions(uid).collect { _paymentSubmissions.value = it } }
+            launch { subscriptionRepository.observeMyGifts(uid).collect { _giftRecords.value = it } }
+        }
+    }
+
+    fun submitSubscriptionPayment(
+        plan: SubscriptionPlan,
+        method: PaymentMethodInfo,
+        transactionReference: String,
+        payerPhone: String,
+        notes: String
+    ) {
+        if (_isSubmittingSubscription.value) return
+        _isSubmittingSubscription.value = true
+        viewModelScope.launch {
+            try {
+                val res = subscriptionRepository.submitPaymentRequest(
+                    shopName = _shopSettings.value.shopName,
+                    plan = plan,
+                    method = method,
+                    transactionReference = transactionReference,
+                    payerPhone = payerPhone,
+                    notes = notes
+                )
+                res.onSuccess {
+                    _statusMessage.value = "Payment reference submitted! Admin will verify it shortly."
+                }.onFailure {
+                    _statusMessage.value = it.message ?: "Unable to submit payment reference."
+                }
+            } finally {
+                _isSubmittingSubscription.value = false
+            }
+        }
+    }
+
+    fun submitSupportGift(
+        senderName: String,
+        method: PaymentMethodInfo,
+        amountEtb: Double,
+        transactionReference: String,
+        message: String
+    ) {
+        if (_isSubmittingSubscription.value) return
+        _isSubmittingSubscription.value = true
+        viewModelScope.launch {
+            try {
+                val res = subscriptionRepository.submitGift(
+                    senderName = senderName,
+                    method = method,
+                    amountEtb = amountEtb,
+                    transactionReference = transactionReference,
+                    message = message
+                )
+                res.onSuccess {
+                    _statusMessage.value = "Thank you! Your gift reference was recorded."
+                }.onFailure {
+                    _statusMessage.value = it.message ?: "Unable to submit gift."
+                }
+            } finally {
+                _isSubmittingSubscription.value = false
+            }
+        }
+    }
+
+    fun postStatusMessage(msg: String) {
+        _statusMessage.value = msg
+    }
+
+    // ─── Phase 6: Daily Operations ───
+
+    fun refreshCashDrawerTotals() {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            _cashDrawerTotals.value = withContext(Dispatchers.IO) {
+                operationsRepository.getCashDrawerTotals(bid)
+            }
+        }
+    }
+
+    fun recordStockCount(productId: Long, countedQtyMilli: Long, notes: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                operationsRepository.recordAndFinalizeStockCount(
+                    businessId = bid,
+                    lines = listOf(StockCountDraftLine(productId, countedQtyMilli)),
+                    notes = notes,
+                    finalizeNow = true,
+                    actorRole = currentActorRoleName()
+                )
+            }.onSuccess {
+                _statusMessage.value = "Stock count ${it.countCode} finalized."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to finalize stock count."
+            }
+        }
+    }
+
+    fun recordStockWriteOff(productId: Long, qtyMilli: Long, reason: String, notes: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                operationsRepository.recordWriteOff(bid, productId, qtyMilli, reason, notes, currentActorRoleName())
+            }.onSuccess {
+                _statusMessage.value = "Recorded write-off for ${it.productNameSnapshot}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to record write-off."
+            }
+        }
+    }
+
+    fun recordPurchaseReturn(productId: Long, qtyMilli: Long, creditCents: Long, reason: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                operationsRepository.recordPurchaseReturn(bid, null, null, productId, qtyMilli, creditCents, reason, currentActorRoleName())
+            }.onSuccess {
+                _statusMessage.value = "Recorded purchase return for ${it.productNameSnapshot}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to record purchase return."
+            }
+        }
+    }
+
+    fun recordCashDrawerMovement(type: String, amountCents: Long, reason: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                operationsRepository.recordCashDrawerMovement(bid, type, amountCents, reason, null, currentActorRoleName())
+            }.onSuccess {
+                refreshCashDrawerTotals()
+                _statusMessage.value = "Recorded $type drawer movement."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to record cash movement."
+            }
+        }
+    }
+
+    fun createRecurringExpense(category: String, description: String, amountCents: Long, frequency: String) {
+        val bid = accountingBusinessId()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                operationsRepository.createRecurringExpense(bid, category, description, amountCents, "CASH", frequency)
+            }.onSuccess {
+                _statusMessage.value = "Created recurring expense '${it.description}'."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to create recurring expense."
+            }
+        }
+    }
+
+    fun toggleRecurringExpense(id: Long, active: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { operationsRepository.setRecurringExpenseActive(id, active) }
+        }
+    }
+
+    fun runDueRecurringExpenses() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { operationsRepository.runDueRecurringExpenses() }
+            _statusMessage.value = if (count > 0) "Generated $count due expense(s)." else "No recurring expenses are due right now."
+        }
+    }
 }
+

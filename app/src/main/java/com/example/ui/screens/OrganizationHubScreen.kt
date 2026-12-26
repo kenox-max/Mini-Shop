@@ -1,0 +1,590 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Store
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.local.BranchEntity
+import com.example.data.local.BranchInventoryEntity
+import com.example.data.local.BusinessEntity
+import com.example.data.local.ConsolidatedBusinessSummary
+import com.example.data.local.DepartmentEntity
+import com.example.data.local.ProductEntity
+import com.example.data.local.StockTransferEntity
+import com.example.data.local.StockTransferItemEntity
+import com.example.data.local.TransferDraftLine
+import com.example.data.local.TransferStatus
+import java.util.Locale
+
+private fun fmtMoney(cents: Long, currency: String): String =
+    String.format(Locale.US, "%s %.2f", currency.ifBlank { "ETB" }, cents / 100.0)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OrganizationHubScreen(
+    currency: String,
+    activeBusinessId: String,
+    businesses: List<BusinessEntity>,
+    branches: List<BranchEntity>,
+    departments: List<DepartmentEntity>,
+    products: List<ProductEntity>,
+    branchInventory: List<BranchInventoryEntity>,
+    transfers: List<StockTransferEntity>,
+    transferItems: List<StockTransferItemEntity>,
+    summary: ConsolidatedBusinessSummary?,
+    onCreateBusiness: (name: String, shopType: String, currency: String) -> Unit,
+    onSwitchBusiness: (String) -> Unit,
+    onSetBranchStock: (branchKey: String, product: ProductEntity, qtyMilli: Long) -> Unit,
+    onCreateTransfer: (fromBranch: BranchEntity, toBranch: BranchEntity, items: List<TransferDraftLine>, notes: String) -> Unit,
+    onDispatchTransfer: (Long) -> Unit,
+    onReceiveTransfer: (Long, Map<Long, Long>) -> Unit,
+    onRejectTransfer: (Long, String) -> Unit,
+    onBack: () -> Unit
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("Businesses", "Branches", "Transfers", "Departments")
+
+    var showNewBusinessDialog by remember { mutableStateOf(false) }
+    var showBranchStockDialog by remember { mutableStateOf(false) }
+    var showNewTransferDialog by remember { mutableStateOf(false) }
+    var receiveTarget by remember { mutableStateOf<StockTransferEntity?>(null) }
+    var rejectTarget by remember { mutableStateOf<StockTransferEntity?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Organization & Branches") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("org_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            when (selectedTab) {
+                0 -> FloatingActionButton(
+                    onClick = { showNewBusinessDialog = true },
+                    modifier = Modifier.testTag("org_new_business_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add business")
+                }
+                1 -> if (branches.isNotEmpty() && products.isNotEmpty()) {
+                    FloatingActionButton(
+                        onClick = { showBranchStockDialog = true },
+                        modifier = Modifier.testTag("org_set_branch_stock_fab")
+                    ) {
+                        Icon(Icons.Default.Inventory2, contentDescription = "Set branch stock")
+                    }
+                }
+                2 -> if (branches.size >= 2 && products.isNotEmpty()) {
+                    FloatingActionButton(
+                        onClick = { showNewTransferDialog = true },
+                        modifier = Modifier.testTag("org_new_transfer_fab")
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = "New transfer")
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            PrimaryTabRow(selectedTabIndex = selectedTab) {
+                tabs.forEachIndexed { index, title ->
+                    Tab(
+                        selected = selectedTab == index,
+                        onClick = { selectedTab = index },
+                        text = { Text(title, maxLines = 1) },
+                        modifier = Modifier.testTag("org_tab_${title.lowercase()}")
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                summary?.let { s ->
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${s.businessName} — Consolidated Totals",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OrgMetricTile("Revenue", fmtMoney(s.totalRevenueCents, currency), Modifier.weight(1f))
+                                    OrgMetricTile("Expenses", fmtMoney(s.totalExpensesCents, currency), Modifier.weight(1f))
+                                    OrgMetricTile("Net", fmtMoney(s.totalNetCents, currency), Modifier.weight(1f))
+                                }
+                                Text(
+                                    text = "${s.totalSalesCount} unique completed sale(s) • ${s.totalBranchSkus} branch stock record(s) (no double counting)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (selectedTab) {
+                    0 -> {
+                        items(businesses, key = { it.businessId }) { biz ->
+                            val isSelected = biz.businessId == activeBusinessId
+                            Card(
+                                modifier = Modifier.fillMaxWidth().testTag("org_biz_${biz.businessId}"),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Business, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Column {
+                                            Text(biz.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "${biz.shopType} • ${biz.currency}" + if (biz.isDefault) " • Default" else "",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (isSelected) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = MaterialTheme.colorScheme.primary)
+                                    } else {
+                                        OutlinedButton(onClick = { onSwitchBusiness(biz.businessId) }) {
+                                            Text("Switch")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        val rows = summary?.branches.orEmpty()
+                        if (rows.isEmpty()) {
+                            item {
+                                Text(
+                                    "No branches configured yet. Create branches under Employees & Roles to track branch stock and transfers.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(rows, key = { it.branchKey }) { row ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Icon(Icons.Default.Store, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Text(row.branchName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Text(
+                                            "Sales: ${row.salesCount} (${fmtMoney(row.revenueCents, currency)}) • Expenses: ${fmtMoney(row.expensesCents, currency)} • Net: ${fmtMoney(row.netCents, currency)}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Text(
+                                            "Branch SKUs: ${row.skuCount} • Stock: ${row.totalStockMilli / 1000.0} • Low stock: ${row.lowStockCount}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (branchInventory.isNotEmpty()) {
+                            item {
+                                Text("Branch Stock Balances", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            items(branchInventory, key = { it.id }) { bi ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column {
+                                            Text(bi.productNameSnapshot, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text("Branch: ${bi.branchKey}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Text(
+                                            "${bi.stockQtyMilli / 1000.0}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (bi.stockQtyMilli <= bi.lowStockThresholdMilli) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        if (branches.size < 2) {
+                            item {
+                                Text(
+                                    "Add at least 2 branches under Employees & Roles to create stock transfers.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        items(transfers, key = { it.id }) { tr ->
+                            val lines = transferItems.filter { it.transferId == tr.id }
+                            Card(modifier = Modifier.fillMaxWidth().testTag("org_transfer_${tr.id}")) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.LocalShipping, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Text(tr.transferCode, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Text(tr.status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Text("${tr.fromBranchName} → ${tr.toBranchName}", style = MaterialTheme.typography.bodySmall)
+                                    lines.forEach { ln ->
+                                        Text(
+                                            "• ${ln.productNameSnapshot}: req ${ln.requestedQtyMilli / 1000.0}, disp ${ln.dispatchedQtyMilli / 1000.0}, recv ${ln.receivedQtyMilli / 1000.0}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (tr.rejectionReason.isNotBlank()) {
+                                        Text("Rejected: ${tr.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (tr.status == TransferStatus.DRAFT) {
+                                            Button(onClick = { onDispatchTransfer(tr.id) }) { Text("Dispatch") }
+                                            OutlinedButton(onClick = { rejectTarget = tr }) { Text("Reject") }
+                                        }
+                                        if (tr.status == TransferStatus.DISPATCHED || tr.status == TransferStatus.PARTIALLY_RECEIVED) {
+                                            Button(onClick = { receiveTarget = tr }) { Text("Receive") }
+                                            OutlinedButton(onClick = { rejectTarget = tr }) { Text("Reject") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    3 -> {
+                        val deptRows = summary?.departments.orEmpty()
+                        if (deptRows.isEmpty()) {
+                            item {
+                                Text(
+                                    "No department activity yet. Create departments under Employees & Roles to view performance breakdowns.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(deptRows, key = { it.departmentKey }) { dept ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(dept.departmentName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "Sales: ${dept.salesCount} (${fmtMoney(dept.revenueCents, currency)}) • Expenses: ${fmtMoney(dept.expensesCents, currency)}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Text(
+                                            String.format(Locale.US, "Revenue share: %.1f%%", dept.revenueSharePercent),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewBusinessDialog) {
+        var name by remember { mutableStateOf("") }
+        var shopType by remember { mutableStateOf("general") }
+        var curr by remember { mutableStateOf(currency.ifBlank { "ETB" }) }
+        AlertDialog(
+            onDismissRequest = { showNewBusinessDialog = false },
+            title = { Text("Create Business") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Business name") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("general", "pharmacy", "restaurant").forEach { t ->
+                            FilterChip(selected = shopType == t, onClick = { shopType = t }, label = { Text(t.replaceFirstChar { it.uppercase() }) })
+                        }
+                    }
+                    OutlinedTextField(value = curr, onValueChange = { curr = it.uppercase().take(5) }, label = { Text("Currency") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateBusiness(name, shopType, curr)
+                        showNewBusinessDialog = false
+                    },
+                    enabled = name.trim().length >= 2
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showNewBusinessDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBranchStockDialog && branches.isNotEmpty() && products.isNotEmpty()) {
+        var branchIdx by remember { mutableIntStateOf(0) }
+        var prodIdx by remember { mutableIntStateOf(0) }
+        var qtyText by remember { mutableStateOf("10") }
+        var branchMenu by remember { mutableStateOf(false) }
+        var prodMenu by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showBranchStockDialog = false },
+            title = { Text("Set Branch Stock") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExposedDropdownMenuBox(expanded = branchMenu, onExpandedChange = { branchMenu = it }) {
+                        OutlinedTextField(
+                            value = branches[branchIdx].name,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Branch") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = branchMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = branchMenu, onDismissRequest = { branchMenu = false }) {
+                            branches.forEachIndexed { idx, b ->
+                                DropdownMenuItem(text = { Text(b.name) }, onClick = { branchIdx = idx; branchMenu = false })
+                            }
+                        }
+                    }
+                    ExposedDropdownMenuBox(expanded = prodMenu, onExpandedChange = { prodMenu = it }) {
+                        OutlinedTextField(
+                            value = products[prodIdx].name,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Product") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = prodMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = prodMenu, onDismissRequest = { prodMenu = false }) {
+                            products.forEachIndexed { idx, p ->
+                                DropdownMenuItem(text = { Text(p.name) }, onClick = { prodIdx = idx; prodMenu = false })
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { qtyText = it },
+                        label = { Text("Quantity") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val qty = ((qtyText.toDoubleOrNull() ?: 0.0) * 1000.0).toLong()
+                    onSetBranchStock(branches[branchIdx].branchKey, products[prodIdx], qty.coerceAtLeast(0L))
+                    showBranchStockDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showBranchStockDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showNewTransferDialog && branches.size >= 2 && products.isNotEmpty()) {
+        var fromIdx by remember { mutableIntStateOf(0) }
+        var toIdx by remember { mutableIntStateOf(1) }
+        var prodIdx by remember { mutableIntStateOf(0) }
+        var qtyText by remember { mutableStateOf("1") }
+        var notes by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewTransferDialog = false },
+            title = { Text("New Stock Transfer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("From: ${branches[fromIdx].name}  →  To: ${branches[toIdx].name}", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { val t = fromIdx; fromIdx = toIdx; toIdx = t }) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Swap Branches")
+                    }
+                    Text("Product: ${products[prodIdx].name}", style = MaterialTheme.typography.bodySmall)
+                    if (products.size > 1) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { prodIdx = (prodIdx + 1) % products.size }) { Text("Next Product") }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { qtyText = it },
+                        label = { Text("Quantity to transfer") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val p = products[prodIdx]
+                    val qtyMilli = ((qtyText.toDoubleOrNull() ?: 0.0) * 1000.0).toLong()
+                    if (qtyMilli > 0L) {
+                        onCreateTransfer(
+                            branches[fromIdx],
+                            branches[toIdx],
+                            listOf(TransferDraftLine(p.id, p.name, qtyMilli, p.unit, p.costPriceCents)),
+                            notes
+                        )
+                    }
+                    showNewTransferDialog = false
+                }) { Text("Create Draft") }
+            },
+            dismissButton = { TextButton(onClick = { showNewTransferDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    receiveTarget?.let { tr ->
+        val items = transferItems.filter { it.transferId == tr.id }
+        val inputs = remember(tr.id) {
+            items.associate { it.id to mutableStateOf(((it.dispatchedQtyMilli - it.receivedQtyMilli) / 1000.0).toString()) }
+        }
+        AlertDialog(
+            onDismissRequest = { receiveTarget = null },
+            title = { Text("Receive ${tr.transferCode}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items.forEach { item ->
+                        val rem = (item.dispatchedQtyMilli - item.receivedQtyMilli) / 1000.0
+                        if (rem > 0.0) {
+                            OutlinedTextField(
+                                value = inputs[item.id]?.value.orEmpty(),
+                                onValueChange = { inputs[item.id]?.value = it },
+                                label = { Text("${item.productNameSnapshot} (rem $rem)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val map = inputs.mapValues { (_, st) -> ((st.value.toDoubleOrNull() ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L) }
+                    onReceiveTransfer(tr.id, map)
+                    receiveTarget = null
+                }) { Text("Confirm Receive") }
+            },
+            dismissButton = { TextButton(onClick = { receiveTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    rejectTarget?.let { tr ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { rejectTarget = null },
+            title = { Text("Reject ${tr.transferCode}") },
+            text = {
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Reason (required)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRejectTransfer(tr.id, reason)
+                        rejectTarget = null
+                    },
+                    enabled = reason.isNotBlank()
+                ) { Text("Reject Transfer") }
+            },
+            dismissButton = { TextButton(onClick = { rejectTarget = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun OrgMetricTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}

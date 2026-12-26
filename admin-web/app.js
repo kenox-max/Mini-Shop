@@ -23,6 +23,8 @@ import {
   orderBy,
   limit,
   onSnapshot,
+  runTransaction,
+  Timestamp,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
@@ -131,6 +133,13 @@ const state = {
   shopTypes: [],
   contactConfig: {},
   auditLogs: [],
+  subPlans: [],
+  subMethods: [],
+  subSubmissions: [],
+  subGifts: [],
+  securityEvents: [],
+  latestRelease: null,
+  releaseHistory: [],
   charts: {},
   pendingStatusChange: null,
   unsubUsers: null,
@@ -138,6 +147,8 @@ const state = {
   unsubAgents: null,
   unsubComplaints: null,
   unsubThread: null,
+  unsubSubSubmissions: null,
+  unsubSubGifts: null,
   knownUserIds: new Set(),
   initialUsersLoaded: false,
   knownComplaintIds: new Set(),
@@ -240,7 +251,14 @@ async function loadAllData() {
       getDocs(query(collection(db, "measurement_units"), orderBy("sortOrder", "asc"))),
       getDocs(query(collection(db, "shop_types"), orderBy("sortOrder", "asc"))),
       getDoc(doc(db, "app_config", "contact")),
-      getDocs(query(collection(db, "admin_audit_logs"), orderBy("createdAt", "desc"), limit(100)))
+      getDocs(query(collection(db, "admin_audit_logs"), orderBy("createdAt", "desc"), limit(100))),
+      getDocs(query(collection(db, "subscription_plans"), orderBy("sortOrder", "asc"))),
+      getDocs(query(collection(db, "payment_methods"), orderBy("sortOrder", "asc"))),
+      getDocs(query(collection(db, "payment_submissions"), orderBy("createdAt", "desc"), limit(100))),
+      getDocs(query(collection(db, "gifts"), orderBy("createdAt", "desc"), limit(100))),
+      getDocs(query(collection(db, "security_events"), orderBy("createdAt", "desc"), limit(50))),
+      getDoc(doc(db, "app_config", "latest_release")),
+      getDocs(query(collection(db, "app_releases"), orderBy("createdAt", "desc"), limit(25)))
     ]);
 
     const val = (idx) => (results[idx]?.status === "fulfilled" ? results[idx].value : null);
@@ -286,6 +304,21 @@ async function loadAllData() {
       state.auditLogs = auditSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     }
 
+    const plansSnap = val(8);
+    if (plansSnap) state.subPlans = plansSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const methodsSnap = val(9);
+    if (methodsSnap) state.subMethods = methodsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const subsSnap = val(10);
+    if (subsSnap) state.subSubmissions = subsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const giftsSnap = val(11);
+    if (giftsSnap) state.subGifts = giftsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const secSnap = val(12);
+    if (secSnap) state.securityEvents = secSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const latestRelSnap = val(13);
+    if (latestRelSnap) state.latestRelease = latestRelSnap.exists() ? latestRelSnap.data() : null;
+    const relHistorySnap = val(14);
+    if (relHistorySnap) state.releaseHistory = relHistorySnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
     const firstRejected = results.find((r) => r.status === "rejected");
     if (firstRejected) {
       console.warn("Partial admin data load failure:", firstRejected.reason);
@@ -304,6 +337,8 @@ function stopRealtimeListeners() {
   if (state.unsubAgents) { state.unsubAgents(); state.unsubAgents = null; }
   if (state.unsubComplaints) { state.unsubComplaints(); state.unsubComplaints = null; }
   if (state.unsubThread) { state.unsubThread(); state.unsubThread = null; }
+  if (state.unsubSubSubmissions) { state.unsubSubSubmissions(); state.unsubSubSubmissions = null; }
+  if (state.unsubSubGifts) { state.unsubSubGifts(); state.unsubSubGifts = null; }
 }
 
 function startRealtimeListeners() {
@@ -374,6 +409,24 @@ function startRealtimeListeners() {
     console.warn("Complaints snapshot error:", err);
     showToast(`Complaints sync error: ${err.message}`);
   });
+
+  state.unsubSubSubmissions = onSnapshot(
+    query(collection(db, "payment_submissions"), orderBy("createdAt", "desc"), limit(100)),
+    (snap) => {
+      state.subSubmissions = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderSubscriptions();
+    },
+    (err) => console.warn("Submissions snapshot error:", err)
+  );
+
+  state.unsubSubGifts = onSnapshot(
+    query(collection(db, "gifts"), orderBy("createdAt", "desc"), limit(100)),
+    (snap) => {
+      state.subGifts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderSubscriptions();
+    },
+    (err) => console.warn("Gifts snapshot error:", err)
+  );
 }
 
 function normalizeStatus(raw) {
@@ -402,6 +455,9 @@ function renderAll() {
   renderShopTypes();
   renderContactForm();
   renderReports();
+  renderSubscriptions();
+  renderReleaseManagement();
+  renderSecurityEvents();
   renderAuditLogs();
 }
 
@@ -1252,6 +1308,323 @@ function renderAuditLogs() {
     : `<tr><td colspan="5" class="muted">No audit logs recorded yet.</td></tr>`;
 }
 
+function renderSecurityEvents() {
+  const tbody = el("security-events-tbody");
+  if (!tbody) return;
+  tbody.innerHTML = state.securityEvents.length
+    ? state.securityEvents.map((ev) => `
+      <tr>
+        <td>${escapeHtml(fmtDateTime(ev.createdAt))}</td>
+        <td><span class="badge ${ev.severity === "CRITICAL" ? "badge-danger" : ev.severity === "WARN" ? "badge-warn" : "badge-neutral"}">${escapeHtml(ev.severity || "INFO")}</span></td>
+        <td class="mono small">${escapeHtml(ev.eventType || "-")}</td>
+        <td>${escapeHtml(ev.actorEmail || ev.actorUid || "-")}</td>
+        <td>${escapeHtml(ev.summary || "-")}</td>
+      </tr>
+    `).join("")
+    : `<tr><td colspan="5" class="muted">No security events logged.</td></tr>`;
+}
+
+// ─── Phase 7: Release Management & Rollback ───
+
+function renderReleaseManagement() {
+  const badge = el("release-current-badge");
+  const cur = state.latestRelease;
+  if (badge) {
+    if (cur && cur.versionName) {
+      badge.textContent = `Live: v${cur.versionName} (${cur.versionCode})${cur.minSupportedVersionCode > 0 ? ` · Min ${cur.minSupportedVersionCode}` : ""}`;
+      badge.className = `badge ${cur.mandatory ? "badge-warn" : "badge-ok"}`;
+    } else {
+      badge.textContent = "No release published";
+      badge.className = "badge badge-neutral";
+    }
+  }
+  if (cur) {
+    if (el("rel-version-code") && !el("rel-version-code").value) el("rel-version-code").value = cur.versionCode || "";
+    if (el("rel-version-name") && !el("rel-version-name").value) el("rel-version-name").value = cur.versionName || "";
+    if (el("rel-min-version-code") && el("rel-min-version-code").value === "0") el("rel-min-version-code").value = cur.minSupportedVersionCode || 0;
+    if (el("rel-channel")) el("rel-channel").value = cur.channel || "stable";
+    if (el("rel-download-url") && !el("rel-download-url").value) el("rel-download-url").value = cur.downloadUrl || "";
+    if (el("rel-sha256") && !el("rel-sha256").value) el("rel-sha256").value = cur.sha256 || "";
+    if (el("rel-signature") && !el("rel-signature").value) el("rel-signature").value = cur.signature || "";
+    if (el("rel-notes") && !el("rel-notes").value) el("rel-notes").value = cur.releaseNotes || "";
+    if (el("rel-mandatory")) el("rel-mandatory").checked = !!cur.mandatory;
+  }
+
+  const tbody = el("release-history-tbody");
+  if (!tbody) return;
+  tbody.innerHTML = state.releaseHistory.length
+    ? state.releaseHistory.map((r) => `
+      <tr>
+        <td>${escapeHtml(fmtDateTime(r.createdAt))}</td>
+        <td class="mono">v${escapeHtml(r.versionName || "-")} (${escapeHtml(String(r.versionCode || ""))})</td>
+        <td class="mono">${escapeHtml(String(r.minSupportedVersionCode || 0))}</td>
+        <td>${escapeHtml(r.channel || "stable")}</td>
+        <td>
+          ${r.mandatory ? `<span class="badge badge-warn">Mandatory</span> ` : ""}
+          ${r.signature ? `<span class="badge badge-ok">Signed</span>` : `<span class="badge badge-neutral">Unsigned</span>`}
+        </td>
+        <td><button type="button" class="btn btn-outline btn-sm" data-rollback-release="${escapeHtml(r.id)}">Rollback</button></td>
+      </tr>
+    `).join("")
+    : `<tr><td colspan="6" class="muted">No release history yet.</td></tr>`;
+
+  tbody.querySelectorAll("[data-rollback-release]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-rollback-release");
+      const target = state.releaseHistory.find((r) => r.id === id);
+      if (!target) return;
+      if (!window.confirm(`Roll back live release to v${target.versionName} (${target.versionCode})?`)) return;
+      try {
+        await setDoc(doc(db, "app_config", "latest_release"), {
+          versionCode: Number(target.versionCode),
+          versionName: String(target.versionName || ""),
+          minSupportedVersionCode: Number(target.minSupportedVersionCode || 0),
+          releaseNotes: String(target.releaseNotes || ""),
+          downloadUrl: String(target.downloadUrl || ""),
+          sha256: String(target.sha256 || ""),
+          mandatory: !!target.mandatory,
+          signature: String(target.signature || ""),
+          signatureAlg: target.signature ? "Ed25519" : "",
+          channel: String(target.channel || "stable"),
+          updatedAt: serverTimestamp()
+        });
+        await writeAuditLog("RELEASE_ROLLBACK", String(target.versionCode), `Rolled back live release to v${target.versionName}`);
+        showToast(`Rolled back to v${target.versionName}`);
+        await loadAllData();
+      } catch (err) {
+        showToast(`Rollback failed: ${err.message}`);
+      }
+    });
+  });
+}
+
+// ─── Phase 4: Subscriptions, Plans, Payment Methods & Gifts ───
+
+function renderSubscriptions() {
+  const pendingCount = state.subSubmissions.filter((s) => s.status === "PENDING").length;
+  const badge = el("nav-subs-badge");
+  if (badge) {
+    badge.textContent = String(pendingCount);
+    badge.classList.toggle("hidden", pendingCount === 0);
+  }
+
+  const subTbody = el("sub-submissions-tbody");
+  if (subTbody) {
+    subTbody.innerHTML = state.subSubmissions.length
+      ? state.subSubmissions.map((s) => `
+        <tr>
+          <td>${escapeHtml(fmtDateTime(s.createdAt))}</td>
+          <td><strong>${escapeHtml(s.shopName || "-")}</strong><div class="muted small">${escapeHtml(s.userEmail || s.userId || "")}</div></td>
+          <td>${escapeHtml(s.planName || "-")}</td>
+          <td>${escapeHtml(s.methodName || "-")}<div class="mono small">${escapeHtml(s.transactionReference || "")}</div></td>
+          <td><strong>${escapeHtml(s.amountEtb)} ${escapeHtml(s.currency || "ETB")}</strong></td>
+          <td><span class="badge ${s.status === "APPROVED" ? "badge-ok" : s.status === "REJECTED" ? "badge-err" : "badge-warn"}">${escapeHtml(s.status)}</span></td>
+          <td>
+            ${s.status === "PENDING" ? `
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-primary btn-sm" data-approve-sub="${escapeHtml(s.id)}">Approve</button>
+                <button type="button" class="btn btn-outline btn-sm" data-reject-sub="${escapeHtml(s.id)}">Reject</button>
+              </div>
+            ` : `<span class="muted small">${escapeHtml(s.adminNote || "Reviewed")}</span>`}
+          </td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="7" class="muted">No payment submissions yet.</td></tr>`;
+
+    subTbody.querySelectorAll("[data-approve-sub]").forEach((btn) => {
+      btn.addEventListener("click", () => approvePaymentSubmission(btn.dataset.approveSub));
+    });
+    subTbody.querySelectorAll("[data-reject-sub]").forEach((btn) => {
+      btn.addEventListener("click", () => rejectPaymentSubmission(btn.dataset.rejectSub));
+    });
+  }
+
+  const plansTbody = el("sub-plans-tbody");
+  if (plansTbody) {
+    plansTbody.innerHTML = state.subPlans.length
+      ? state.subPlans.map((p) => `
+        <tr>
+          <td><strong>${escapeHtml(p.name)}</strong><div class="muted small mono">${escapeHtml(p.code)}</div></td>
+          <td>${escapeHtml(p.priceEtb)} ${escapeHtml(p.currency || "ETB")}</td>
+          <td>${p.isLifetime ? "Lifetime" : `${escapeHtml(p.durationDays)}d`}</td>
+          <td><span class="badge ${p.active ? "badge-ok" : "badge-neutral"}">${p.active ? "Active" : "Hidden"}</span></td>
+          <td><button type="button" class="btn btn-outline btn-sm" data-toggle-plan="${escapeHtml(p.id)}">${p.active ? "Hide" : "Show"}</button></td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="5" class="muted">No plans yet. Click Seed Defaults to create Monthly/Yearly/Lifetime.</td></tr>`;
+
+    plansTbody.querySelectorAll("[data-toggle-plan]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const plan = state.subPlans.find((x) => x.id === btn.dataset.togglePlan);
+        if (!plan) return;
+        await updateDoc(doc(db, "subscription_plans", plan.id), { active: !plan.active, updatedAt: serverTimestamp() });
+        await writeAuditLog("PLAN_TOGGLED", plan.id, `${plan.name} -> ${!plan.active ? "active" : "hidden"}`);
+        showToast(`Updated ${plan.name}.`);
+        await loadAllData();
+      });
+    });
+  }
+
+  const methodsTbody = el("sub-methods-tbody");
+  if (methodsTbody) {
+    methodsTbody.innerHTML = state.subMethods.length
+      ? state.subMethods.map((m) => `
+        <tr>
+          <td><strong>${escapeHtml(m.name)}</strong></td>
+          <td class="mono">${escapeHtml(m.accountNumber)}</td>
+          <td>${escapeHtml(m.accountHolder)}</td>
+          <td><span class="badge ${m.active ? "badge-ok" : "badge-neutral"}">${m.active ? "Active" : "Hidden"}</span></td>
+          <td><button type="button" class="btn btn-outline btn-sm" data-toggle-method="${escapeHtml(m.id)}">${m.active ? "Hide" : "Show"}</button></td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="5" class="muted">No payment methods yet. Click Seed Defaults for CBE &amp; Telebirr.</td></tr>`;
+
+    methodsTbody.querySelectorAll("[data-toggle-method]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const method = state.subMethods.find((x) => x.id === btn.dataset.toggleMethod);
+        if (!method) return;
+        await updateDoc(doc(db, "payment_methods", method.id), { active: !method.active, updatedAt: serverTimestamp() });
+        await writeAuditLog("PAYMENT_METHOD_TOGGLED", method.id, `${method.name} -> ${!method.active ? "active" : "hidden"}`);
+        showToast(`Updated ${method.name}.`);
+        await loadAllData();
+      });
+    });
+  }
+
+  const giftsTbody = el("sub-gifts-tbody");
+  if (giftsTbody) {
+    giftsTbody.innerHTML = state.subGifts.length
+      ? state.subGifts.map((g) => `
+        <tr>
+          <td>${escapeHtml(fmtDateTime(g.createdAt))}</td>
+          <td><strong>${escapeHtml(g.senderName || "-")}</strong><div class="muted small">${escapeHtml(g.userEmail || "")}</div></td>
+          <td>${escapeHtml(g.methodName || "-")}<div class="mono small">${escapeHtml(g.transactionReference || "")}</div></td>
+          <td><strong>${escapeHtml(g.amountEtb)} ${escapeHtml(g.currency || "ETB")}</strong></td>
+          <td>${escapeHtml(g.message || "-")}</td>
+          <td><span class="badge ${g.status === "THANKED" || g.status === "RECEIVED" ? "badge-ok" : "badge-warn"}">${escapeHtml(g.status)}</span></td>
+          <td>
+            <div style="display:flex;gap:6px;">
+              ${g.status === "PENDING" ? `<button type="button" class="btn btn-primary btn-sm" data-gift-status="${escapeHtml(g.id)}" data-status="RECEIVED">Received</button>` : ""}
+              ${g.status !== "THANKED" ? `<button type="button" class="btn btn-outline btn-sm" data-gift-status="${escapeHtml(g.id)}" data-status="THANKED">Thanked</button>` : ""}
+            </div>
+          </td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="7" class="muted">No gifts recorded yet.</td></tr>`;
+
+    giftsTbody.querySelectorAll("[data-gift-status]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gid = btn.dataset.giftStatus;
+        const status = btn.dataset.status;
+        await updateDoc(doc(db, "gifts", gid), { status, updatedAt: serverTimestamp() });
+        await writeAuditLog("GIFT_UPDATED", gid, `Marked gift ${gid} as ${status}`);
+        showToast(`Gift marked ${status}.`);
+        await loadAllData();
+      });
+    });
+  }
+}
+
+async function approvePaymentSubmission(submissionId) {
+  if (!confirm("Approve this payment submission and activate/extend the user's subscription?")) return;
+  try {
+    const subRef = doc(db, "payment_submissions", submissionId);
+    await runTransaction(db, async (tx) => {
+      const subSnap = await tx.get(subRef);
+      if (!subSnap.exists()) throw new Error("Submission not found.");
+      const sub = subSnap.data();
+      if (sub.status !== "PENDING") throw new Error(`Already processed (${sub.status}).`);
+
+      const userSubRef = doc(db, "subscriptions", sub.userId);
+      const curSnap = await tx.get(userSubRef);
+      const nowMs = Date.now();
+      let newExpiresAt = null;
+      if (!sub.isLifetime) {
+        const existingMs = curSnap.exists() ? toMs(curSnap.data().expiresAt) : 0;
+        const baseMs = existingMs > nowMs ? existingMs : nowMs;
+        newExpiresAt = Timestamp.fromMillis(baseMs + Number(sub.durationDays || 30) * 86400000);
+      }
+      tx.set(userSubRef, {
+        userId: sub.userId,
+        planId: sub.planId,
+        planName: sub.planName,
+        isLifetime: Boolean(sub.isLifetime),
+        status: "ACTIVE",
+        expiresAt: newExpiresAt,
+        lastApprovedSubmissionId: submissionId,
+        approvedBy: state.user?.email || BOOTSTRAP_ADMIN_EMAIL,
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      tx.update(subRef, {
+        status: "APPROVED",
+        adminNote: "Approved by administrator",
+        reviewedBy: state.user?.email || BOOTSTRAP_ADMIN_EMAIL,
+        reviewedAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    });
+    await writeAuditLog("SUBSCRIPTION_APPROVED", submissionId, `Atomically approved submission ${submissionId}`);
+    showToast("Subscription activated!");
+    await loadAllData();
+  } catch (err) {
+    showToast(`Approval failed: ${err.message}`);
+  }
+}
+
+async function rejectPaymentSubmission(submissionId) {
+  const reason = prompt("Enter reason for rejecting this payment submission:");
+  if (!reason || !reason.trim()) return;
+  try {
+    const subRef = doc(db, "payment_submissions", submissionId);
+    await runTransaction(db, async (tx) => {
+      const subSnap = await tx.get(subRef);
+      if (!subSnap.exists()) throw new Error("Submission not found.");
+      if (subSnap.data().status !== "PENDING") throw new Error("Already processed.");
+      tx.update(subRef, {
+        status: "REJECTED",
+        adminNote: reason.trim().slice(0, 400),
+        reviewedBy: state.user?.email || BOOTSTRAP_ADMIN_EMAIL,
+        reviewedAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    });
+    await writeAuditLog("SUBSCRIPTION_REJECTED", submissionId, reason.trim());
+    showToast("Payment submission rejected.");
+    await loadAllData();
+  } catch (err) {
+    showToast(`Rejection failed: ${err.message}`);
+  }
+}
+
+async function seedDefaultPlans() {
+  const defaults = [
+    { id: "monthly", code: "monthly", name: "Monthly Plan", durationDays: 30, priceEtb: 120, currency: "ETB", description: "Full access for 30 days", isLifetime: false, active: true, sortOrder: 1 },
+    { id: "yearly", code: "yearly", name: "Yearly Plan", durationDays: 365, priceEtb: 920, currency: "ETB", description: "Best value — save over 35% per year", isLifetime: false, active: true, sortOrder: 2 },
+    { id: "lifetime", code: "lifetime", name: "One-Time / Lifetime", durationDays: 0, priceEtb: 1500, currency: "ETB", description: "Single payment for lifetime access", isLifetime: true, active: true, sortOrder: 3 }
+  ];
+  for (const p of defaults) {
+    const { id, ...data } = p;
+    await setDoc(doc(db, "subscription_plans", id), { ...data, updatedAt: serverTimestamp() });
+  }
+  await writeAuditLog("PLANS_SEEDED", "subscription_plans", "Seeded default Monthly (120), Yearly (920), Lifetime (1500) ETB plans");
+  showToast("Default plans seeded!");
+  await loadAllData();
+}
+
+async function seedDefaultPaymentMethods() {
+  const defaults = [
+    { id: "cbe", name: "Commercial Bank of Ethiopia (CBE)", accountNumber: "1000654800786", accountHolder: "KENENISA NEGEWO", instructions: "Transfer the exact plan amount and copy your FT/Ref number.", active: true, sortOrder: 1 },
+    { id: "telebirr", name: "Telebirr", accountNumber: "0926976523", accountHolder: "KENENISA NEGEWO", instructions: "Send to this Telebirr number and enter your SMS transaction ID.", active: true, sortOrder: 2 }
+  ];
+  for (const m of defaults) {
+    const { id, ...data } = m;
+    await setDoc(doc(db, "payment_methods", id), { ...data, updatedAt: serverTimestamp() });
+  }
+  await writeAuditLog("METHODS_SEEDED", "payment_methods", "Seeded default CBE and Telebirr payment accounts");
+  showToast("Default payment methods seeded!");
+  await loadAllData();
+}
+
 function bindEvents() {
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1267,6 +1640,51 @@ function bindEvents() {
 
   el("mobile-menu-btn").addEventListener("click", () => el("sidebar").classList.toggle("open"));
   el("refresh-data-btn").addEventListener("click", loadAllData);
+  el("refresh-security-events-btn")?.addEventListener("click", loadAllData);
+
+  el("seed-plans-btn")?.addEventListener("click", () => seedDefaultPlans().catch((e) => showToast(e.message)));
+  el("seed-methods-btn")?.addEventListener("click", () => seedDefaultPaymentMethods().catch((e) => showToast(e.message)));
+
+  el("sub-plan-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = el("plan-code-input").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const name = el("plan-name-input").value.trim();
+    const priceEtb = Number(el("plan-price-input").value);
+    const isLifetime = el("plan-lifetime-chk").checked;
+    const durationDays = isLifetime ? 0 : Math.max(0, parseInt(el("plan-days-input").value || "30", 10));
+    const description = el("plan-desc-input").value.trim();
+    const active = el("plan-active-chk").checked;
+    if (!code || !name || isNaN(priceEtb)) return;
+    await setDoc(doc(db, "subscription_plans", code), {
+      code, name, priceEtb, currency: "ETB", durationDays, description, isLifetime, active,
+      sortOrder: state.subPlans.length + 1, updatedAt: serverTimestamp()
+    });
+    await writeAuditLog("PLAN_SAVED", code, `Saved plan ${name} (${priceEtb} ETB)`);
+    e.target.reset();
+    el("plan-active-chk").checked = true;
+    showToast(`Saved plan ${name}.`);
+    await loadAllData();
+  });
+
+  el("sub-method-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const id = el("method-id-input").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const name = el("method-name-input").value.trim();
+    const accountNumber = el("method-acct-input").value.trim();
+    const accountHolder = el("method-holder-input").value.trim();
+    const instructions = el("method-inst-input").value.trim();
+    const active = el("method-active-chk").checked;
+    if (!id || !name || !accountNumber || !accountHolder) return;
+    await setDoc(doc(db, "payment_methods", id), {
+      name, accountNumber, accountHolder, instructions, active,
+      sortOrder: state.subMethods.length + 1, updatedAt: serverTimestamp()
+    });
+    await writeAuditLog("PAYMENT_METHOD_SAVED", id, `Saved payment method ${name}`);
+    e.target.reset();
+    el("method-active-chk").checked = true;
+    showToast(`Saved payment method ${name}.`);
+    await loadAllData();
+  });
 
   const toggleTheme = () => {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -1555,6 +1973,68 @@ function bindEvents() {
       showToast("Contact & social media configuration published");
     } catch (err) {
       showToast(`Publish failed: ${err.message}`);
+    }
+  });
+
+  el("release-publish-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const versionCode = Number(el("rel-version-code").value);
+    const versionName = el("rel-version-name").value.trim();
+    const minSupportedVersionCode = Number(el("rel-min-version-code").value || 0);
+    const channel = el("rel-channel").value || "stable";
+    const downloadUrl = el("rel-download-url").value.trim();
+    const sha256 = el("rel-sha256").value.trim().toLowerCase();
+    const signature = el("rel-signature").value.trim();
+    const releaseNotes = el("rel-notes").value.trim();
+    const mandatory = !!el("rel-mandatory").checked;
+
+    if (!Number.isInteger(versionCode) || versionCode < 1 || !versionName) {
+      showToast("Enter a valid integer Version Code and Version Name.");
+      return;
+    }
+    if (downloadUrl && !/^https:\/\//i.test(downloadUrl)) {
+      showToast("Download URL must use HTTPS.");
+      return;
+    }
+    if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) {
+      showToast("SHA-256 must be 64 hexadecimal characters.");
+      return;
+    }
+    try {
+      const payload = {
+        versionCode,
+        versionName,
+        minSupportedVersionCode: Number.isInteger(minSupportedVersionCode) && minSupportedVersionCode >= 0 ? minSupportedVersionCode : 0,
+        releaseNotes,
+        downloadUrl,
+        sha256,
+        mandatory,
+        signature,
+        signatureAlg: signature ? "Ed25519" : "",
+        channel,
+        updatedAt: serverTimestamp()
+      };
+      await setDoc(doc(db, "app_config", "latest_release"), payload);
+      const historyId = `rel_${versionCode}_${Date.now()}`;
+      await setDoc(doc(db, "app_releases", historyId), {
+        versionCode: payload.versionCode,
+        versionName: payload.versionName,
+        minSupportedVersionCode: payload.minSupportedVersionCode,
+        releaseNotes: payload.releaseNotes,
+        downloadUrl: payload.downloadUrl,
+        sha256: payload.sha256,
+        mandatory: payload.mandatory,
+        signature: payload.signature,
+        signatureAlg: payload.signatureAlg,
+        channel: payload.channel,
+        publishedBy: state.user?.email || state.user?.uid || "admin",
+        createdAt: serverTimestamp()
+      });
+      await writeAuditLog("RELEASE_PUBLISHED", String(versionCode), `Published v${versionName} (min=${payload.minSupportedVersionCode}, mandatory=${mandatory})`);
+      showToast(`Published release v${versionName}`);
+      await loadAllData();
+    } catch (err) {
+      showToast(`Release publish failed: ${err.message}`);
     }
   });
 

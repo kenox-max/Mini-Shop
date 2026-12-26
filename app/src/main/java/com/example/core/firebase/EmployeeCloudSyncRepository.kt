@@ -6,18 +6,21 @@ import com.example.R
 import com.example.core.security.AppPermission
 import com.example.core.security.EmployeeAccountStatus
 import com.example.core.security.PermissionSession
+import com.example.core.security.SecurityEventLogger
 import com.example.data.local.BranchEntity
 import com.example.data.local.CustomRoleEntity
 import com.example.data.local.DepartmentEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.ShopUserEntity
 import com.google.firebase.FirebaseApp
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 
 data class CloudEmployeeMembership(
     val uid: String = "",
@@ -106,6 +109,20 @@ class EmployeeCloudSyncRepository(context: Context) {
                 .get()
                 .await()
             val invite = invites.documents.firstOrNull() ?: return null
+            val expiresAtMs = invite.getTimestamp("expiresAt")?.toDate()?.time
+            if (expiresAtMs != null && expiresAtMs <= System.currentTimeMillis()) {
+                runCatching { invite.reference.update("status", "EXPIRED").await() }
+                runCatching {
+                    SecurityEventLogger.log(
+                        context = appContext,
+                        eventType = "EXPIRED_INVITE_ATTEMPT",
+                        severity = "WARN",
+                        businessId = invite.getString("businessId").orEmpty(),
+                        summary = "Blocked expired invite acceptance for $cleanEmail"
+                    )
+                }
+                return null
+            }
             val businessId = invite.getString("businessId").orEmpty()
             val roleId = invite.getString("roleId").orEmpty()
             val fullName = invite.getString("fullName").orEmpty().ifBlank { cleanEmail.substringBefore("@") }
@@ -266,6 +283,7 @@ class EmployeeCloudSyncRepository(context: Context) {
                     )
                 ).await()
         } else if (employee.status == EmployeeAccountStatus.INVITED.name || employee.status == EmployeeAccountStatus.ACTIVE.name) {
+            val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 86_400_000L))
             db.collection("employee_invites").document(empDocId)
                 .set(
                     mapOf(
@@ -279,9 +297,34 @@ class EmployeeCloudSyncRepository(context: Context) {
                         "departmentId" to employee.departmentId,
                         "departmentName" to departmentName,
                         "status" to "PENDING",
+                        "expiresAt" to expiresAt,
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+        } else {
+            // Auto-revoke pending invite when employee is deactivated or suspended
+            revokeInvite(businessId, empDocId, "Employee status changed to ${employee.status}")
+        }
+    }
+
+    suspend fun revokeInvite(businessId: String, empDocId: String, reason: String = "Revoked by owner") {
+        val db = firestoreOrNull() ?: return
+        if (businessId.isBlank() || empDocId.isBlank()) return
+        runCatching {
+            db.collection("employee_invites").document(empDocId)
+                .update(
+                    mapOf(
+                        "status" to "REVOKED",
+                        "revokedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            SecurityEventLogger.log(
+                context = appContext,
+                eventType = "INVITE_REVOKED",
+                severity = "INFO",
+                businessId = businessId,
+                summary = "Revoked invite $empDocId: $reason"
+            )
         }
     }
 

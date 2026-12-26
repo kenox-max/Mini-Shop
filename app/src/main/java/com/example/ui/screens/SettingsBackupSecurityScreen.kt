@@ -146,7 +146,9 @@ fun SettingsBackupSecurityScreen(
     onSelectBiometricTimeout: (BiometricAutoLockTimeout) -> Unit = {},
     onToggleBiometricSensitiveOps: (Boolean) -> Unit = {},
     onToggleBiometricWeakFallback: (Boolean) -> Unit = {},
-    onOpenDeviceBiometricSettings: () -> Unit = {}
+    onOpenDeviceBiometricSettings: () -> Unit = {},
+    syncStatusSummary: com.example.core.sync.SyncStatusSummary = com.example.core.sync.SyncStatusSummary(),
+    onOpenSyncStatus: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -324,6 +326,32 @@ fun SettingsBackupSecurityScreen(
                     onCheckForUpdates = onCheckForUpdates,
                     onUpdateNow = onStartAppUpdate
                 )
+            }
+
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Cloud Sync Queue",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Pending: ${syncStatusSummary.pendingCount} • Synced: ${syncStatusSummary.syncedCount} • Failed: ${syncStatusSummary.failedCount + syncStatusSummary.needsAuthCount} • Conflicts: ${syncStatusSummary.conflictCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onOpenSyncStatus,
+                            modifier = Modifier.fillMaxWidth().testTag("open_sync_status_button")
+                        ) {
+                            Text("View Sync Status & Retry Failed")
+                        }
+                    }
+                }
             }
 
             item {

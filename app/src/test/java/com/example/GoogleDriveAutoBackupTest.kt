@@ -387,7 +387,7 @@ class GoogleDriveAutoBackupTest {
         val savedStatus = security.getDriveBackupStatus()
         assertEquals(DriveBackupSyncStatus.SUCCESS, savedStatus.syncStatus)
         assertEquals("drive-99", savedStatus.lastFileId)
-        assertEquals(1, savedStatus.lastRecordCount)
+        assertEquals(2, savedStatus.lastRecordCount)
         assertEquals(1_765_432_100_000L, savedStatus.lastBackupMs)
 
         // 3. NeedsUserConsent marks NEEDS_PERMISSION
