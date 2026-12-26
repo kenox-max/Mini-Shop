@@ -669,7 +669,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onUpdateNowClick = vm::startAppUpdate,
                                         onDismissUpdateBanner = vm::dismissAppUpdateBanner,
                                         moduleCounters = moduleCounters,
-                                        enabledModules = enabledModules
+                                        enabledModules = enabledModules,
+                                        subscription = vm.userSubscription.collectAsStateWithLifecycle().value
                                     )
                                 }
 
@@ -728,6 +729,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onResetTranslationState = vm::resetTranslationState,
                                         onSaveProduct = vm::saveProduct,
                                         onToggleActive = vm::toggleProductActive,
+                                        onDeleteProduct = vm::deleteProduct,
                                         onSaveCategory = vm::saveCategory,
                                         onAdjustStock = vm::adjustStock,
                                         onAdjustStockMilli = vm::adjustStockMilli

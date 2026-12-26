@@ -336,13 +336,19 @@ private fun PlansAndPayTab(
 @Composable
 private fun CurrentStatusCard(subscription: UserSubscription?, dateFmt: SimpleDateFormat) {
     val active = subscription?.isActiveNow() == true
+    val dueSoon = subscription?.isRenewalDueSoon() == true
+    val expired = subscription?.isExpired() == true
+    val containerColor = when {
+        expired -> MaterialTheme.colorScheme.errorContainer
+        dueSoon -> MaterialTheme.colorScheme.tertiaryContainer
+        active -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("sub_status_card"),
-        colors = CardDefaults.cardColors(
-            containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-        )
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Row(
             modifier = Modifier
@@ -353,18 +359,25 @@ private fun CurrentStatusCard(subscription: UserSubscription?, dateFmt: SimpleDa
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    if (active) "Active: ${subscription.planName}" else "No Active Subscription",
+                    when {
+                        expired -> "Expired: ${subscription.planName}"
+                        active && dueSoon -> "Renew Soon: ${subscription.planName}"
+                        active -> "Active: ${subscription.planName}"
+                        else -> "No Active Subscription"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 val subtitle = when {
+                    expired -> subscription.renewalAlertMessage()
                     !active -> "Submit a manual payment reference below to activate or renew."
                     subscription.isLifetime -> "Lifetime access — never expires."
+                    dueSoon -> subscription.renewalAlertMessage()
                     else -> "Valid until ${subscription.expiresAtMs?.let { dateFmt.format(Date(it)) } ?: "-"} (${subscription.daysRemaining()} days left)"
                 }
                 Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
-            if (active) {
+            if (active && !dueSoon) {
                 Icon(Icons.Default.Verified, contentDescription = "Active subscription", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
             }
         }

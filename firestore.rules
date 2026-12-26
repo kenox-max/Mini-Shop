@@ -731,6 +731,29 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    // Deduplicated renewal warning alerts for Monthly/Yearly subscribers approaching expiry
+    match /subscription_alerts/{alertId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(alertId) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'userEmail', 'shopName', 'planName',
+          'alertType', 'daysRemaining', 'expiresAt', 'status', 'createdAt'
+        ]) &&
+        request.resource.data.userId == request.auth.uid &&
+        isOptStr(request.resource.data.userEmail, 200) &&
+        isNonEmptyStr(request.resource.data.shopName, 120) &&
+        isNonEmptyStr(request.resource.data.planName, 80) &&
+        request.resource.data.alertType in ['DUE_SOON', 'EXPIRED'] &&
+        request.resource.data.daysRemaining is int &&
+        request.resource.data.daysRemaining >= 0 &&
+        request.resource.data.expiresAt is timestamp &&
+        request.resource.data.status == 'OPEN' &&
+        isSafeTimestamp(request.resource.data.createdAt);
+      allow update: if isAdmin() &&
+        request.resource.data.status in ['OPEN', 'ACKNOWLEDGED'];
+      allow delete: if false;
+    }
+
     // Manual payment submissions (NO screenshots required; clients can only submit PENDING)
     match /payment_submissions/{submissionId} {
       allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);

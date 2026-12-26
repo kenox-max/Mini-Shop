@@ -102,6 +102,9 @@ interface ProductDao {
     @Query("UPDATE products SET isActive = :isActive, updatedAt = :updatedAt WHERE id = :productId")
     suspend fun setActive(productId: Long, isActive: Boolean, updatedAt: Long)
 
+    @Query("DELETE FROM products WHERE id = :productId")
+    suspend fun deleteById(productId: Long)
+
     @Query("DELETE FROM products")
     suspend fun deleteAll()
 }

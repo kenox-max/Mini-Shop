@@ -479,6 +479,27 @@
           <div class="stack" style="gap:16px;">
             <div class="card">
               <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <h3>Upcoming Renewals &amp; Expiry Alerts</h3>
+                <span id="sub-renewals-badge" class="badge badge-neutral">0 due</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Subscriber / Shop</th>
+                      <th>Plan</th>
+                      <th>Expires</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sub-renewals-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
                 <h3>Manual Payment Submissions</h3>
                 <span class="muted small">Atomic approval prevents duplicate credits.</span>
               </div>

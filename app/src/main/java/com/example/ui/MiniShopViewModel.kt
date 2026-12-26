@@ -1639,6 +1639,21 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun deleteProduct(product: ProductEntity) {
+        if (_currentRole.value != UserRole.OWNER && !requirePermissionOrToast(AppPermission.PRODUCTS_EDIT)) return
+        viewModelScope.launch {
+            runCatching { repository.deleteProduct(product.id, _currentRole.value.name) }
+                .onSuccess { deleted ->
+                    if (deleted) {
+                        refreshReports()
+                        notifyDriveBackupDirty()
+                        _statusMessage.value = "Deleted item: ${product.displayName(language.value.code)}"
+                    }
+                }
+                .onFailure { _statusMessage.value = it.message ?: "Unable to delete item." }
+        }
+    }
+
     fun saveCategory(name: String, colorHex: String = "#115E59") {
         if (name.isBlank()) return
         if (!requirePermissionOrToast(AppPermission.PRODUCTS_CREATE)) return
@@ -4063,7 +4078,19 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         subscriptionListenerJob = viewModelScope.launch {
             launch { subscriptionRepository.observeActivePlans().collect { _subscriptionPlans.value = it } }
             launch { subscriptionRepository.observeActivePaymentMethods().collect { _subscriptionMethods.value = it } }
-            launch { subscriptionRepository.observeMySubscription(uid).collect { _userSubscription.value = it } }
+            launch {
+                subscriptionRepository.observeMySubscription(uid).collect { sub ->
+                    _userSubscription.value = sub
+                    if (sub != null && sub.isRenewalDueSoon()) {
+                        launch {
+                            subscriptionRepository.maybeNotifyAdminOfRenewal(
+                                sub = sub,
+                                shopName = _shopSettings.value.shopName
+                            )
+                        }
+                    }
+                }
+            }
             launch { subscriptionRepository.observeMySubmissions(uid).collect { _paymentSubmissions.value = it } }
             launch { subscriptionRepository.observeMyGifts(uid).collect { _giftRecords.value = it } }
         }

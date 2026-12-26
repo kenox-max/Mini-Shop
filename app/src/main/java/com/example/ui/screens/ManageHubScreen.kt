@@ -305,15 +305,6 @@ fun ManageHubScreen(
                 )
             }
         }
-        item {
-            ManageTile(
-                title = BiometricStrings.get(currentLanguage).sectionTitle,
-                icon = Icons.Default.Fingerprint,
-                locked = false,
-                onClick = { onNavigate(AppRoute.BiometricSettings) },
-                modifier = Modifier.testTag("manage_biometric_settings")
-            )
-        }
         if (!isCloudEmployee) {
             item {
                 ManageTile(

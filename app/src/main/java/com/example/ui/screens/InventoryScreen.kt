@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -28,7 +29,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -115,6 +120,7 @@ fun InventoryScreen(
     onResetTranslationState: () -> Unit = {},
     onSaveProduct: (ProductEntity) -> Unit,
     onToggleActive: (ProductEntity) -> Unit,
+    onDeleteProduct: (ProductEntity) -> Unit = {},
     onSaveCategory: (String) -> Unit,
     onAdjustStock: (productId: Long, deltaQty: Int, note: String, reasonLabel: String) -> Unit,
     onAdjustStockMilli: (productId: Long, deltaQtyMilli: Long, note: String, reasonLabel: String) -> Unit = { id, dm, n, r ->
@@ -142,6 +148,7 @@ fun InventoryScreen(
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
     var adjustingProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var pendingDeleteProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showCategoryDialog by remember { mutableStateOf(false) }
 
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
@@ -397,6 +404,16 @@ fun InventoryScreen(
                                             ) {
                                                 Icon(Icons.Default.Edit, contentDescription = strings.addProduct)
                                             }
+                                            IconButton(
+                                                onClick = { pendingDeleteProduct = product },
+                                                modifier = Modifier.testTag("delete_product_${product.id}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = "Delete item",
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -485,6 +502,51 @@ fun InventoryScreen(
                 adjustingProduct = null
             },
             onDismiss = { adjustingProduct = null }
+        )
+    }
+
+    pendingDeleteProduct?.let { prod ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProduct = null },
+            icon = {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete \"${prod.displayName(currentLanguage.code)}\"?") },
+            text = {
+                Text(
+                    "Warning: This will permanently delete this item from your inventory " +
+                        "(current stock: ${UnitConversionCalculator.formatScaledMilli(prod.stockQtyMilli)} " +
+                        "${MeasurementUnitsCatalog.localize(prod.unit, currentLanguage, customUnitSpecs)}). " +
+                        "Past sales receipts remain safe, but this action cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteProduct(prod)
+                        pendingDeleteProduct = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_product_button")
+                ) {
+                    Text("Delete Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteProduct = null },
+                    modifier = Modifier.testTag("cancel_delete_product_button")
+                ) {
+                    Text(strings.cancel)
+                }
+            }
         )
     }
 

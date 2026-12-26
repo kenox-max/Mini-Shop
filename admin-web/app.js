@@ -137,6 +137,8 @@ const state = {
   subMethods: [],
   subSubmissions: [],
   subGifts: [],
+  subRecords: [],
+  subAlerts: [],
   securityEvents: [],
   latestRelease: null,
   releaseHistory: [],
@@ -258,7 +260,9 @@ async function loadAllData() {
       getDocs(query(collection(db, "gifts"), orderBy("createdAt", "desc"), limit(100))),
       getDocs(query(collection(db, "security_events"), orderBy("createdAt", "desc"), limit(50))),
       getDoc(doc(db, "app_config", "latest_release")),
-      getDocs(query(collection(db, "app_releases"), orderBy("createdAt", "desc"), limit(25)))
+      getDocs(query(collection(db, "app_releases"), orderBy("createdAt", "desc"), limit(25))),
+      getDocs(query(collection(db, "subscriptions"), limit(100))),
+      getDocs(query(collection(db, "subscription_alerts"), orderBy("createdAt", "desc"), limit(100)))
     ]);
 
     const val = (idx) => (results[idx]?.status === "fulfilled" ? results[idx].value : null);
@@ -318,6 +322,10 @@ async function loadAllData() {
     if (latestRelSnap) state.latestRelease = latestRelSnap.exists() ? latestRelSnap.data() : null;
     const relHistorySnap = val(14);
     if (relHistorySnap) state.releaseHistory = relHistorySnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const subRecSnap = val(15);
+    if (subRecSnap) state.subRecords = subRecSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const subAlertsSnap = val(16);
+    if (subAlertsSnap) state.subAlerts = subAlertsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
     const firstRejected = results.find((r) => r.status === "rejected");
     if (firstRejected) {
@@ -1401,7 +1409,98 @@ function renderReleaseManagement() {
 // ─── Phase 4: Subscriptions, Plans, Payment Methods & Gifts ───
 
 function renderSubscriptions() {
-  const pendingCount = state.subSubmissions.filter((s) => s.status === "PENDING").length;
+  const nowMs = Date.now();
+  const dueRows = [];
+  const seenUserIds = new Set();
+
+  // Live check across active subscriptions (catches Monthly <=7d and Yearly <=14d even if offline)
+  state.subRecords.forEach((sub) => {
+    if (sub.isLifetime || sub.status !== "ACTIVE" || !sub.expiresAt) return;
+    const expMs = toMs(sub.expiresAt);
+    if (!expMs) return;
+    const lowerPlan = String(sub.planName || "").toLowerCase();
+    const isYearly = lowerPlan.includes("year") || lowerPlan.includes("annual");
+    const thresholdDays = isYearly ? 14 : 7;
+    const daysLeft = Math.floor((expMs - nowMs) / 86400000);
+    if (daysLeft <= thresholdDays) {
+      const uid = sub.userId || sub.id;
+      seenUserIds.add(uid);
+      const userObj = state.users.find((u) => u.id === uid);
+      const matchingAlert = state.subAlerts.find((a) => a.userId === uid && a.status === "OPEN");
+      dueRows.push({
+        id: matchingAlert?.id || "",
+        userId: uid,
+        label: userObj?.shopName || userObj?.email || matchingAlert?.shopName || uid,
+        subLabel: userObj?.email || matchingAlert?.userEmail || "",
+        planName: sub.planName || "Subscription",
+        expMs,
+        daysLeft,
+        isExpired: expMs < nowMs,
+        alertStatus: matchingAlert?.status || ""
+      });
+    }
+  });
+
+  // Include any unacknowledged alerts not already listed above
+  state.subAlerts.filter((a) => a.status === "OPEN" && !seenUserIds.has(a.userId)).forEach((a) => {
+    const expMs = toMs(a.expiresAt);
+    const daysLeft = expMs ? Math.floor((expMs - nowMs) / 86400000) : Number(a.daysRemaining || 0);
+    dueRows.push({
+      id: a.id,
+      userId: a.userId,
+      label: a.shopName || a.userEmail || a.userId,
+      subLabel: a.userEmail || "",
+      planName: a.planName || "Subscription",
+      expMs,
+      daysLeft,
+      isExpired: a.alertType === "EXPIRED" || (expMs && expMs < nowMs),
+      alertStatus: a.status
+    });
+  });
+
+  dueRows.sort((a, b) => a.daysLeft - b.daysLeft);
+
+  const renewBadge = el("sub-renewals-badge");
+  if (renewBadge) {
+    renewBadge.textContent = `${dueRows.length} due`;
+    renewBadge.className = `badge ${dueRows.length > 0 ? "badge-warn" : "badge-ok"}`;
+  }
+
+  const renewTbody = el("sub-renewals-tbody");
+  if (renewTbody) {
+    renewTbody.innerHTML = dueRows.length
+      ? dueRows.map((row) => `
+        <tr>
+          <td><strong>${escapeHtml(row.label)}</strong><div class="muted small">${escapeHtml(row.subLabel)}</div></td>
+          <td>${escapeHtml(row.planName)}</td>
+          <td>${escapeHtml(row.expMs ? fmtDateTime(row.expMs) : "-")}</td>
+          <td>
+            <span class="badge ${row.isExpired ? "badge-err" : "badge-warn"}">
+              ${row.isExpired ? "Expired" : `${Math.max(0, row.daysLeft)}d left`}
+            </span>
+          </td>
+          <td>
+            ${row.id ? `<button type="button" class="btn btn-outline btn-sm" data-ack-alert="${escapeHtml(row.id)}">Acknowledge</button>` : `<span class="muted small">Auto-detected</span>`}
+          </td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="5" class="muted">No Monthly or Yearly subscribers are due for renewal soon.</td></tr>`;
+
+    renewTbody.querySelectorAll("[data-ack-alert]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const alertId = btn.getAttribute("data-ack-alert");
+        try {
+          await updateDoc(doc(db, "subscription_alerts", alertId), { status: "ACKNOWLEDGED" });
+          showToast("Renewal alert acknowledged");
+          await loadAllData();
+        } catch (err) {
+          showToast(`Failed: ${err.message}`);
+        }
+      });
+    });
+  }
+
+  const pendingCount = state.subSubmissions.filter((s) => s.status === "PENDING").length + dueRows.length;
   const badge = el("nav-subs-badge");
   if (badge) {
     badge.textContent = String(pendingCount);

@@ -71,6 +71,39 @@ data class UserSubscription(
         val exp = expiresAtMs ?: return 0L
         return ((exp - nowMs) / 86_400_000L).coerceAtLeast(0L)
     }
+
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isLifetime) return false
+        val exp = expiresAtMs ?: return false
+        return exp < nowMs
+    }
+
+    fun isYearlyPlan(): Boolean {
+        val lower = planName.lowercase()
+        return lower.contains("year") || lower.contains("annual")
+    }
+
+    fun warningThresholdDays(): Long = if (isYearlyPlan()) 14L else 7L
+
+    fun isRenewalDueSoon(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isLifetime || status != "ACTIVE") return false
+        val exp = expiresAtMs ?: return false
+        val diffMs = exp - nowMs
+        if (diffMs < 0L) return true // Already expired — still warn until renewed
+        val daysLeft = diffMs / 86_400_000L
+        return daysLeft <= warningThresholdDays()
+    }
+
+    fun renewalAlertMessage(nowMs: Long = System.currentTimeMillis()): String {
+        val label = planName.ifBlank { "Subscription" }
+        return if (isExpired(nowMs)) {
+            "Your $label plan has expired. Please renew to avoid interruption."
+        } else {
+            val days = daysRemaining(nowMs)
+            if (days == 0L) "Your $label plan expires today. Please submit your renewal payment."
+            else "Your $label plan expires in $days day(s). Please prepare your renewal payment."
+        }
+    }
 }
 
 @Keep
@@ -123,6 +156,7 @@ class SubscriptionRepository(
         private const val COL_SUBS = "subscriptions"
         private const val COL_SUBMISSIONS = "payment_submissions"
         private const val COL_GIFTS = "gifts"
+        private const val COL_ALERTS = "subscription_alerts"
     }
 
     private fun requireUserId(): String {
@@ -323,6 +357,41 @@ class SubscriptionRepository(
         } catch (e: Exception) {
             Log.e(TAG, "submitGift failed", e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Emits a deduplicated renewal alert to Firestore `subscription_alerts` when a Monthly (<=7d)
+     * or Yearly (<=14d) subscriber approaches payment time or expires.
+     * Throttled locally per expiry window so admins are notified once per cycle, never spammed.
+     */
+    suspend fun maybeNotifyAdminOfRenewal(sub: UserSubscription, shopName: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (uid != sub.userId) return
+        val expMs = sub.expiresAtMs ?: return
+        if (!sub.isRenewalDueSoon()) return
+        val expDay = expMs / 86_400_000L
+        val alertKey = "alerted_${uid}_$expDay"
+        if (cachePrefs.getBoolean(alertKey, false)) return
+        val docId = "renew_${uid}_$expDay".take(120)
+        val alertType = if (sub.isExpired()) "EXPIRED" else "DUE_SOON"
+        val payload = hashMapOf<String, Any>(
+            "userId" to uid,
+            "userEmail" to (auth.currentUser?.email ?: "").take(200),
+            "shopName" to shopName.trim().ifBlank { "My Shop" }.take(120),
+            "planName" to sub.planName.ifBlank { "Subscription" }.take(80),
+            "alertType" to alertType,
+            "daysRemaining" to sub.daysRemaining(),
+            "expiresAt" to Timestamp(java.util.Date(expMs)),
+            "status" to "OPEN",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        runCatching {
+            firestore.collection(COL_ALERTS).document(docId).set(payload).await()
+            cachePrefs.edit().putBoolean(alertKey, true).apply()
+        }.onFailure {
+            // Non-fatal (e.g., offline or alert already exists)
+            Log.d(TAG, "Skipped renewal alert write: ${it.message}")
         }
     }
 

@@ -374,27 +374,14 @@ fun SettingsBackupSecurityScreen(
             }
 
             item {
-                BiometricSecurityCard(
-                    state = biometricState,
-                    language = currentLanguage,
-                    onToggleEnabled = onToggleBiometricEnabled,
-                    onToggleRequireOnReopen = onToggleBiometricRequireReopen,
-                    onSelectAutoLockTimeout = onSelectBiometricTimeout,
-                    onToggleRequireSensitiveOps = onToggleBiometricSensitiveOps,
-                    onToggleAllowWeakFallback = onToggleBiometricWeakFallback,
-                    onOpenDeviceSettings = onOpenDeviceBiometricSettings
-                )
-            }
-
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(modifier = Modifier.fillMaxWidth().testTag("owner_and_privacy_card")) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(strings.securityTitle, style = MaterialTheme.typography.titleMedium)
+                            Text("Owner & Privacy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -561,6 +548,20 @@ fun SettingsBackupSecurityScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider()
+
+                        BiometricSecurityCard(
+                            state = biometricState,
+                            language = currentLanguage,
+                            onToggleEnabled = onToggleBiometricEnabled,
+                            onToggleRequireOnReopen = onToggleBiometricRequireReopen,
+                            onSelectAutoLockTimeout = onSelectBiometricTimeout,
+                            onToggleRequireSensitiveOps = onToggleBiometricSensitiveOps,
+                            onToggleAllowWeakFallback = onToggleBiometricWeakFallback,
+                            onOpenDeviceSettings = onOpenDeviceBiometricSettings,
+                            embedded = true
+                        )
                     }
                 }
             }
@@ -576,183 +577,9 @@ fun SettingsBackupSecurityScreen(
                     onRestoreFromDrive = onOpenDriveRestore
                 )
             }
-
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(strings.manualBackupSectionTitle, style = MaterialTheme.typography.titleMedium)
-                        }
-                        OutlinedTextField(
-                            value = backupPassphrase,
-                            onValueChange = { backupPassphrase = it },
-                            label = { Text(strings.backupPassphrase) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("backup_passphrase_input")
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onCreateBackup(backupPassphrase) },
-                                enabled = backupPassphrase.length >= 6,
-                                modifier = Modifier.weight(1f).testTag("create_backup_button")
-                            ) {
-                                Text(strings.createBackup)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    exportLauncher.launch("minishop_${System.currentTimeMillis()}.msbak")
-                                },
-                                enabled = backupPassphrase.length >= 6,
-                                modifier = Modifier.weight(1f).testTag("export_backup_saf_button")
-                            ) {
-                                Text(strings.exportBackupFile)
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        Text(strings.restoreBackup, style = MaterialTheme.typography.labelLarge)
-                        OutlinedTextField(
-                            value = restorePassphrase,
-                            onValueChange = { restorePassphrase = it },
-                            label = { Text(strings.backupPassphrase) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("restore_passphrase_input")
-                        )
-                        OutlinedButton(
-                            onClick = { openBackupLauncher.launch(arrayOf("*/*")) },
-                            enabled = restorePassphrase.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth().testTag("pick_backup_saf_button")
-                        ) {
-                            Icon(Icons.Default.FileOpen, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(strings.pickBackupFile)
-                        }
-
-                        localBackups.forEach { file ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(file.name, style = MaterialTheme.typography.labelMedium)
-                                    Text(
-                                        "${file.length()} bytes",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    IconButton(onClick = { onShareBackupFile(file) }) {
-                                        Icon(Icons.Default.Share, contentDescription = strings.shareBackup)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onInspectBackupFile(restorePassphrase, file) },
-                                        enabled = restorePassphrase.isNotBlank()
-                                    ) {
-                                        Text(strings.restoreBackup)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                AuditLogsCard(auditLogs = auditLogs)
-            }
-
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(strings.licenseTitle, style = MaterialTheme.typography.titleMedium)
-                        }
-                        Text(
-                            text = "${strings.deviceIdLabel}: ${licenseState.deviceId}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMono)
-                        )
-                        Text(
-                            text = "${strings.statusPrefix}: ${licenseState.status.name} — ${licenseState.message}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        licenseState.payload?.let { p ->
-                            val expStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(p.expiresAtEpochMs))
-                            Text(
-                                "${strings.planLabel}: ${p.plan} • ${strings.expiresLabel}: $expStr (${licenseState.daysRemaining}${strings.daysShort})",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = offlineTokenInput,
-                            onValueChange = { offlineTokenInput = it },
-                            label = { Text(strings.signedTokenLabel) },
-                            modifier = Modifier.fillMaxWidth().testTag("license_token_input")
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onVerifyOfflineToken(offlineTokenInput) },
-                                enabled = offlineTokenInput.isNotBlank(),
-                                modifier = Modifier.weight(1f).testTag("verify_offline_token_button")
-                            ) {
-                                Text(strings.verifyOfflineToken)
-                            }
-                            if (licenseState.payload != null) {
-                                OutlinedButton(onClick = onClearLicense) {
-                                    Text(strings.delete)
-                                }
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        OutlinedTextField(
-                            value = serverUrlInput,
-                            onValueChange = { serverUrlInput = it },
-                            label = { Text(strings.serverUrlLabel) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = activationKeyInput,
-                            onValueChange = { activationKeyInput = it },
-                            label = { Text(strings.activationKeyLabel) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { onActivateOnline(serverUrlInput, activationKeyInput) },
-                                enabled = serverUrlInput.isNotBlank() && activationKeyInput.isNotBlank(),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(strings.activateOnline)
-                            }
-                            OutlinedButton(
-                                onClick = { onRenewOnline(serverUrlInput, activationKeyInput) },
-                                enabled = serverUrlInput.isNotBlank() && activationKeyInput.isNotBlank(),
-                                modifier = Modifier.weight(1f).testTag("renew_license_button")
-                            ) {
-                                Text(strings.renewLicense)
-                            }
-                        }
-                    }
-                }
-            }
+            // Manual .msbak file backup UI, Security Audit Log UI, and License/Ed25519 UI
+            // are intentionally hidden from Settings to keep the interface clean.
+            // Automated Google Drive backups and Ed25519 release verification remain active internally.
         }
     }
 

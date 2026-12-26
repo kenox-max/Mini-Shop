@@ -78,6 +78,7 @@ import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.LocalPermissionSession
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
+import com.example.core.subscription.UserSubscription
 import com.example.core.update.AppUpdateUiState
 import com.example.data.local.ModuleDashboardCounters
 import com.example.data.local.ReportSnapshot
@@ -118,7 +119,8 @@ fun DashboardScreen(
     onUpdateNowClick: () -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
     moduleCounters: ModuleDashboardCounters = ModuleDashboardCounters(),
-    enabledModules: Set<BusinessModuleId> = LocalEnabledModules.current
+    enabledModules: Set<BusinessModuleId> = LocalEnabledModules.current,
+    subscription: UserSubscription? = null
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
@@ -306,6 +308,49 @@ fun DashboardScreen(
                     onUpdateNowClick = onUpdateNowClick,
                     onDismissClick = onDismissUpdateBanner
                 )
+            }
+        }
+
+        if (subscription != null && subscription.isRenewalDueSoon() && currentRole == UserRole.OWNER) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("subscription_renewal_warning_banner"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (subscription.isExpired())
+                            MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.tertiaryContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (subscription.isExpired()) "Subscription Expired" else "Renewal Due Soon",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (subscription.isExpired())
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                else MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = subscription.renewalAlertMessage(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (subscription.isExpired())
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                else MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        Button(
+                            onClick = { onNavigate(AppRoute.Subscription) },
+                            modifier = Modifier.testTag("subscription_renewal_cta_button")
+                        ) {
+                            Text("Renew")
+                        }
+                    }
+                }
             }
         }
 

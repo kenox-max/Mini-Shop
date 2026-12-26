@@ -362,6 +362,19 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         }
     }
 
+    suspend fun deleteProduct(productId: Long, actorRole: String): Boolean = db.withTransaction {
+        val product = productDao.getById(productId) ?: return@withTransaction false
+        productDao.deleteById(productId)
+        logAudit(
+            action = "PRODUCT_DELETED",
+            entityType = "PRODUCT",
+            entityId = productId.toString(),
+            summary = "Deleted product: ${product.name} (SKU: ${product.sku})",
+            actorRole = actorRole
+        )
+        true
+    }
+
     suspend fun updateProductTranslations(
         productId: Long,
         nameEn: String,

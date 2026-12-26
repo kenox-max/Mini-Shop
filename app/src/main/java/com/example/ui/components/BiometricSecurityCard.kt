@@ -56,7 +56,8 @@ fun BiometricSecurityCard(
     onToggleRequireSensitiveOps: (Boolean) -> Unit,
     onToggleAllowWeakFallback: (Boolean) -> Unit,
     onOpenDeviceSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     val s = BiometricStrings.get(language)
     val avail = state.availability
@@ -95,9 +96,9 @@ fun BiometricSecurityCard(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Card(modifier = modifier.fillMaxWidth().testTag("biometric_security_card")) {
+    val contentBlock: @Composable () -> Unit = {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = if (embedded) Modifier.fillMaxWidth() else Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -357,6 +358,16 @@ fun BiometricSecurityCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+
+    if (embedded) {
+        Column(modifier = modifier.fillMaxWidth().testTag("biometric_security_card")) {
+            contentBlock()
+        }
+    } else {
+        Card(modifier = modifier.fillMaxWidth().testTag("biometric_security_card")) {
+            contentBlock()
         }
     }
 }
