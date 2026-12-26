@@ -279,6 +279,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val giftRecords: StateFlow<List<GiftRecord>> = _giftRecords.asStateFlow()
     private val _isSubmittingSubscription = MutableStateFlow(false)
     val isSubmittingSubscription: StateFlow<Boolean> = _isSubmittingSubscription.asStateFlow()
+    private val _isLoadingSubscription = MutableStateFlow(false)
+    val isLoadingSubscription: StateFlow<Boolean> = _isLoadingSubscription.asStateFlow()
+    private val _subscriptionError = MutableStateFlow<String?>(null)
+    val subscriptionError: StateFlow<String?> = _subscriptionError.asStateFlow()
     private var subscriptionListenerJob: kotlinx.coroutines.Job? = null
     val operationsRepository = OperationsRepository(db)
     val stockCounts: StateFlow<List<StockCountEntity>> = operationsRepository.stockCounts
@@ -4071,13 +4075,40 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun startSubscriptionListeners() {
         val uid = _firebaseUser.value?.uid.orEmpty()
-        if (uid.isBlank()) return
+            .ifBlank { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }
+        if (uid.isBlank()) {
+            _isLoadingSubscription.value = false
+            _subscriptionError.value = "Please sign in with Google to load plans and payment methods."
+            return
+        }
         // Instant cached read before remote snapshots arrive
         subscriptionRepository.getCachedSubscription(uid)?.let { _userSubscription.value = it }
+        _isLoadingSubscription.value = true
+        _subscriptionError.value = null
         subscriptionListenerJob?.cancel()
         subscriptionListenerJob = viewModelScope.launch {
-            launch { subscriptionRepository.observeActivePlans().collect { _subscriptionPlans.value = it } }
-            launch { subscriptionRepository.observeActivePaymentMethods().collect { _subscriptionMethods.value = it } }
+            launch {
+                subscriptionRepository.observeActivePlans(
+                    onError = { msg ->
+                        _subscriptionError.value = msg
+                        _isLoadingSubscription.value = false
+                    }
+                ).collect {
+                    _subscriptionPlans.value = it
+                    _isLoadingSubscription.value = false
+                }
+            }
+            launch {
+                subscriptionRepository.observeActivePaymentMethods(
+                    onError = { msg ->
+                        _subscriptionError.value = msg
+                        _isLoadingSubscription.value = false
+                    }
+                ).collect {
+                    _subscriptionMethods.value = it
+                    _isLoadingSubscription.value = false
+                }
+            }
             launch {
                 subscriptionRepository.observeMySubscription(uid).collect { sub ->
                     _userSubscription.value = sub
@@ -4091,8 +4122,26 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            launch { subscriptionRepository.observeMySubmissions(uid).collect { _paymentSubmissions.value = it } }
-            launch { subscriptionRepository.observeMyGifts(uid).collect { _giftRecords.value = it } }
+            launch {
+                subscriptionRepository.observeMySubmissions(
+                    userId = uid,
+                    onError = { msg ->
+                        if (_subscriptionError.value.isNullOrBlank()) {
+                            _subscriptionError.value = msg
+                        }
+                    }
+                ).collect { _paymentSubmissions.value = it }
+            }
+            launch {
+                subscriptionRepository.observeMyGifts(
+                    userId = uid,
+                    onError = { msg ->
+                        if (_subscriptionError.value.isNullOrBlank()) {
+                            _subscriptionError.value = msg
+                        }
+                    }
+                ).collect { _giftRecords.value = it }
+            }
         }
     }
 
@@ -4101,7 +4150,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         method: PaymentMethodInfo,
         transactionReference: String,
         payerPhone: String,
-        notes: String
+        notes: String,
+        onSuccess: (() -> Unit)? = null
     ) {
         if (_isSubmittingSubscription.value) return
         _isSubmittingSubscription.value = true
@@ -4117,6 +4167,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
                 res.onSuccess {
                     _statusMessage.value = "Payment reference submitted! Admin will verify it shortly."
+                    onSuccess?.invoke()
                 }.onFailure {
                     _statusMessage.value = it.message ?: "Unable to submit payment reference."
                 }
@@ -4131,7 +4182,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         method: PaymentMethodInfo,
         amountEtb: Double,
         transactionReference: String,
-        message: String
+        message: String,
+        onSuccess: (() -> Unit)? = null
     ) {
         if (_isSubmittingSubscription.value) return
         _isSubmittingSubscription.value = true
@@ -4146,6 +4198,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
                 res.onSuccess {
                     _statusMessage.value = "Thank you! Your gift reference was recorded."
+                    onSuccess?.invoke()
                 }.onFailure {
                     _statusMessage.value = it.message ?: "Unable to submit gift."
                 }

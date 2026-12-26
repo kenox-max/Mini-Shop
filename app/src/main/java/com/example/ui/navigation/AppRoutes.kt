@@ -23,7 +23,6 @@ sealed interface AppRoute {
     @Serializable data object ShiftsPromosHub : AppRoute
     @Serializable data object BusinessModulesSettings : AppRoute
     @Serializable data object EmployeesRoles : AppRoute
-    @Serializable data object AiAssistant : AppRoute
     @Serializable data object BiometricSettings : AppRoute
     @Serializable data object SyncStatus : AppRoute
     @Serializable data object OrganizationHub : AppRoute

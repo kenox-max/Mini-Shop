@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,11 +13,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -25,15 +28,18 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
@@ -74,8 +80,11 @@ fun SubscriptionScreen(
     submissions: List<PaymentSubmissionRecord>,
     gifts: List<GiftRecord>,
     isSubmitting: Boolean,
-    onSubmitPayment: (plan: SubscriptionPlan, method: PaymentMethodInfo, reference: String, phone: String, notes: String) -> Unit,
-    onSubmitGift: (senderName: String, method: PaymentMethodInfo, amountEtb: Double, reference: String, message: String) -> Unit,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+    onRefresh: () -> Unit = {},
+    onSubmitPayment: (plan: SubscriptionPlan, method: PaymentMethodInfo, reference: String, phone: String, notes: String, onSuccess: () -> Unit) -> Unit,
+    onSubmitGift: (senderName: String, method: PaymentMethodInfo, amountEtb: Double, reference: String, message: String, onSuccess: () -> Unit) -> Unit,
     onNotify: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -91,6 +100,11 @@ fun SubscriptionScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("sub_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onRefresh, modifier = Modifier.testTag("sub_refresh_button")) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
                 }
             )
@@ -119,7 +133,10 @@ fun SubscriptionScreen(
                     plans = plans,
                     paymentMethods = paymentMethods,
                     isSubmitting = isSubmitting,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
                     dateFmt = dateFmt,
+                    onRefresh = onRefresh,
                     onSubmitPayment = onSubmitPayment,
                     onNotify = onNotify
                 )
@@ -128,6 +145,9 @@ fun SubscriptionScreen(
                     defaultSender = ownerName.ifBlank { shopName },
                     paymentMethods = paymentMethods,
                     isSubmitting = isSubmitting,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    onRefresh = onRefresh,
                     onSubmitGift = onSubmitGift
                 )
             }
@@ -142,12 +162,16 @@ private fun PlansAndPayTab(
     plans: List<SubscriptionPlan>,
     paymentMethods: List<PaymentMethodInfo>,
     isSubmitting: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
     dateFmt: SimpleDateFormat,
-    onSubmitPayment: (SubscriptionPlan, PaymentMethodInfo, String, String, String) -> Unit,
+    onRefresh: () -> Unit,
+    onSubmitPayment: (SubscriptionPlan, PaymentMethodInfo, String, String, String, () -> Unit) -> Unit,
     onNotify: (String) -> Unit
 ) {
-    var selectedPlanId by remember(plans) { mutableStateOf(plans.firstOrNull()?.id.orEmpty()) }
-    var selectedMethodId by remember(paymentMethods) { mutableStateOf(paymentMethods.firstOrNull()?.id.orEmpty()) }
+    // Do NOT key remember() on plans/paymentMethods so live updates preserve the user's choice.
+    var selectedPlanId by remember { mutableStateOf("") }
+    var selectedMethodId by remember { mutableStateOf("") }
     var referenceText by remember { mutableStateOf("") }
     var phoneText by remember { mutableStateOf("") }
     var notesText by remember { mutableStateOf("") }
@@ -156,7 +180,9 @@ private fun PlansAndPayTab(
     val selectedMethod = paymentMethods.firstOrNull { it.id == selectedMethodId } ?: paymentMethods.firstOrNull()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -164,19 +190,60 @@ private fun PlansAndPayTab(
             CurrentStatusCard(subscription = subscription, dateFmt = dateFmt)
         }
 
+        if (!errorMessage.isNullOrBlank()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("sub_error_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        OutlinedButton(onClick = onRefresh, modifier = Modifier.testTag("sub_retry_button")) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Text("1. Choose a Plan", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         }
 
-        if (plans.isEmpty()) {
+        if (isLoading && plans.isEmpty()) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "Plans are loading or not yet published by the administrator. Connect to the internet to refresh.",
+                    Row(
                         modifier = Modifier.padding(16.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("Loading subscription plans...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        } else if (plans.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "No active subscription plans are available yet. Ensure plans are published in the Admin Portal and tap Retry.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(onClick = onRefresh) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
                 }
             }
         } else {
@@ -230,15 +297,34 @@ private fun PlansAndPayTab(
             Text("2. Transfer Manually (No Screenshot Needed)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         }
 
-        if (paymentMethods.isEmpty()) {
+        if (isLoading && paymentMethods.isEmpty()) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "Payment accounts are managed in the Admin Portal and will appear here when online.",
+                    Row(
                         modifier = Modifier.padding(16.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("Loading payment accounts...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        } else if (paymentMethods.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "No payment accounts are available yet. Payment accounts are configured in the Admin Portal.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(onClick = onRefresh) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
                 }
             }
         } else {
@@ -281,11 +367,17 @@ private fun PlansAndPayTab(
             }
         }
 
-        if (selectedPlan != null && selectedMethod != null) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("3. Submit Payment Reference", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        item {
+            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("3. Submit Payment Reference", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (selectedPlan == null || selectedMethod == null) {
+                        Text(
+                            "Select a subscription plan and payment method above (tap Retry if they haven't loaded yet) to submit your transaction reference.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
                         OutlinedTextField(
                             value = referenceText,
                             onValueChange = { referenceText = it },
@@ -311,13 +403,15 @@ private fun PlansAndPayTab(
                             label = { Text("Notes (optional)") },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        val canSubmit = !isSubmitting && referenceText.isNotBlank()
                         Button(
                             onClick = {
-                                onSubmitPayment(selectedPlan, selectedMethod, referenceText, phoneText, notesText)
-                                referenceText = ""
-                                notesText = ""
+                                onSubmitPayment(selectedPlan, selectedMethod, referenceText, phoneText, notesText) {
+                                    referenceText = ""
+                                    notesText = ""
+                                }
                             },
-                            enabled = !isSubmitting && referenceText.isNotBlank(),
+                            enabled = canSubmit,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("sub_submit_button")
@@ -325,6 +419,13 @@ private fun PlansAndPayTab(
                             Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(if (isSubmitting) "Submitting..." else "Submit Payment for Verification")
+                        }
+                        if (!isSubmitting && referenceText.isBlank()) {
+                            Text(
+                                "Enter your transaction reference above to enable submission.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -450,10 +551,13 @@ private fun GiftTab(
     defaultSender: String,
     paymentMethods: List<PaymentMethodInfo>,
     isSubmitting: Boolean,
-    onSubmitGift: (String, PaymentMethodInfo, Double, String, String) -> Unit
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefresh: () -> Unit,
+    onSubmitGift: (String, PaymentMethodInfo, Double, String, String, () -> Unit) -> Unit
 ) {
     var sender by remember(defaultSender) { mutableStateOf(defaultSender) }
-    var selectedMethodId by remember(paymentMethods) { mutableStateOf(paymentMethods.firstOrNull()?.id.orEmpty()) }
+    var selectedMethodId by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var referenceText by remember { mutableStateOf("") }
     var messageText by remember { mutableStateOf("") }
@@ -461,7 +565,9 @@ private fun GiftTab(
     val amountVal = amountText.trim().toDoubleOrNull() ?: 0.0
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -480,6 +586,24 @@ private fun GiftTab(
             }
         }
 
+        if (!errorMessage.isNullOrBlank()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                        OutlinedButton(onClick = onRefresh) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             OutlinedTextField(
                 value = sender,
@@ -490,9 +614,29 @@ private fun GiftTab(
             )
         }
 
-        if (paymentMethods.isNotEmpty()) {
+        if (isLoading && paymentMethods.isEmpty()) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Loading payment methods...", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        } else if (paymentMethods.isEmpty()) {
+            item {
+                OutlinedButton(onClick = onRefresh) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Load Payment Methods")
+                }
+            }
+        } else {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     paymentMethods.forEach { method ->
                         FilterChip(
                             selected = selectedMethod?.id == method.id,
@@ -539,20 +683,35 @@ private fun GiftTab(
         }
 
         item {
+            val canSubmitGift = !isSubmitting && selectedMethod != null && amountVal > 0.0 && referenceText.isNotBlank()
             Button(
                 onClick = {
                     val m = selectedMethod ?: return@Button
-                    onSubmitGift(sender, m, amountVal, referenceText, messageText)
-                    amountText = ""
-                    referenceText = ""
-                    messageText = ""
+                    onSubmitGift(sender, m, amountVal, referenceText, messageText) {
+                        amountText = ""
+                        referenceText = ""
+                        messageText = ""
+                    }
                 },
-                enabled = !isSubmitting && selectedMethod != null && amountVal > 0.0 && referenceText.isNotBlank(),
+                enabled = canSubmitGift,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("gift_submit_button")
             ) {
                 Text(if (isSubmitting) "Sending..." else "Record Gift")
+            }
+            if (!isSubmitting && !canSubmitGift) {
+                val hint = when {
+                    selectedMethod == null -> "Load and select a payment method above first."
+                    amountVal <= 0.0 -> "Enter a gift amount greater than 0."
+                    else -> "Enter your transaction reference above to submit."
+                }
+                Text(
+                    hint,
+                    modifier = Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

@@ -30,7 +30,6 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AttachMoney
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.core.ai.AiAssistantStrings
 import com.example.core.category.BusinessModuleId
 import com.example.core.category.LocalCategoryProfile
 import com.example.core.category.LocalEnabledModules
@@ -658,13 +656,6 @@ fun DashboardScreen(
                         locked = false,
                         onClick = onOpenCalculator,
                         modifier = Modifier.weight(1f).testTag("qa_calculator")
-                    )
-                    QuickActionTile(
-                        title = AiAssistantStrings.get(currentLanguage).screenTitle,
-                        icon = Icons.Default.AutoAwesome,
-                        locked = false,
-                        onClick = { onNavigate(AppRoute.AiAssistant) },
-                        modifier = Modifier.weight(1f).testTag("qa_ai_assistant")
                     )
                 }
             }

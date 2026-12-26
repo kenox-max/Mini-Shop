@@ -11,7 +11,6 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -193,8 +192,11 @@ class SubscriptionRepository(
             .apply()
     }
 
-    fun observeActivePlans(): Flow<List<SubscriptionPlan>> {
-        if (auth.currentUser == null) return flowOf(emptyList())
+    fun observeActivePlans(onError: ((String) -> Unit)? = null): Flow<List<SubscriptionPlan>> {
+        if (auth.currentUser == null) {
+            onError?.invoke("Please sign in with Google to load subscription plans.")
+            return flowOf(emptyList())
+        }
         return firestore.collection(COL_PLANS)
             .whereEqualTo("active", true)
             .snapshots()
@@ -205,12 +207,16 @@ class SubscriptionRepository(
             .catch { err ->
                 if (err is CancellationException && err.cause !is FirebaseFirestoreException) throw err
                 Log.w(TAG, "observeActivePlans failed: ${err.message}")
+                onError?.invoke(err.localizedMessage ?: "Unable to load subscription plans.")
                 emit(emptyList())
             }
     }
 
-    fun observeActivePaymentMethods(): Flow<List<PaymentMethodInfo>> {
-        if (auth.currentUser == null) return flowOf(emptyList())
+    fun observeActivePaymentMethods(onError: ((String) -> Unit)? = null): Flow<List<PaymentMethodInfo>> {
+        if (auth.currentUser == null) {
+            onError?.invoke("Please sign in with Google to load payment methods.")
+            return flowOf(emptyList())
+        }
         return firestore.collection(COL_METHODS)
             .whereEqualTo("active", true)
             .snapshots()
@@ -221,6 +227,7 @@ class SubscriptionRepository(
             .catch { err ->
                 if (err is CancellationException && err.cause !is FirebaseFirestoreException) throw err
                 Log.w(TAG, "observeActivePaymentMethods failed: ${err.message}")
+                onError?.invoke(err.localizedMessage ?: "Unable to load payment methods.")
                 emit(emptyList())
             }
     }
@@ -241,32 +248,46 @@ class SubscriptionRepository(
             }
     }
 
-    fun observeMySubmissions(userId: String): Flow<List<PaymentSubmissionRecord>> {
+    fun observeMySubmissions(
+        userId: String,
+        onError: ((String) -> Unit)? = null
+    ): Flow<List<PaymentSubmissionRecord>> {
         if (userId.isBlank()) return flowOf(emptyList())
+        // Avoid whereEqualTo + orderBy composite index requirement; sort client-side.
         return firestore.collection(COL_SUBMISSIONS)
             .whereEqualTo("userId", userId)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(30)
             .snapshots()
-            .map { snap -> snap.documents.mapNotNull { it.toSubmission() } }
+            .map { snap ->
+                snap.documents.mapNotNull { it.toSubmission() }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(30)
+            }
             .catch { err ->
                 if (err is CancellationException && err.cause !is FirebaseFirestoreException) throw err
                 Log.w(TAG, "observeMySubmissions failed: ${err.message}")
+                onError?.invoke(err.localizedMessage ?: "Unable to load payment history.")
                 emit(emptyList())
             }
     }
 
-    fun observeMyGifts(userId: String): Flow<List<GiftRecord>> {
+    fun observeMyGifts(
+        userId: String,
+        onError: ((String) -> Unit)? = null
+    ): Flow<List<GiftRecord>> {
         if (userId.isBlank()) return flowOf(emptyList())
+        // Avoid whereEqualTo + orderBy composite index requirement; sort client-side.
         return firestore.collection(COL_GIFTS)
             .whereEqualTo("userId", userId)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(30)
             .snapshots()
-            .map { snap -> snap.documents.mapNotNull { it.toGift() } }
+            .map { snap ->
+                snap.documents.mapNotNull { it.toGift() }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(30)
+            }
             .catch { err ->
                 if (err is CancellationException && err.cause !is FirebaseFirestoreException) throw err
                 Log.w(TAG, "observeMyGifts failed: ${err.message}")
+                onError?.invoke(err.localizedMessage ?: "Unable to load gift history.")
                 emit(emptyList())
             }
     }

@@ -1,6 +1,8 @@
 package com.example.core.ai
 
 import android.util.Log
+import com.example.core.security.APP_CHECK_LOG_TAG
+import com.example.core.security.AppCheckDiagnostics
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -195,7 +197,18 @@ class ProductTranslationService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI translation failed", e)
-            Result.failure(Exception(e.localizedMessage ?: "AI translation failed"))
+            val causeChain = AppCheckDiagnostics.sanitizeForLog(
+                AppCheckDiagnostics.collectCauseMessages(e)
+            )
+            Log.e(
+                APP_CHECK_LOG_TAG,
+                "AI failure source=ProductTranslation useLimitedUse=false class=${e.javaClass.name} message=${AppCheckDiagnostics.sanitizeForLog(e.message.orEmpty())} causes=$causeChain",
+                e
+            )
+            val probe = AppCheckDiagnostics.probeTokenStatus()
+            Log.e(APP_CHECK_LOG_TAG, "AppCheck probe (ProductTranslation): $probe")
+            val tag = AppCheckDiagnostics.safeDiagnosticTag(e)
+            Result.failure(Exception("$probe | $tag"))
         }
     }
 }
