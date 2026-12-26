@@ -139,6 +139,12 @@ const state = {
   subGifts: [],
   subRecords: [],
   subAlerts: [],
+  subHistory: [],
+  subSubmissionFilter: "ALL",
+  subDirectoryFilter: "ALL",
+  editingPlanId: null,
+  editingMethodId: null,
+  pendingSubAction: null,
   securityEvents: [],
   latestRelease: null,
   releaseHistory: [],
@@ -151,6 +157,8 @@ const state = {
   unsubThread: null,
   unsubSubSubmissions: null,
   unsubSubGifts: null,
+  unsubSubRecords: null,
+  unsubSubHistory: null,
   knownUserIds: new Set(),
   initialUsersLoaded: false,
   knownComplaintIds: new Set(),
@@ -261,8 +269,9 @@ async function loadAllData() {
       getDocs(query(collection(db, "security_events"), orderBy("createdAt", "desc"), limit(50))),
       getDoc(doc(db, "app_config", "latest_release")),
       getDocs(query(collection(db, "app_releases"), orderBy("createdAt", "desc"), limit(25))),
-      getDocs(query(collection(db, "subscriptions"), limit(100))),
-      getDocs(query(collection(db, "subscription_alerts"), orderBy("createdAt", "desc"), limit(100)))
+      getDocs(query(collection(db, "subscriptions"), limit(500))),
+      getDocs(query(collection(db, "subscription_alerts"), orderBy("createdAt", "desc"), limit(100))),
+      getDocs(query(collection(db, "subscription_history"), orderBy("createdAt", "desc"), limit(200)))
     ]);
 
     const val = (idx) => (results[idx]?.status === "fulfilled" ? results[idx].value : null);
@@ -326,6 +335,8 @@ async function loadAllData() {
     if (subRecSnap) state.subRecords = subRecSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const subAlertsSnap = val(16);
     if (subAlertsSnap) state.subAlerts = subAlertsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const subHistSnap = val(17);
+    if (subHistSnap) state.subHistory = subHistSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
     const firstRejected = results.find((r) => r.status === "rejected");
     if (firstRejected) {
@@ -347,6 +358,8 @@ function stopRealtimeListeners() {
   if (state.unsubThread) { state.unsubThread(); state.unsubThread = null; }
   if (state.unsubSubSubmissions) { state.unsubSubSubmissions(); state.unsubSubSubmissions = null; }
   if (state.unsubSubGifts) { state.unsubSubGifts(); state.unsubSubGifts = null; }
+  if (state.unsubSubRecords) { state.unsubSubRecords(); state.unsubSubRecords = null; }
+  if (state.unsubSubHistory) { state.unsubSubHistory(); state.unsubSubHistory = null; }
 }
 
 function startRealtimeListeners() {
@@ -434,6 +447,24 @@ function startRealtimeListeners() {
       renderSubscriptions();
     },
     (err) => console.warn("Gifts snapshot error:", err)
+  );
+
+  state.unsubSubRecords = onSnapshot(
+    query(collection(db, "subscriptions"), limit(500)),
+    (snap) => {
+      state.subRecords = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderSubscriptions();
+    },
+    (err) => console.warn("Subscriptions snapshot error:", err)
+  );
+
+  state.unsubSubHistory = onSnapshot(
+    query(collection(db, "subscription_history"), orderBy("createdAt", "desc"), limit(200)),
+    (snap) => {
+      state.subHistory = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderSubscriptions();
+    },
+    (err) => console.warn("Subscription history snapshot error:", err)
   );
 }
 
@@ -1408,10 +1439,170 @@ function renderReleaseManagement() {
 
 // ─── Phase 4: Subscriptions, Plans, Payment Methods & Gifts ───
 
+function deriveSubState(sub, nowMs = Date.now()) {
+  const raw = String(sub?.status || "NONE").toUpperCase();
+  if (raw === "SUSPENDED") return "SUSPENDED";
+  if (raw === "ACTIVE") {
+    if (sub?.isLifetime) return "LIFETIME";
+    const expMs = toMs(sub?.expiresAt);
+    if (expMs && expMs < nowMs) return "EXPIRED";
+    return "ACTIVE";
+  }
+  return raw === "EXPIRED" ? "EXPIRED" : "INACTIVE";
+}
+
+function subBadgeClass(derived) {
+  if (derived === "ACTIVE" || derived === "LIFETIME") return "badge-ok";
+  if (derived === "EXPIRED" || derived === "SUSPENDED") return "badge-danger";
+  return "badge-neutral";
+}
+
+function setPlanFormEditMode(plan = null) {
+  state.editingPlanId = plan ? plan.id : null;
+  const codeInput = el("plan-code-input");
+  const cancelBtn = el("plan-cancel-edit-btn");
+  const saveBtn = el("plan-save-btn");
+  if (!codeInput) return;
+  if (plan) {
+    codeInput.value = plan.code || plan.id;
+    codeInput.readOnly = true;
+    el("plan-name-input").value = plan.name || "";
+    el("plan-price-input").value = String(plan.priceEtb ?? "");
+    el("plan-lifetime-chk").checked = Boolean(plan.isLifetime);
+    el("plan-days-input").value = plan.isLifetime ? "0" : String(plan.durationDays ?? 30);
+    el("plan-days-input").disabled = Boolean(plan.isLifetime);
+    el("plan-desc-input").value = plan.description || "";
+    el("plan-active-chk").checked = Boolean(plan.active);
+    cancelBtn?.classList.remove("hidden");
+    if (saveBtn) saveBtn.textContent = "Update Plan";
+    el("plan-name-input").focus();
+  } else {
+    codeInput.readOnly = false;
+    el("sub-plan-form")?.reset();
+    el("plan-days-input").disabled = false;
+    el("plan-active-chk").checked = true;
+    cancelBtn?.classList.add("hidden");
+    if (saveBtn) saveBtn.textContent = "Save Plan";
+  }
+}
+
+function setMethodFormEditMode(method = null) {
+  state.editingMethodId = method ? method.id : null;
+  const idInput = el("method-id-input");
+  const cancelBtn = el("method-cancel-edit-btn");
+  const saveBtn = el("method-save-btn");
+  if (!idInput) return;
+  if (method) {
+    idInput.value = method.id || "";
+    idInput.readOnly = true;
+    el("method-name-input").value = method.name || "";
+    el("method-acct-input").value = method.accountNumber || "";
+    el("method-holder-input").value = method.accountHolder || "";
+    el("method-inst-input").value = method.instructions || "";
+    el("method-active-chk").checked = Boolean(method.active);
+    cancelBtn?.classList.remove("hidden");
+    if (saveBtn) saveBtn.textContent = "Update Method";
+    el("method-name-input").focus();
+  } else {
+    idInput.readOnly = false;
+    el("sub-method-form")?.reset();
+    el("method-active-chk").checked = true;
+    cancelBtn?.classList.add("hidden");
+    if (saveBtn) saveBtn.textContent = "Save Method";
+  }
+}
+
+function openSubActionModal({ mode, id, title, summaryHtml, reasonLabel, reasonPlaceholder, confirmText, confirmDanger = false, defaultReason = "" }) {
+  state.pendingSubAction = { mode, id };
+  el("sub-action-title").textContent = title;
+  el("sub-action-summary").innerHTML = summaryHtml;
+  el("sub-action-reason-label").textContent = reasonLabel;
+  const reasonEl = el("sub-action-reason");
+  reasonEl.placeholder = reasonPlaceholder;
+  reasonEl.value = defaultReason;
+  const btn = el("confirm-sub-action-btn");
+  btn.textContent = confirmText;
+  btn.className = `btn ${confirmDanger ? "btn-danger" : "btn-primary"}`;
+  el("sub-action-modal").classList.remove("hidden");
+  setTimeout(() => reasonEl.focus(), 50);
+}
+
+function closeSubActionModal() {
+  state.pendingSubAction = null;
+  el("sub-action-modal")?.classList.add("hidden");
+}
+
+function openGrantModal({ userId = "", sourceGiftId = "", defaultReason = "", title = "Grant or Extend Subscription" } = {}) {
+  const userSelect = el("grant-user-select");
+  const planSelect = el("grant-plan-select");
+  const options = [];
+  const seen = new Set();
+  state.users.forEach((u) => {
+    seen.add(u.id);
+    const label = `${u.shopName || u.ownerName || u.email || u.id}${u.email ? ` (${u.email})` : ""}`;
+    options.push(`<option value="${escapeHtml(u.id)}">${escapeHtml(label)}</option>`);
+  });
+  state.subRecords.forEach((s) => {
+    const uid = s.userId || s.id;
+    if (seen.has(uid)) return;
+    seen.add(uid);
+    options.push(`<option value="${escapeHtml(uid)}">${escapeHtml(s.shopName || s.userEmail || uid)}</option>`);
+  });
+  if (userId && !seen.has(userId)) {
+    options.unshift(`<option value="${escapeHtml(userId)}">${escapeHtml(userId)}</option>`);
+  }
+  userSelect.innerHTML = options.length
+    ? options.join("")
+    : `<option value="">No users found</option>`;
+  if (userId) userSelect.value = userId;
+
+  planSelect.innerHTML = `<option value="manual">-- Custom / Manual --</option>` +
+    state.subPlans.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.priceEtb)} ${escapeHtml(p.currency || "ETB")} · ${p.isLifetime ? "Lifetime" : `${escapeHtml(p.durationDays)}d`})</option>`).join("");
+
+  const firstPlan = state.subPlans[0];
+  if (firstPlan) {
+    planSelect.value = firstPlan.id;
+    el("grant-plan-name").value = firstPlan.name;
+    el("grant-lifetime-chk").checked = Boolean(firstPlan.isLifetime);
+    el("grant-days-input").value = firstPlan.isLifetime ? "0" : String(firstPlan.durationDays || 30);
+    el("grant-days-input").disabled = Boolean(firstPlan.isLifetime);
+  } else {
+    el("grant-plan-name").value = "Manual Grant";
+    el("grant-lifetime-chk").checked = false;
+    el("grant-days-input").value = "30";
+    el("grant-days-input").disabled = false;
+  }
+
+  el("sub-grant-title").textContent = title;
+  el("grant-source-gift-id").value = sourceGiftId;
+  el("grant-reason-input").value = defaultReason;
+  el("sub-grant-modal").classList.remove("hidden");
+}
+
+function closeGrantModal() {
+  el("sub-grant-modal")?.classList.add("hidden");
+}
+
 function renderSubscriptions() {
   const nowMs = Date.now();
   const dueRows = [];
   const seenUserIds = new Set();
+
+  // KPI counters
+  let activeCount = 0;
+  let lifetimeCount = 0;
+  let inactiveCount = 0;
+  state.subRecords.forEach((sub) => {
+    const d = deriveSubState(sub, nowMs);
+    if (d === "LIFETIME") { activeCount += 1; lifetimeCount += 1; }
+    else if (d === "ACTIVE") activeCount += 1;
+    else if (d === "EXPIRED" || d === "SUSPENDED") inactiveCount += 1;
+  });
+  const pendingSubsCount = state.subSubmissions.filter((s) => s.status === "PENDING").length;
+  if (el("sub-kpi-active")) el("sub-kpi-active").textContent = String(activeCount);
+  if (el("sub-kpi-lifetime")) el("sub-kpi-lifetime").textContent = String(lifetimeCount);
+  if (el("sub-kpi-inactive")) el("sub-kpi-inactive").textContent = String(inactiveCount);
+  if (el("sub-kpi-pending")) el("sub-kpi-pending").textContent = String(pendingSubsCount);
 
   // Live check across active subscriptions (catches Monthly <=7d and Yearly <=14d even if offline)
   state.subRecords.forEach((sub) => {
@@ -1475,7 +1666,7 @@ function renderSubscriptions() {
           <td>${escapeHtml(row.planName)}</td>
           <td>${escapeHtml(row.expMs ? fmtDateTime(row.expMs) : "-")}</td>
           <td>
-            <span class="badge ${row.isExpired ? "badge-err" : "badge-warn"}">
+            <span class="badge ${row.isExpired ? "badge-danger" : "badge-warn"}">
               ${row.isExpired ? "Expired" : `${Math.max(0, row.daysLeft)}d left`}
             </span>
           </td>
@@ -1500,58 +1691,181 @@ function renderSubscriptions() {
     });
   }
 
-  const pendingCount = state.subSubmissions.filter((s) => s.status === "PENDING").length + dueRows.length;
+  const navTotalBadge = pendingSubsCount + dueRows.length;
   const badge = el("nav-subs-badge");
   if (badge) {
-    badge.textContent = String(pendingCount);
-    badge.classList.toggle("hidden", pendingCount === 0);
+    badge.textContent = String(navTotalBadge);
+    badge.classList.toggle("hidden", navTotalBadge === 0);
   }
+
+  // Submissions table with status filter
+  document.querySelectorAll("#sub-submissions-filters [data-sub-filter]").forEach((btn) => {
+    const active = btn.dataset.subFilter === state.subSubmissionFilter;
+    btn.className = `btn ${active ? "btn-primary" : "btn-outline"} btn-sm`;
+  });
+  const filteredSubs = state.subSubmissionFilter === "ALL"
+    ? state.subSubmissions
+    : state.subSubmissions.filter((s) => s.status === state.subSubmissionFilter);
 
   const subTbody = el("sub-submissions-tbody");
   if (subTbody) {
-    subTbody.innerHTML = state.subSubmissions.length
-      ? state.subSubmissions.map((s) => `
+    subTbody.innerHTML = filteredSubs.length
+      ? filteredSubs.map((s) => {
+        const statusCls = s.status === "APPROVED" ? "badge-ok" : s.status === "REJECTED" ? "badge-danger" : "badge-warn";
+        const senderOwner = s.payerAccountName ? `<div><strong>${escapeHtml(s.payerAccountName)}</strong></div>` : "";
+        const senderAcct = s.payerPhone ? `<div class="mono small">From: ${escapeHtml(s.payerPhone)}</div>` : "";
+        const refLine = s.transactionReference ? `<div class="mono small">Ref: ${escapeHtml(s.transactionReference)}</div>` : "";
+        const noteLine = s.notes ? `<div class="muted small">${escapeHtml(s.notes)}</div>` : "";
+        const reviewLine = s.status !== "PENDING"
+          ? `<div>${escapeHtml(s.adminNote || "Reviewed")}</div><div class="muted small">${escapeHtml(s.reviewedBy || "")}${s.reviewedAt ? ` · ${escapeHtml(fmtDateTime(s.reviewedAt))}` : ""}</div>`
+          : `<span class="muted small">Awaiting review</span>`;
+        return `
         <tr>
-          <td>${escapeHtml(fmtDateTime(s.createdAt))}</td>
+          <td class="small">${escapeHtml(fmtDateTime(s.createdAt))}</td>
           <td><strong>${escapeHtml(s.shopName || "-")}</strong><div class="muted small">${escapeHtml(s.userEmail || s.userId || "")}</div></td>
-          <td>${escapeHtml(s.planName || "-")}</td>
-          <td>${escapeHtml(s.methodName || "-")}<div class="mono small">${escapeHtml(s.transactionReference || "")}</div></td>
-          <td><strong>${escapeHtml(s.amountEtb)} ${escapeHtml(s.currency || "ETB")}</strong></td>
-          <td><span class="badge ${s.status === "APPROVED" ? "badge-ok" : s.status === "REJECTED" ? "badge-err" : "badge-warn"}">${escapeHtml(s.status)}</span></td>
+          <td><div><strong>${escapeHtml(s.planName || "-")}</strong></div><div class="small">${escapeHtml(s.amountEtb)} ${escapeHtml(s.currency || "ETB")}</div></td>
+          <td><div class="small muted">${escapeHtml(s.methodName || "-")}</div>${senderOwner}${senderAcct}${refLine}${noteLine}</td>
+          <td><span class="badge ${statusCls}">${escapeHtml(s.status)}</span></td>
+          <td class="small">${reviewLine}</td>
           <td>
             ${s.status === "PENDING" ? `
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary btn-sm" data-approve-sub="${escapeHtml(s.id)}">Approve</button>
-                <button type="button" class="btn btn-outline btn-sm" data-reject-sub="${escapeHtml(s.id)}">Reject</button>
+                <button type="button" class="btn btn-danger btn-sm" data-reject-sub="${escapeHtml(s.id)}">Reject</button>
               </div>
-            ` : `<span class="muted small">${escapeHtml(s.adminNote || "Reviewed")}</span>`}
+            ` : `<span class="muted small">Closed</span>`}
           </td>
-        </tr>
-      `).join("")
-      : `<tr><td colspan="7" class="muted">No payment submissions yet.</td></tr>`;
+        </tr>`;
+      }).join("")
+      : `<tr><td colspan="7" class="muted">No payment submissions match this filter.</td></tr>`;
 
     subTbody.querySelectorAll("[data-approve-sub]").forEach((btn) => {
-      btn.addEventListener("click", () => approvePaymentSubmission(btn.dataset.approveSub));
+      btn.addEventListener("click", () => {
+        const sub = state.subSubmissions.find((x) => x.id === btn.dataset.approveSub);
+        if (!sub) return;
+        openSubActionModal({
+          mode: "APPROVE",
+          id: sub.id,
+          title: "Approve Payment Submission",
+          summaryHtml: `Activate <strong>${escapeHtml(sub.planName)}</strong> (${escapeHtml(sub.amountEtb)} ${escapeHtml(sub.currency || "ETB")}) for <strong>${escapeHtml(sub.shopName || sub.userEmail || sub.userId)}</strong>.<br>Sender: <strong>${escapeHtml(sub.payerAccountName || "-")}</strong> · ${escapeHtml(sub.payerPhone || sub.transactionReference || "-")}`,
+          reasonLabel: "Approval Note (optional)",
+          reasonPlaceholder: "Verified transfer received...",
+          confirmText: "Approve & Activate",
+          defaultReason: "Verified and approved by administrator"
+        });
+      });
     });
     subTbody.querySelectorAll("[data-reject-sub]").forEach((btn) => {
-      btn.addEventListener("click", () => rejectPaymentSubmission(btn.dataset.rejectSub));
+      btn.addEventListener("click", () => {
+        const sub = state.subSubmissions.find((x) => x.id === btn.dataset.rejectSub);
+        if (!sub) return;
+        openSubActionModal({
+          mode: "REJECT",
+          id: sub.id,
+          title: "Reject Payment Submission",
+          summaryHtml: `Reject <strong>${escapeHtml(sub.planName)}</strong> submission from <strong>${escapeHtml(sub.shopName || sub.userEmail || sub.userId)}</strong>. Their subscription status will remain unchanged and they will see your reason.`,
+          reasonLabel: "Rejection Reason (required) *",
+          reasonPlaceholder: "Explain why this payment could not be verified...",
+          confirmText: "Reject Payment",
+          confirmDanger: true
+        });
+      });
     });
   }
 
+  // All Subscriptions Directory
+  document.querySelectorAll("#sub-directory-filters [data-dir-filter]").forEach((btn) => {
+    const active = btn.dataset.dirFilter === state.subDirectoryFilter;
+    btn.className = `btn ${active ? "btn-primary" : "btn-outline"} btn-sm`;
+  });
+  const enrichedRecords = state.subRecords.map((r) => {
+    const uid = r.userId || r.id;
+    const u = state.users.find((x) => x.id === uid);
+    return {
+      ...r,
+      uid,
+      displayName: r.shopName || u?.shopName || u?.ownerName || r.userEmail || u?.email || uid,
+      displayEmail: r.userEmail || u?.email || "",
+      derivedStatus: deriveSubState(r, nowMs)
+    };
+  }).sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+
+  const filteredRecords = state.subDirectoryFilter === "ALL"
+    ? enrichedRecords
+    : enrichedRecords.filter((r) => r.derivedStatus === state.subDirectoryFilter);
+
+  const dirTbody = el("sub-directory-tbody");
+  if (dirTbody) {
+    dirTbody.innerHTML = filteredRecords.length
+      ? filteredRecords.map((r) => `
+        <tr>
+          <td><strong>${escapeHtml(r.displayName)}</strong><div class="muted small">${escapeHtml(r.displayEmail || r.uid)}</div></td>
+          <td>${escapeHtml(r.planName || "-")}</td>
+          <td class="small">${escapeHtml(r.startedAt ? fmtDate(r.startedAt) : "-")}</td>
+          <td class="small">${r.isLifetime ? "Never (Lifetime)" : escapeHtml(r.expiresAt ? fmtDate(r.expiresAt) : "-")}</td>
+          <td><span class="badge ${subBadgeClass(r.derivedStatus)}">${escapeHtml(r.derivedStatus)}</span>${r.suspendReason && r.derivedStatus === "SUSPENDED" ? `<div class="muted small">${escapeHtml(r.suspendReason)}</div>` : ""}</td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" data-extend-uid="${escapeHtml(r.uid)}">${r.derivedStatus === "SUSPENDED" ? "Reactivate" : "Extend"}</button>
+              ${r.derivedStatus !== "SUSPENDED" ? `<button type="button" class="btn btn-danger btn-sm" data-suspend-uid="${escapeHtml(r.uid)}">Suspend</button>` : ""}
+            </div>
+          </td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="6" class="muted">No subscriptions match this filter.</td></tr>`;
+
+    dirTbody.querySelectorAll("[data-extend-uid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openGrantModal({
+          userId: btn.dataset.extendUid,
+          title: "Extend / Reactivate Subscription"
+        });
+      });
+    });
+    dirTbody.querySelectorAll("[data-suspend-uid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rec = enrichedRecords.find((x) => x.uid === btn.dataset.suspendUid);
+        if (!rec) return;
+        openSubActionModal({
+          mode: "SUSPEND",
+          id: rec.uid,
+          title: "Suspend Subscription",
+          summaryHtml: `Suspend <strong>${escapeHtml(rec.planName || "subscription")}</strong> for <strong>${escapeHtml(rec.displayName)}</strong>. The user will be notified with your reason.`,
+          reasonLabel: "Suspension Reason (required) *",
+          reasonPlaceholder: "Reason for suspending this subscription...",
+          confirmText: "Suspend Subscription",
+          confirmDanger: true
+        });
+      });
+    });
+  }
+
+  // Subscription Plans
   const plansTbody = el("sub-plans-tbody");
   if (plansTbody) {
     plansTbody.innerHTML = state.subPlans.length
       ? state.subPlans.map((p) => `
         <tr>
-          <td><strong>${escapeHtml(p.name)}</strong><div class="muted small mono">${escapeHtml(p.code)}</div></td>
+          <td><strong>${escapeHtml(p.name)}</strong><div class="muted small mono">${escapeHtml(p.code || p.id)}</div>${p.description ? `<div class="muted small">${escapeHtml(p.description)}</div>` : ""}</td>
           <td>${escapeHtml(p.priceEtb)} ${escapeHtml(p.currency || "ETB")}</td>
           <td>${p.isLifetime ? "Lifetime" : `${escapeHtml(p.durationDays)}d`}</td>
           <td><span class="badge ${p.active ? "badge-ok" : "badge-neutral"}">${p.active ? "Active" : "Hidden"}</span></td>
-          <td><button type="button" class="btn btn-outline btn-sm" data-toggle-plan="${escapeHtml(p.id)}">${p.active ? "Hide" : "Show"}</button></td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" data-edit-plan="${escapeHtml(p.id)}">Edit</button>
+              <button type="button" class="btn btn-outline btn-sm" data-toggle-plan="${escapeHtml(p.id)}">${p.active ? "Hide" : "Show"}</button>
+            </div>
+          </td>
         </tr>
       `).join("")
       : `<tr><td colspan="5" class="muted">No plans yet. Click Seed Defaults to create Monthly/Yearly/Lifetime.</td></tr>`;
 
+    plansTbody.querySelectorAll("[data-edit-plan]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const plan = state.subPlans.find((x) => x.id === btn.dataset.editPlan);
+        if (plan) setPlanFormEditMode(plan);
+      });
+    });
     plansTbody.querySelectorAll("[data-toggle-plan]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const plan = state.subPlans.find((x) => x.id === btn.dataset.togglePlan);
@@ -1564,20 +1878,32 @@ function renderSubscriptions() {
     });
   }
 
+  // Payment Methods
   const methodsTbody = el("sub-methods-tbody");
   if (methodsTbody) {
     methodsTbody.innerHTML = state.subMethods.length
       ? state.subMethods.map((m) => `
         <tr>
-          <td><strong>${escapeHtml(m.name)}</strong></td>
+          <td><strong>${escapeHtml(m.name)}</strong>${m.instructions ? `<div class="muted small">${escapeHtml(m.instructions)}</div>` : ""}</td>
           <td class="mono">${escapeHtml(m.accountNumber)}</td>
           <td>${escapeHtml(m.accountHolder)}</td>
           <td><span class="badge ${m.active ? "badge-ok" : "badge-neutral"}">${m.active ? "Active" : "Hidden"}</span></td>
-          <td><button type="button" class="btn btn-outline btn-sm" data-toggle-method="${escapeHtml(m.id)}">${m.active ? "Hide" : "Show"}</button></td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" data-edit-method="${escapeHtml(m.id)}">Edit</button>
+              <button type="button" class="btn btn-outline btn-sm" data-toggle-method="${escapeHtml(m.id)}">${m.active ? "Hide" : "Show"}</button>
+            </div>
+          </td>
         </tr>
       `).join("")
       : `<tr><td colspan="5" class="muted">No payment methods yet. Click Seed Defaults for CBE &amp; Telebirr.</td></tr>`;
 
+    methodsTbody.querySelectorAll("[data-edit-method]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const method = state.subMethods.find((x) => x.id === btn.dataset.editMethod);
+        if (method) setMethodFormEditMode(method);
+      });
+    });
     methodsTbody.querySelectorAll("[data-toggle-method]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const method = state.subMethods.find((x) => x.id === btn.dataset.toggleMethod);
@@ -1590,21 +1916,23 @@ function renderSubscriptions() {
     });
   }
 
+  // Separate Voluntary Gifts
   const giftsTbody = el("sub-gifts-tbody");
   if (giftsTbody) {
     giftsTbody.innerHTML = state.subGifts.length
       ? state.subGifts.map((g) => `
         <tr>
-          <td>${escapeHtml(fmtDateTime(g.createdAt))}</td>
+          <td class="small">${escapeHtml(fmtDateTime(g.createdAt))}</td>
           <td><strong>${escapeHtml(g.senderName || "-")}</strong><div class="muted small">${escapeHtml(g.userEmail || "")}</div></td>
           <td>${escapeHtml(g.methodName || "-")}<div class="mono small">${escapeHtml(g.transactionReference || "")}</div></td>
           <td><strong>${escapeHtml(g.amountEtb)} ${escapeHtml(g.currency || "ETB")}</strong></td>
-          <td>${escapeHtml(g.message || "-")}</td>
+          <td class="small">${escapeHtml(g.message || "-")}</td>
           <td><span class="badge ${g.status === "THANKED" || g.status === "RECEIVED" ? "badge-ok" : "badge-warn"}">${escapeHtml(g.status)}</span></td>
           <td>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${g.status === "PENDING" ? `<button type="button" class="btn btn-primary btn-sm" data-gift-status="${escapeHtml(g.id)}" data-status="RECEIVED">Received</button>` : ""}
               ${g.status !== "THANKED" ? `<button type="button" class="btn btn-outline btn-sm" data-gift-status="${escapeHtml(g.id)}" data-status="THANKED">Thanked</button>` : ""}
+              ${g.userId ? `<button type="button" class="btn btn-outline btn-sm" data-gift-grant="${escapeHtml(g.id)}">Apply Entitlement</button>` : ""}
             </div>
           </td>
         </tr>
@@ -1621,12 +1949,41 @@ function renderSubscriptions() {
         await loadAllData();
       });
     });
+    giftsTbody.querySelectorAll("[data-gift-grant]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const gift = state.subGifts.find((x) => x.id === btn.dataset.giftGrant);
+        if (!gift) return;
+        openGrantModal({
+          userId: gift.userId,
+          sourceGiftId: gift.id,
+          title: "Apply Explicit Gift Entitlement",
+          defaultReason: `Explicit admin entitlement linked to gift ${gift.id} (${gift.amountEtb} ${gift.currency || "ETB"})`
+        });
+      });
+    });
+  }
+
+  // Subscription History
+  const histTbody = el("sub-history-tbody");
+  if (histTbody) {
+    histTbody.innerHTML = state.subHistory.length
+      ? state.subHistory.map((h) => `
+        <tr>
+          <td class="small">${escapeHtml(fmtDateTime(h.createdAt))}</td>
+          <td><strong>${escapeHtml(h.shopName || h.userEmail || h.userId)}</strong><div class="muted small">${escapeHtml(h.userEmail || "")}</div></td>
+          <td><span class="badge badge-neutral">${escapeHtml(h.eventType || "-")}</span></td>
+          <td>${escapeHtml(h.planName || "-")}${h.isLifetime ? " (Lifetime)" : ""}</td>
+          <td class="small">${escapeHtml(h.previousStatus || "-")} &rarr; <strong>${escapeHtml(h.newStatus || "-")}</strong></td>
+          <td class="small"><div>${escapeHtml(h.reason || "-")}</div><div class="muted">${escapeHtml(h.adminEmail || "")}</div></td>
+        </tr>
+      `).join("")
+      : `<tr><td colspan="6" class="muted">No subscription history events recorded yet.</td></tr>`;
   }
 }
 
-async function approvePaymentSubmission(submissionId) {
-  if (!confirm("Approve this payment submission and activate/extend the user's subscription?")) return;
+async function approvePaymentSubmission(submissionId, adminNote = "Approved by administrator") {
   try {
+    const adminEmail = state.user?.email || BOOTSTRAP_ADMIN_EMAIL;
     const subRef = doc(db, "payment_submissions", submissionId);
     await runTransaction(db, async (tx) => {
       const subSnap = await tx.get(subRef);
@@ -1636,69 +1993,312 @@ async function approvePaymentSubmission(submissionId) {
 
       const userSubRef = doc(db, "subscriptions", sub.userId);
       const curSnap = await tx.get(userSubRef);
+      const cur = curSnap.exists() ? curSnap.data() : null;
       const nowMs = Date.now();
+      const prevStatus = cur?.status || "NONE";
+      const existingIsLifetime = Boolean(cur?.isLifetime && cur?.status === "ACTIVE");
+      const newIsLifetime = Boolean(sub.isLifetime) || existingIsLifetime;
+      const existingExpMs = cur ? toMs(cur.expiresAt) : 0;
+      const keepStarted = prevStatus === "ACTIVE" && cur?.startedAt && (existingIsLifetime || existingExpMs > nowMs);
+      const newStartedAt = keepStarted ? cur.startedAt : Timestamp.fromMillis(nowMs);
+
       let newExpiresAt = null;
-      if (!sub.isLifetime) {
-        const existingMs = curSnap.exists() ? toMs(curSnap.data().expiresAt) : 0;
-        const baseMs = existingMs > nowMs ? existingMs : nowMs;
-        newExpiresAt = Timestamp.fromMillis(baseMs + Number(sub.durationDays || 30) * 86400000);
+      if (!newIsLifetime) {
+        const baseMs = existingExpMs > nowMs ? existingExpMs : nowMs;
+        newExpiresAt = Timestamp.fromMillis(baseMs + Math.max(1, Number(sub.durationDays || 30)) * 86400000);
       }
+
+      const targetPlanId = existingIsLifetime && !sub.isLifetime ? (cur.planId || sub.planId) : sub.planId;
+      const targetPlanName = existingIsLifetime && !sub.isLifetime ? (cur.planName || sub.planName) : sub.planName;
+
       tx.set(userSubRef, {
         userId: sub.userId,
-        planId: sub.planId,
-        planName: sub.planName,
-        isLifetime: Boolean(sub.isLifetime),
+        userEmail: sub.userEmail || cur?.userEmail || "",
+        shopName: sub.shopName || cur?.shopName || "",
+        planId: targetPlanId,
+        planName: targetPlanName,
+        isLifetime: newIsLifetime,
         status: "ACTIVE",
+        startedAt: newStartedAt,
         expiresAt: newExpiresAt,
+        suspendReason: "",
         lastApprovedSubmissionId: submissionId,
-        approvedBy: state.user?.email || BOOTSTRAP_ADMIN_EMAIL,
+        approvedBy: adminEmail,
         updatedAt: serverTimestamp()
       }, { merge: true });
+
       tx.update(subRef, {
         status: "APPROVED",
-        adminNote: "Approved by administrator",
-        reviewedBy: state.user?.email || BOOTSTRAP_ADMIN_EMAIL,
+        adminNote: String(adminNote || "Approved by administrator").trim().slice(0, 400),
+        reviewedBy: adminEmail,
         reviewedAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
+
+      tx.set(doc(db, "subscription_history", `hist_ok_${submissionId}`), {
+        userId: sub.userId,
+        userEmail: sub.userEmail || "",
+        shopName: sub.shopName || "",
+        eventType: "PAYMENT_APPROVED",
+        planId: targetPlanId || "",
+        planName: targetPlanName || "",
+        isLifetime: newIsLifetime,
+        durationDays: Number(sub.durationDays || 0),
+        submissionId,
+        sourceGiftId: "",
+        previousStatus: prevStatus,
+        newStatus: "ACTIVE",
+        startedAt: newStartedAt,
+        expiresAt: newExpiresAt,
+        reason: String(adminNote || "Approved by administrator").trim().slice(0, 400),
+        adminEmail,
+        createdAt: serverTimestamp()
+      });
+
+      const expLabel = newIsLifetime
+        ? "Lifetime access (never expires)."
+        : `Valid until ${fmtDate(newExpiresAt)}.`;
+      tx.set(doc(db, "user_notifications", `notif_ok_${submissionId}`), {
+        userId: sub.userId,
+        type: "SUBSCRIPTION_APPROVED",
+        title: "Payment Approved",
+        message: `Your ${targetPlanName} payment was verified. ${expLabel}`,
+        relatedId: submissionId,
+        read: false,
+        createdAt: serverTimestamp()
+      });
     });
     await writeAuditLog("SUBSCRIPTION_APPROVED", submissionId, `Atomically approved submission ${submissionId}`);
-    showToast("Subscription activated!");
+    showToast("Subscription activated and user notified!");
     await loadAllData();
   } catch (err) {
     showToast(`Approval failed: ${err.message}`);
   }
 }
 
-async function rejectPaymentSubmission(submissionId) {
-  const reason = prompt("Enter reason for rejecting this payment submission:");
-  if (!reason || !reason.trim()) return;
+async function rejectPaymentSubmission(submissionId, reason) {
+  const cleanReason = String(reason || "").trim().slice(0, 400);
+  if (!cleanReason) {
+    showToast("A rejection reason is required.");
+    return;
+  }
   try {
+    const adminEmail = state.user?.email || BOOTSTRAP_ADMIN_EMAIL;
     const subRef = doc(db, "payment_submissions", submissionId);
     await runTransaction(db, async (tx) => {
       const subSnap = await tx.get(subRef);
       if (!subSnap.exists()) throw new Error("Submission not found.");
-      if (subSnap.data().status !== "PENDING") throw new Error("Already processed.");
+      const sub = subSnap.data();
+      if (sub.status !== "PENDING") throw new Error("Already processed.");
+
+      const userSubSnap = await tx.get(doc(db, "subscriptions", sub.userId));
+      const prevStatus = userSubSnap.exists() ? (userSubSnap.data().status || "NONE") : "NONE";
+
       tx.update(subRef, {
         status: "REJECTED",
-        adminNote: reason.trim().slice(0, 400),
-        reviewedBy: state.user?.email || BOOTSTRAP_ADMIN_EMAIL,
+        adminNote: cleanReason,
+        reviewedBy: adminEmail,
         reviewedAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
+
+      tx.set(doc(db, "subscription_history", `hist_rej_${submissionId}`), {
+        userId: sub.userId,
+        userEmail: sub.userEmail || "",
+        shopName: sub.shopName || "",
+        eventType: "PAYMENT_REJECTED",
+        planId: sub.planId || "",
+        planName: sub.planName || "",
+        isLifetime: Boolean(sub.isLifetime),
+        durationDays: Number(sub.durationDays || 0),
+        submissionId,
+        sourceGiftId: "",
+        previousStatus: prevStatus,
+        newStatus: prevStatus,
+        startedAt: null,
+        expiresAt: null,
+        reason: cleanReason,
+        adminEmail,
+        createdAt: serverTimestamp()
+      });
+
+      tx.set(doc(db, "user_notifications", `notif_rej_${submissionId}`), {
+        userId: sub.userId,
+        type: "SUBSCRIPTION_REJECTED",
+        title: "Payment Rejected",
+        message: `Your ${sub.planName || "subscription"} submission was rejected: ${cleanReason}`,
+        relatedId: submissionId,
+        read: false,
+        createdAt: serverTimestamp()
+      });
     });
-    await writeAuditLog("SUBSCRIPTION_REJECTED", submissionId, reason.trim());
-    showToast("Payment submission rejected.");
+    await writeAuditLog("SUBSCRIPTION_REJECTED", submissionId, cleanReason);
+    showToast("Payment rejected and user notified.");
     await loadAllData();
   } catch (err) {
     showToast(`Rejection failed: ${err.message}`);
   }
 }
 
+async function suspendSubscriptionRecord(userId, reason) {
+  const cleanReason = String(reason || "").trim().slice(0, 400);
+  if (!cleanReason) {
+    showToast("A suspension reason is required.");
+    return;
+  }
+  try {
+    const adminEmail = state.user?.email || BOOTSTRAP_ADMIN_EMAIL;
+    const eventId = `${userId}_${Date.now()}`;
+    const userSubRef = doc(db, "subscriptions", userId);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userSubRef);
+      if (!snap.exists()) throw new Error("Subscription not found.");
+      const cur = snap.data();
+      const prevStatus = cur.status || "NONE";
+
+      tx.update(userSubRef, {
+        status: "SUSPENDED",
+        suspendReason: cleanReason,
+        suspendedBy: adminEmail,
+        suspendedAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      tx.set(doc(db, "subscription_history", `hist_susp_${eventId}`), {
+        userId,
+        userEmail: cur.userEmail || "",
+        shopName: cur.shopName || "",
+        eventType: "SUBSCRIPTION_SUSPENDED",
+        planId: cur.planId || "",
+        planName: cur.planName || "",
+        isLifetime: Boolean(cur.isLifetime),
+        durationDays: 0,
+        submissionId: "",
+        sourceGiftId: "",
+        previousStatus: prevStatus,
+        newStatus: "SUSPENDED",
+        startedAt: cur.startedAt || null,
+        expiresAt: cur.expiresAt || null,
+        reason: cleanReason,
+        adminEmail,
+        createdAt: serverTimestamp()
+      });
+
+      tx.set(doc(db, "user_notifications", `notif_susp_${eventId}`), {
+        userId,
+        type: "SUBSCRIPTION_SUSPENDED",
+        title: "Subscription Suspended",
+        message: `Your ${cur.planName || "subscription"} has been suspended: ${cleanReason}`,
+        relatedId: userId,
+        read: false,
+        createdAt: serverTimestamp()
+      });
+    });
+    await writeAuditLog("SUBSCRIPTION_SUSPENDED", userId, cleanReason);
+    showToast("Subscription suspended and user notified.");
+    await loadAllData();
+  } catch (err) {
+    showToast(`Suspend failed: ${err.message}`);
+  }
+}
+
+async function grantOrExtendSubscriptionRecord({ userId, planId, planName, isLifetime, durationDays, reason, sourceGiftId }) {
+  const cleanReason = String(reason || "").trim().slice(0, 400);
+  if (!userId || !planName || !cleanReason) {
+    showToast("User, plan name, and reason are required.");
+    return;
+  }
+  try {
+    const adminEmail = state.user?.email || BOOTSTRAP_ADMIN_EMAIL;
+    const u = state.users.find((x) => x.id === userId);
+    const eventId = `${userId}_${Date.now()}`;
+    const userSubRef = doc(db, "subscriptions", userId);
+
+    await runTransaction(db, async (tx) => {
+      const curSnap = await tx.get(userSubRef);
+      const cur = curSnap.exists() ? curSnap.data() : null;
+      const prevStatus = cur?.status || "NONE";
+      const nowMs = Date.now();
+      const existingExpMs = cur ? toMs(cur.expiresAt) : 0;
+      const keepStarted = prevStatus === "ACTIVE" && cur?.startedAt && (cur?.isLifetime || existingExpMs > nowMs);
+      const newStartedAt = keepStarted ? cur.startedAt : Timestamp.fromMillis(nowMs);
+      const newIsLifetime = Boolean(isLifetime) || Boolean(cur?.isLifetime && prevStatus === "ACTIVE");
+
+      let newExpiresAt = null;
+      if (!newIsLifetime) {
+        const baseMs = existingExpMs > nowMs ? existingExpMs : nowMs;
+        newExpiresAt = Timestamp.fromMillis(baseMs + Math.max(1, Number(durationDays || 30)) * 86400000);
+      }
+
+      const eventType = sourceGiftId
+        ? "GIFT_ENTITLEMENT"
+        : prevStatus === "SUSPENDED"
+          ? "SUBSCRIPTION_REACTIVATED"
+          : curSnap.exists() && prevStatus === "ACTIVE"
+            ? "SUBSCRIPTION_EXTENDED"
+            : "MANUAL_GRANT";
+
+      tx.set(userSubRef, {
+        userId,
+        userEmail: u?.email || cur?.userEmail || "",
+        shopName: u?.shopName || cur?.shopName || "",
+        planId: planId || "manual",
+        planName,
+        isLifetime: newIsLifetime,
+        status: "ACTIVE",
+        startedAt: newStartedAt,
+        expiresAt: newExpiresAt,
+        suspendReason: "",
+        approvedBy: adminEmail,
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+
+      tx.set(doc(db, "subscription_history", `hist_grant_${eventId}`), {
+        userId,
+        userEmail: u?.email || cur?.userEmail || "",
+        shopName: u?.shopName || cur?.shopName || "",
+        eventType,
+        planId: planId || "manual",
+        planName,
+        isLifetime: newIsLifetime,
+        durationDays: newIsLifetime ? 0 : Math.max(1, Number(durationDays || 30)),
+        submissionId: "",
+        sourceGiftId: sourceGiftId || "",
+        previousStatus: prevStatus,
+        newStatus: "ACTIVE",
+        startedAt: newStartedAt,
+        expiresAt: newExpiresAt,
+        reason: cleanReason,
+        adminEmail,
+        createdAt: serverTimestamp()
+      });
+
+      const expLabel = newIsLifetime
+        ? "Lifetime access (never expires)."
+        : `Valid until ${fmtDate(newExpiresAt)}.`;
+      tx.set(doc(db, "user_notifications", `notif_grant_${eventId}`), {
+        userId,
+        type: eventType,
+        title: prevStatus === "SUSPENDED" ? "Subscription Reactivated" : "Subscription Updated",
+        message: `${planName} is now active. ${expLabel} Note: ${cleanReason}`,
+        relatedId: sourceGiftId || userId,
+        read: false,
+        createdAt: serverTimestamp()
+      });
+    });
+    await writeAuditLog("SUBSCRIPTION_GRANTED", userId, `${planName} (${isLifetime ? "Lifetime" : `${durationDays}d`}): ${cleanReason}`);
+    showToast("Subscription updated and user notified!");
+    closeGrantModal();
+    await loadAllData();
+  } catch (err) {
+    showToast(`Failed to update subscription: ${err.message}`);
+  }
+}
+
 async function seedDefaultPlans() {
   const defaults = [
     { id: "monthly", code: "monthly", name: "Monthly Plan", durationDays: 30, priceEtb: 120, currency: "ETB", description: "Full access for 30 days", isLifetime: false, active: true, sortOrder: 1 },
-    { id: "yearly", code: "yearly", name: "Yearly Plan", durationDays: 365, priceEtb: 920, currency: "ETB", description: "Best value — save over 35% per year", isLifetime: false, active: true, sortOrder: 2 },
+    { id: "yearly", code: "yearly", name: "Yearly Plan", durationDays: 365, priceEtb: 920, currency: "ETB", description: "Best value — 12 months access", isLifetime: false, active: true, sortOrder: 2 },
     { id: "lifetime", code: "lifetime", name: "One-Time / Lifetime", durationDays: 0, priceEtb: 1500, currency: "ETB", description: "Single payment for lifetime access", isLifetime: true, active: true, sortOrder: 3 }
   ];
   for (const p of defaults) {
@@ -1712,8 +2312,8 @@ async function seedDefaultPlans() {
 
 async function seedDefaultPaymentMethods() {
   const defaults = [
-    { id: "cbe", name: "Commercial Bank of Ethiopia (CBE)", accountNumber: "1000654800786", accountHolder: "KENENISA NEGEWO", instructions: "Transfer the exact plan amount and copy your FT/Ref number.", active: true, sortOrder: 1 },
-    { id: "telebirr", name: "Telebirr", accountNumber: "0926976523", accountHolder: "KENENISA NEGEWO", instructions: "Send to this Telebirr number and enter your SMS transaction ID.", active: true, sortOrder: 2 }
+    { id: "cbe", name: "Commercial Bank of Ethiopia (CBE)", accountNumber: "1000654800786", accountHolder: "KENENISA NEGEWO", instructions: "Transfer the exact plan amount externally, then return to Fen Shop and submit your sender account number and account holder name.", active: true, sortOrder: 1 },
+    { id: "telebirr", name: "Telebirr", accountNumber: "0926976523", accountHolder: "KENENISA NEGEWO", instructions: "Send the exact plan amount to this Telebirr number, then return to Fen Shop and submit the phone number and name used to pay.", active: true, sortOrder: 2 }
   ];
   for (const m of defaults) {
     const { id, ...data } = m;
@@ -1744,44 +2344,119 @@ function bindEvents() {
   el("seed-plans-btn")?.addEventListener("click", () => seedDefaultPlans().catch((e) => showToast(e.message)));
   el("seed-methods-btn")?.addEventListener("click", () => seedDefaultPaymentMethods().catch((e) => showToast(e.message)));
 
+  // Filter buttons
+  document.querySelectorAll("#sub-submissions-filters [data-sub-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.subSubmissionFilter = btn.dataset.subFilter;
+      renderSubscriptions();
+    });
+  });
+  document.querySelectorAll("#sub-directory-filters [data-dir-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.subDirectoryFilter = btn.dataset.dirFilter;
+      renderSubscriptions();
+    });
+  });
+
+  // Plan & Method edit cancel + lifetime toggle
+  el("plan-cancel-edit-btn")?.addEventListener("click", () => setPlanFormEditMode(null));
+  el("method-cancel-edit-btn")?.addEventListener("click", () => setMethodFormEditMode(null));
+  el("plan-lifetime-chk")?.addEventListener("change", (e) => {
+    const daysInput = el("plan-days-input");
+    if (daysInput) {
+      daysInput.disabled = e.target.checked;
+      if (e.target.checked) daysInput.value = "0";
+    }
+  });
+  el("grant-lifetime-chk")?.addEventListener("change", (e) => {
+    const daysInput = el("grant-days-input");
+    if (daysInput) {
+      daysInput.disabled = e.target.checked;
+      if (e.target.checked) daysInput.value = "0";
+    }
+  });
+  el("grant-plan-select")?.addEventListener("change", (e) => {
+    const p = state.subPlans.find((x) => x.id === e.target.value);
+    if (!p) return;
+    el("grant-plan-name").value = p.name;
+    el("grant-lifetime-chk").checked = Boolean(p.isLifetime);
+    el("grant-days-input").value = p.isLifetime ? "0" : String(p.durationDays || 30);
+    el("grant-days-input").disabled = Boolean(p.isLifetime);
+  });
+
+  // Subscription action & grant modals
+  el("open-grant-sub-btn")?.addEventListener("click", () => openGrantModal());
+  el("close-sub-action-modal")?.addEventListener("click", closeSubActionModal);
+  el("cancel-sub-action-btn")?.addEventListener("click", closeSubActionModal);
+  el("confirm-sub-action-btn")?.addEventListener("click", async () => {
+    const pending = state.pendingSubAction;
+    if (!pending) return;
+    const reason = el("sub-action-reason").value.trim();
+    if ((pending.mode === "REJECT" || pending.mode === "SUSPEND") && !reason) {
+      showToast("Please enter a reason before confirming.");
+      el("sub-action-reason").focus();
+      return;
+    }
+    closeSubActionModal();
+    if (pending.mode === "APPROVE") await approvePaymentSubmission(pending.id, reason || "Approved by administrator");
+    else if (pending.mode === "REJECT") await rejectPaymentSubmission(pending.id, reason);
+    else if (pending.mode === "SUSPEND") await suspendSubscriptionRecord(pending.id, reason);
+  });
+
+  el("close-sub-grant-modal")?.addEventListener("click", closeGrantModal);
+  el("cancel-sub-grant-btn")?.addEventListener("click", closeGrantModal);
+  el("sub-grant-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const userId = el("grant-user-select").value;
+    const selectedPlanId = el("grant-plan-select").value || "manual";
+    const planName = el("grant-plan-name").value.trim();
+    const isLifetime = el("grant-lifetime-chk").checked;
+    const durationDays = isLifetime ? 0 : Math.max(1, parseInt(el("grant-days-input").value || "30", 10));
+    const reason = el("grant-reason-input").value.trim();
+    const sourceGiftId = el("grant-source-gift-id").value.trim();
+    await grantOrExtendSubscriptionRecord({ userId, planId: selectedPlanId, planName, isLifetime, durationDays, reason, sourceGiftId });
+  });
+
   el("sub-plan-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const code = el("plan-code-input").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const code = (state.editingPlanId || el("plan-code-input").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_"));
     const name = el("plan-name-input").value.trim();
     const priceEtb = Number(el("plan-price-input").value);
     const isLifetime = el("plan-lifetime-chk").checked;
-    const durationDays = isLifetime ? 0 : Math.max(0, parseInt(el("plan-days-input").value || "30", 10));
+    const durationDays = isLifetime ? 0 : Math.max(1, parseInt(el("plan-days-input").value || "30", 10));
     const description = el("plan-desc-input").value.trim();
     const active = el("plan-active-chk").checked;
     if (!code || !name || isNaN(priceEtb)) return;
+    const existing = state.subPlans.find((p) => p.id === code);
+    const sortOrder = existing ? Number(existing.sortOrder || 1) : state.subPlans.length + 1;
     await setDoc(doc(db, "subscription_plans", code), {
       code, name, priceEtb, currency: "ETB", durationDays, description, isLifetime, active,
-      sortOrder: state.subPlans.length + 1, updatedAt: serverTimestamp()
+      sortOrder, updatedAt: serverTimestamp()
     });
-    await writeAuditLog("PLAN_SAVED", code, `Saved plan ${name} (${priceEtb} ETB)`);
-    e.target.reset();
-    el("plan-active-chk").checked = true;
-    showToast(`Saved plan ${name}.`);
+    await writeAuditLog(existing ? "PLAN_UPDATED" : "PLAN_CREATED", code, `${existing ? "Updated" : "Created"} plan ${name} (${priceEtb} ETB)`);
+    setPlanFormEditMode(null);
+    showToast(`${existing ? "Updated" : "Saved"} plan ${name}.`);
     await loadAllData();
   });
 
   el("sub-method-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const id = el("method-id-input").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const id = (state.editingMethodId || el("method-id-input").value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_"));
     const name = el("method-name-input").value.trim();
     const accountNumber = el("method-acct-input").value.trim();
     const accountHolder = el("method-holder-input").value.trim();
     const instructions = el("method-inst-input").value.trim();
     const active = el("method-active-chk").checked;
     if (!id || !name || !accountNumber || !accountHolder) return;
+    const existing = state.subMethods.find((m) => m.id === id);
+    const sortOrder = existing ? Number(existing.sortOrder || 1) : state.subMethods.length + 1;
     await setDoc(doc(db, "payment_methods", id), {
       name, accountNumber, accountHolder, instructions, active,
-      sortOrder: state.subMethods.length + 1, updatedAt: serverTimestamp()
+      sortOrder, updatedAt: serverTimestamp()
     });
-    await writeAuditLog("PAYMENT_METHOD_SAVED", id, `Saved payment method ${name}`);
-    e.target.reset();
-    el("method-active-chk").checked = true;
-    showToast(`Saved payment method ${name}.`);
+    await writeAuditLog(existing ? "PAYMENT_METHOD_UPDATED" : "PAYMENT_METHOD_CREATED", id, `${existing ? "Updated" : "Created"} payment method ${name}`);
+    setMethodFormEditMode(null);
+    showToast(`${existing ? "Updated" : "Saved"} payment method ${name}.`);
     await loadAllData();
   });
 

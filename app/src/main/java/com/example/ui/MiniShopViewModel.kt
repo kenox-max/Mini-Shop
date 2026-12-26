@@ -277,6 +277,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val paymentSubmissions: StateFlow<List<PaymentSubmissionRecord>> = _paymentSubmissions.asStateFlow()
     private val _giftRecords = MutableStateFlow<List<GiftRecord>>(emptyList())
     val giftRecords: StateFlow<List<GiftRecord>> = _giftRecords.asStateFlow()
+    private val _subscriptionNotifications = MutableStateFlow<List<com.example.core.subscription.UserNotificationRecord>>(emptyList())
+    val subscriptionNotifications: StateFlow<List<com.example.core.subscription.UserNotificationRecord>> = _subscriptionNotifications.asStateFlow()
     private val _isSubmittingSubscription = MutableStateFlow(false)
     val isSubmittingSubscription: StateFlow<Boolean> = _isSubmittingSubscription.asStateFlow()
     private val _isLoadingSubscription = MutableStateFlow(false)
@@ -4142,34 +4144,49 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     }
                 ).collect { _giftRecords.value = it }
             }
+            launch {
+                subscriptionRepository.observeMyNotifications(userId = uid)
+                    .collect { _subscriptionNotifications.value = it }
+            }
+        }
+    }
+
+    fun markSubscriptionNotificationRead(notificationId: String) {
+        viewModelScope.launch {
+            subscriptionRepository.markNotificationRead(notificationId)
         }
     }
 
     fun submitSubscriptionPayment(
         plan: SubscriptionPlan,
         method: PaymentMethodInfo,
-        transactionReference: String,
         payerPhone: String,
+        payerAccountName: String,
+        transactionReference: String,
         notes: String,
         onSuccess: (() -> Unit)? = null
     ) {
         if (_isSubmittingSubscription.value) return
+        val uid = _firebaseUser.value?.uid.orEmpty()
+            .ifBlank { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }
         _isSubmittingSubscription.value = true
         viewModelScope.launch {
             try {
                 val res = subscriptionRepository.submitPaymentRequest(
+                    businessId = uid,
                     shopName = _shopSettings.value.shopName,
                     plan = plan,
                     method = method,
-                    transactionReference = transactionReference,
                     payerPhone = payerPhone,
+                    payerAccountName = payerAccountName,
+                    transactionReference = transactionReference,
                     notes = notes
                 )
                 res.onSuccess {
-                    _statusMessage.value = "Payment reference submitted! Admin will verify it shortly."
+                    _statusMessage.value = "Payment submitted for admin verification. Your subscription is not active until approved."
                     onSuccess?.invoke()
                 }.onFailure {
-                    _statusMessage.value = it.message ?: "Unable to submit payment reference."
+                    _statusMessage.value = it.message ?: "Unable to submit payment details."
                 }
             } finally {
                 _isSubmittingSubscription.value = false

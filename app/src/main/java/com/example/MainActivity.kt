@@ -989,6 +989,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val methods by vm.subscriptionMethods.collectAsStateWithLifecycle()
                                     val submissions by vm.paymentSubmissions.collectAsStateWithLifecycle()
                                     val gifts by vm.giftRecords.collectAsStateWithLifecycle()
+                                    val notifications by vm.subscriptionNotifications.collectAsStateWithLifecycle()
                                     val isSubmitting by vm.isSubmittingSubscription.collectAsStateWithLifecycle()
                                     val isLoading by vm.isLoadingSubscription.collectAsStateWithLifecycle()
                                     val subError by vm.subscriptionError.collectAsStateWithLifecycle()
@@ -1001,12 +1002,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         paymentMethods = methods,
                                         submissions = submissions,
                                         gifts = gifts,
+                                        notifications = notifications,
                                         isSubmitting = isSubmitting,
                                         isLoading = isLoading,
                                         errorMessage = subError,
                                         onRefresh = vm::startSubscriptionListeners,
-                                        onSubmitPayment = { plan, method, ref, phone, notes, onSuccess ->
-                                            vm.submitSubscriptionPayment(plan, method, ref, phone, notes, onSuccess)
+                                        onMarkNotificationRead = vm::markSubscriptionNotificationRead,
+                                        onSubmitPayment = { plan, method, payerPhone, payerAccountName, ref, notes, onSuccess ->
+                                            vm.submitSubscriptionPayment(plan, method, payerPhone, payerAccountName, ref, notes, onSuccess)
                                         },
                                         onSubmitGift = { sender, method, amount, ref, message, onSuccess ->
                                             vm.submitSupportGift(sender, method, amount, ref, message, onSuccess)

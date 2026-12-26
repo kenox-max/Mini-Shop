@@ -88,5 +88,19 @@ class OwnerPrivacyAndRenewalTest {
         val lifetime = UserSubscription(userId = "u3", planName = "Lifetime", isLifetime = true, status = "ACTIVE", expiresAtMs = null)
         assertFalse(lifetime.isRenewalDueSoon(now))
         assertFalse(lifetime.isExpired(now))
+        assertTrue(lifetime.isActiveNow(now))
+
+        val suspended = UserSubscription(
+            userId = "u4",
+            planName = "Monthly",
+            status = "SUSPENDED",
+            expiresAtMs = now + 20 * day,
+            suspendReason = "Chargeback review"
+        )
+        assertTrue(suspended.isSuspended())
+        assertFalse(suspended.isActiveNow(now))
+        assertFalse(suspended.isExpired(now))
+        assertFalse(suspended.isRenewalDueSoon(now))
+        assertEquals("Chargeback review", suspended.renewalAlertMessage(now))
     }
 }

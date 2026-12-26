@@ -754,20 +754,62 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Immutable history of subscription lifecycle events (approvals, rejections, suspensions, manual grants)
+    match /subscription_history/{historyId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(historyId) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'userEmail', 'shopName', 'eventType',
+          'planId', 'planName', 'isLifetime', 'durationDays',
+          'submissionId', 'sourceGiftId', 'previousStatus', 'newStatus',
+          'startedAt', 'expiresAt', 'reason', 'adminEmail', 'createdAt'
+        ]) &&
+        isNonEmptyStr(request.resource.data.userId, 128) &&
+        request.resource.data.eventType in [
+          'PAYMENT_APPROVED', 'PAYMENT_REJECTED', 'SUBSCRIPTION_SUSPENDED',
+          'SUBSCRIPTION_REACTIVATED', 'MANUAL_GRANT', 'SUBSCRIPTION_EXTENDED',
+          'GIFT_ENTITLEMENT'
+        ] &&
+        isSafeTimestamp(request.resource.data.createdAt);
+      allow update, delete: if false;
+    }
+
+    // In-app notifications pushed by Admin Web / Cloud Functions to a specific user
+    match /user_notifications/{notificationId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() && isValidId(notificationId) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'type', 'title', 'message', 'relatedId', 'read', 'createdAt'
+        ]) &&
+        isNonEmptyStr(request.resource.data.userId, 128) &&
+        isNonEmptyStr(request.resource.data.type, 60) &&
+        isNonEmptyStr(request.resource.data.title, 120) &&
+        isNonEmptyStr(request.resource.data.message, 600) &&
+        (!('relatedId' in request.resource.data) || isOptStr(request.resource.data.relatedId, 128)) &&
+        request.resource.data.read == false &&
+        isSafeTimestamp(request.resource.data.createdAt);
+      allow update: if isSignedIn() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']) &&
+        request.resource.data.read == true;
+      allow delete: if false;
+    }
+
     // Manual payment submissions (NO screenshots required; clients can only submit PENDING)
     match /payment_submissions/{submissionId} {
       allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isActiveAccount() && isValidId(submissionId) &&
         request.resource.data.keys().hasOnly([
-          'userId', 'userEmail', 'shopName',
+          'userId', 'userEmail', 'businessId', 'shopName',
           'planId', 'planName', 'durationDays', 'isLifetime',
           'methodId', 'methodName', 'amountEtb', 'currency',
-          'transactionReference', 'payerPhone', 'notes',
+          'transactionReference', 'payerPhone', 'payerAccountName', 'notes',
           'status', 'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.userId == request.auth.uid &&
         isOptStr(request.resource.data.userEmail, 200) &&
+        (!('businessId' in request.resource.data) || isOptStr(request.resource.data.businessId, 128)) &&
         isNonEmptyStr(request.resource.data.shopName, 120) &&
         isNonEmptyStr(request.resource.data.planId, 128) &&
         isNonEmptyStr(request.resource.data.planName, 80) &&
@@ -778,8 +820,16 @@ service cloud.firestore {
         request.resource.data.amountEtb is number &&
         request.resource.data.amountEtb > 0 &&
         isNonEmptyStr(request.resource.data.currency, 8) &&
-        isNonEmptyStr(request.resource.data.transactionReference, 120) &&
+        (!('transactionReference' in request.resource.data) || isOptStr(request.resource.data.transactionReference, 120)) &&
         (!('payerPhone' in request.resource.data) || isOptStr(request.resource.data.payerPhone, 40)) &&
+        (!('payerAccountName' in request.resource.data) || isOptStr(request.resource.data.payerAccountName, 120)) &&
+        (
+          (('transactionReference' in request.resource.data) && isNonEmptyStr(request.resource.data.transactionReference, 120)) ||
+          (
+            ('payerPhone' in request.resource.data) && isNonEmptyStr(request.resource.data.payerPhone, 40) &&
+            ('payerAccountName' in request.resource.data) && isNonEmptyStr(request.resource.data.payerAccountName, 120)
+          )
+        ) &&
         (!('notes' in request.resource.data) || isOptStr(request.resource.data.notes, 400)) &&
         request.resource.data.status == 'PENDING' &&
         isSafeTimestamp(request.resource.data.createdAt) &&

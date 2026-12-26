@@ -55,9 +55,13 @@ data class UserSubscription(
     val planName: String = "",
     val isLifetime: Boolean = false,
     val status: String = "NONE",
+    val startedAtMs: Long? = null,
     val expiresAtMs: Long? = null,
+    val suspendReason: String = "",
     val updatedAtMs: Long = 0L
 ) {
+    fun isSuspended(): Boolean = status == "SUSPENDED"
+
     fun isActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (status != "ACTIVE") return false
         if (isLifetime) return true
@@ -72,7 +76,7 @@ data class UserSubscription(
     }
 
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (isLifetime) return false
+        if (isLifetime || isSuspended()) return false
         val exp = expiresAtMs ?: return false
         return exp < nowMs
     }
@@ -95,7 +99,9 @@ data class UserSubscription(
 
     fun renewalAlertMessage(nowMs: Long = System.currentTimeMillis()): String {
         val label = planName.ifBlank { "Subscription" }
-        return if (isExpired(nowMs)) {
+        return if (isSuspended()) {
+            suspendReason.ifBlank { "Your $label subscription is suspended. Please contact support." }
+        } else if (isExpired(nowMs)) {
             "Your $label plan has expired. Please renew to avoid interruption."
         } else {
             val days = daysRemaining(nowMs)
@@ -109,13 +115,30 @@ data class UserSubscription(
 @IgnoreExtraProperties
 data class PaymentSubmissionRecord(
     val id: String = "",
+    val businessId: String = "",
     val planName: String = "",
     val methodName: String = "",
     val amountEtb: Double = 0.0,
     val currency: String = "ETB",
+    val payerPhone: String = "",
+    val payerAccountName: String = "",
     val transactionReference: String = "",
     val status: String = "PENDING",
     val adminNote: String = "",
+    val reviewedBy: String = "",
+    val reviewedAtMs: Long = 0L,
+    val createdAtMs: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserNotificationRecord(
+    val id: String = "",
+    val type: String = "",
+    val title: String = "",
+    val message: String = "",
+    val relatedId: String = "",
+    val read: Boolean = false,
     val createdAtMs: Long = 0L
 )
 
@@ -156,6 +179,7 @@ class SubscriptionRepository(
         private const val COL_SUBMISSIONS = "payment_submissions"
         private const val COL_GIFTS = "gifts"
         private const val COL_ALERTS = "subscription_alerts"
+        private const val COL_NOTIFICATIONS = "user_notifications"
     }
 
     private fun requireUserId(): String {
@@ -173,12 +197,16 @@ class SubscriptionRepository(
         val planName = cachePrefs.getString("planName", "") ?: ""
         val isLifetime = cachePrefs.getBoolean("isLifetime", false)
         val exp = cachePrefs.getLong("expiresAtMs", -1L).takeIf { it > 0L }
+        val started = cachePrefs.getLong("startedAtMs", -1L).takeIf { it > 0L }
+        val suspendReason = cachePrefs.getString("suspendReason", "") ?: ""
         return UserSubscription(
             userId = userId,
             planName = planName,
             isLifetime = isLifetime,
             status = status,
-            expiresAtMs = exp
+            startedAtMs = started,
+            expiresAtMs = exp,
+            suspendReason = suspendReason
         )
     }
 
@@ -188,7 +216,9 @@ class SubscriptionRepository(
             .putString("status", sub.status)
             .putString("planName", sub.planName)
             .putBoolean("isLifetime", sub.isLifetime)
+            .putLong("startedAtMs", sub.startedAtMs ?: -1L)
             .putLong("expiresAtMs", sub.expiresAtMs ?: -1L)
+            .putString("suspendReason", sub.suspendReason)
             .apply()
     }
 
@@ -292,20 +322,60 @@ class SubscriptionRepository(
             }
     }
 
+    fun observeMyNotifications(
+        userId: String,
+        onError: ((String) -> Unit)? = null
+    ): Flow<List<UserNotificationRecord>> {
+        if (userId.isBlank()) return flowOf(emptyList())
+        return firestore.collection(COL_NOTIFICATIONS)
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { it.toNotification() }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(20)
+            }
+            .catch { err ->
+                if (err is CancellationException && err.cause !is FirebaseFirestoreException) throw err
+                Log.w(TAG, "observeMyNotifications failed: ${err.message}")
+                onError?.invoke(err.localizedMessage ?: "Unable to load notifications.")
+                emit(emptyList())
+            }
+    }
+
+    suspend fun markNotificationRead(notificationId: String) {
+        if (notificationId.isBlank()) return
+        runCatching {
+            firestore.collection(COL_NOTIFICATIONS).document(notificationId)
+                .update(mapOf("read" to true, "readAt" to FieldValue.serverTimestamp()))
+                .await()
+        }.onFailure {
+            Log.d(TAG, "markNotificationRead skipped: ${it.message}")
+        }
+    }
+
     suspend fun submitPaymentRequest(
+        businessId: String,
         shopName: String,
         plan: SubscriptionPlan,
         method: PaymentMethodInfo,
-        transactionReference: String,
         payerPhone: String,
+        payerAccountName: String,
+        transactionReference: String,
         notes: String
     ): Result<String> {
         return try {
             val uid = requireUserId()
             val email = auth.currentUser?.email.orEmpty()
+            val cleanPhone = payerPhone.trim()
+            val cleanOwner = payerAccountName.trim()
             val cleanRef = transactionReference.trim()
             val cleanShop = shopName.trim().ifBlank { "My Shop" }
-            require(cleanRef.isNotBlank()) { "Please enter your payment transaction reference." }
+            val cleanBiz = businessId.trim().ifBlank { uid }
+            require(cleanPhone.isNotBlank()) { "Please enter the account or phone number used to pay." }
+            require(cleanPhone.length <= 40) { "Account or phone number is too long." }
+            require(cleanOwner.isNotBlank()) { "Please enter the account owner name used to pay." }
+            require(cleanOwner.length <= 120) { "Account owner name is too long." }
             require(cleanRef.length <= 120) { "Transaction reference is too long." }
             require(plan.id.isNotBlank() && plan.priceEtb > 0.0) { "Invalid subscription plan." }
             require(method.id.isNotBlank()) { "Please select a payment method." }
@@ -314,6 +384,7 @@ class SubscriptionRepository(
             val payload = hashMapOf<String, Any>(
                 "userId" to uid,
                 "userEmail" to email.take(200),
+                "businessId" to cleanBiz.take(128),
                 "shopName" to cleanShop.take(120),
                 "planId" to plan.id.take(128),
                 "planName" to plan.name.take(80),
@@ -324,7 +395,8 @@ class SubscriptionRepository(
                 "amountEtb" to plan.priceEtb,
                 "currency" to plan.currency.ifBlank { "ETB" }.take(8),
                 "transactionReference" to cleanRef,
-                "payerPhone" to payerPhone.trim().take(40),
+                "payerPhone" to cleanPhone,
+                "payerAccountName" to cleanOwner,
                 "notes" to notes.trim().take(400),
                 "status" to "PENDING",
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -446,6 +518,7 @@ class SubscriptionRepository(
     }
 
     private fun DocumentSnapshot.toSubscription(): UserSubscription {
+        val startedTs = getTimestamp("startedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val expTs = getTimestamp("expiresAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val updTs = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         return UserSubscription(
@@ -454,22 +527,43 @@ class SubscriptionRepository(
             planName = getString("planName").orEmpty(),
             isLifetime = getBoolean("isLifetime") ?: false,
             status = getString("status") ?: "NONE",
+            startedAtMs = startedTs?.toDate()?.time,
             expiresAtMs = expTs?.toDate()?.time,
+            suspendReason = getString("suspendReason").orEmpty(),
             updatedAtMs = updTs?.toDate()?.time ?: 0L
         )
     }
 
     private fun DocumentSnapshot.toSubmission(): PaymentSubmissionRecord {
         val created = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val reviewed = getTimestamp("reviewedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         return PaymentSubmissionRecord(
             id = id,
+            businessId = getString("businessId").orEmpty(),
             planName = getString("planName").orEmpty(),
             methodName = getString("methodName").orEmpty(),
             amountEtb = (get("amountEtb") as? Number)?.toDouble() ?: 0.0,
             currency = getString("currency") ?: "ETB",
+            payerPhone = getString("payerPhone").orEmpty(),
+            payerAccountName = getString("payerAccountName").orEmpty(),
             transactionReference = getString("transactionReference").orEmpty(),
             status = getString("status") ?: "PENDING",
             adminNote = getString("adminNote").orEmpty(),
+            reviewedBy = getString("reviewedBy").orEmpty(),
+            reviewedAtMs = reviewed?.toDate()?.time ?: 0L,
+            createdAtMs = created?.toDate()?.time ?: 0L
+        )
+    }
+
+    private fun DocumentSnapshot.toNotification(): UserNotificationRecord {
+        val created = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        return UserNotificationRecord(
+            id = id,
+            type = getString("type").orEmpty(),
+            title = getString("title").orEmpty(),
+            message = getString("message").orEmpty(),
+            relatedId = getString("relatedId").orEmpty(),
+            read = getBoolean("read") ?: false,
             createdAtMs = created?.toDate()?.time ?: 0L
         )
     }
