@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
@@ -44,6 +46,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,10 +60,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,7 +113,7 @@ fun SubscriptionScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val unreadCount = remember(notifications) { notifications.count { !it.read } }
     val tabs = listOf("Plans & Pay", if (unreadCount > 0) "History ($unreadCount)" else "History", "Gift")
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
@@ -187,13 +192,19 @@ private fun PlansAndPayTab(
     onSubmittedSuccess: () -> Unit,
     onNotify: (String) -> Unit
 ) {
-    var currentStep by remember { mutableIntStateOf(1) }
-    var selectedPlanId by remember { mutableStateOf("") }
-    var selectedMethodId by remember { mutableStateOf("") }
-    var payerAccountNameText by remember(defaultOwnerName) { mutableStateOf(defaultOwnerName) }
-    var referenceText by remember { mutableStateOf("") }
-    var phoneText by remember { mutableStateOf("") }
-    var notesText by remember { mutableStateOf("") }
+    var currentStep by rememberSaveable { mutableIntStateOf(1) }
+    var selectedPlanId by rememberSaveable { mutableStateOf("") }
+    var selectedMethodId by rememberSaveable { mutableStateOf("") }
+    var payerAccountNameText by rememberSaveable { mutableStateOf(defaultOwnerName) }
+    var referenceText by rememberSaveable { mutableStateOf("") }
+    var phoneText by rememberSaveable { mutableStateOf("") }
+    var notesText by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(defaultOwnerName) {
+        if (payerAccountNameText.isBlank() && defaultOwnerName.isNotBlank()) {
+            payerAccountNameText = defaultOwnerName
+        }
+    }
 
     val selectedPlan = plans.firstOrNull { it.id == selectedPlanId }
     val selectedMethod = paymentMethods.firstOrNull { it.id == selectedMethodId }
@@ -201,6 +212,10 @@ private fun PlansAndPayTab(
         currentStep >= 3 && selectedPlan != null && selectedMethod != null -> 3
         currentStep >= 2 && selectedPlan != null -> 2
         else -> 1
+    }
+
+    BackHandler(enabled = effectiveStep > 1) {
+        currentStep = (effectiveStep - 1).coerceAtLeast(1)
     }
 
     Column(
@@ -287,12 +302,12 @@ private fun PlansAndPayTab(
                         items(plans, key = { it.id }) { plan ->
                             val isSelected = selectedPlan?.id == plan.id
                             Card(
+                                onClick = {
+                                    selectedPlanId = plan.id
+                                    currentStep = 2
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        selectedPlanId = plan.id
-                                        currentStep = 2
-                                    }
                                     .testTag("sub_plan_${plan.code.ifBlank { plan.id }}"),
                                 border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 colors = CardDefaults.cardColors(
@@ -408,12 +423,25 @@ private fun PlansAndPayTab(
 
                     if (paymentMethods.isEmpty()) {
                         item {
-                            Card(modifier = Modifier.fillMaxWidth()) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (!loadError.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    }
+                                )
+                            ) {
                                 Text(
-                                    "Payment accounts are managed in the Admin Portal and will appear here when online.",
+                                    loadError ?: "Payment accounts are managed in the Admin Portal and will appear here when online.",
                                     modifier = Modifier.padding(16.dp),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (!loadError.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                         }
@@ -421,12 +449,12 @@ private fun PlansAndPayTab(
                         items(paymentMethods, key = { it.id }) { method ->
                             val isSelected = selectedMethod?.id == method.id
                             Card(
+                                onClick = {
+                                    selectedMethodId = method.id
+                                    currentStep = 3
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        selectedMethodId = method.id
-                                        currentStep = 3
-                                    }
                                     .testTag("sub_method_${method.id}"),
                                 border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                                 colors = CardDefaults.cardColors(
@@ -437,46 +465,85 @@ private fun PlansAndPayTab(
                                     }
                                 )
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            method.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            "Account: ${method.accountNumber}",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Text(
-                                            "Name: ${method.accountHolder}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (method.instructions.isNotBlank()) {
-                                            Text(method.instructions, style = MaterialTheme.typography.labelSmall)
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                method.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                "Account: ${method.accountNumber}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                "Name: ${method.accountHolder}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (method.instructions.isNotBlank()) {
+                                                Text(method.instructions, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                selectedMethodId = method.id
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText(method.name, method.accountNumber))
+                                                onNotify("Copied ${method.name} account. Pay now, then tap Continue to Submit.")
+                                            },
+                                            modifier = Modifier.testTag("copy_method_${method.id}")
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy account number")
                                         }
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText(method.name, method.accountNumber))
-                                            onNotify("Copied ${method.name} account number.")
-                                        },
-                                        modifier = Modifier.testTag("copy_method_${method.id}")
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy account number")
+                                        Text(
+                                            if (isSelected) "Selected — tap to submit payment proof" else "I paid with ${method.name} — Continue to Submit",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Continue to Submit",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                     }
+                                }
+                            }
+                        }
+
+                        selectedMethod?.let { chosen ->
+                            item {
+                                Button(
+                                    onClick = { currentStep = 3 },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sub_step2_continue_button")
+                                ) {
+                                    Text("I Paid (${chosen.name}) — Continue to Submit")
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -589,6 +656,13 @@ private fun PlansAndPayTab(
                                         label = { Text("Notes (optional)") },
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    if (payerAccountNameText.isBlank() || phoneText.isBlank()) {
+                                        Text(
+                                            "Enter both the sender account owner name and account/phone number to enable submit.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Button(
                                         onClick = {
                                             onSubmitPayment(
