@@ -19,6 +19,7 @@ service cloud.firestore {
 
     function isActiveAccount() {
       return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE';
     }
 
@@ -799,7 +800,7 @@ service cloud.firestore {
     match /payment_submissions/{submissionId} {
       allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isSignedIn() && isActiveAccount() && isValidId(submissionId) &&
+      allow create: if isSignedIn() && (isAdmin() || isActiveAccount()) && isValidId(submissionId) &&
         request.resource.data.keys().hasOnly([
           'userId', 'userEmail', 'businessId', 'shopName',
           'planId', 'planName', 'durationDays', 'isLifetime',
@@ -814,6 +815,7 @@ service cloud.firestore {
         isNonEmptyStr(request.resource.data.planId, 128) &&
         isNonEmptyStr(request.resource.data.planName, 80) &&
         request.resource.data.durationDays is int &&
+        request.resource.data.durationDays >= 0 &&
         request.resource.data.isLifetime is bool &&
         isNonEmptyStr(request.resource.data.methodId, 128) &&
         isNonEmptyStr(request.resource.data.methodName, 80) &&
@@ -847,7 +849,7 @@ service cloud.firestore {
     match /gifts/{giftId} {
       allow get: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isSignedIn() && isActiveAccount() && isValidId(giftId) &&
+      allow create: if isSignedIn() && (isAdmin() || isActiveAccount()) && isValidId(giftId) &&
         request.resource.data.keys().hasOnly([
           'userId', 'userEmail', 'senderName',
           'methodId', 'methodName', 'amountEtb', 'currency',

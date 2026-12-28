@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.Keep
 import com.example.R
+import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -163,6 +164,7 @@ data class GiftRecord(
 class SubscriptionRepository(
     private val context: Context,
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(
+        FirebaseApp.getInstance(),
         context.getString(R.string.firestore_database_id)
     ),
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
@@ -377,7 +379,7 @@ class SubscriptionRepository(
             require(cleanOwner.isNotBlank()) { "Please enter the account owner name used to pay." }
             require(cleanOwner.length <= 120) { "Account owner name is too long." }
             require(cleanRef.length <= 120) { "Transaction reference is too long." }
-            require(plan.id.isNotBlank() && plan.priceEtb > 0.0) { "Invalid subscription plan." }
+            require(plan.id.isNotBlank() && plan.priceEtb.isFinite() && plan.priceEtb > 0.0) { "Invalid subscription plan." }
             require(method.id.isNotBlank()) { "Please select a payment method." }
 
             val docId = "sub_${UUID.randomUUID().toString().replace("-", "").take(20)}"
@@ -387,13 +389,13 @@ class SubscriptionRepository(
                 "businessId" to cleanBiz.take(128),
                 "shopName" to cleanShop.take(120),
                 "planId" to plan.id.take(128),
-                "planName" to plan.name.take(80),
-                "durationDays" to plan.durationDays,
+                "planName" to plan.name.trim().ifBlank { "Plan" }.take(80),
+                "durationDays" to plan.durationDays.coerceAtLeast(0),
                 "isLifetime" to plan.isLifetime,
                 "methodId" to method.id.take(128),
-                "methodName" to method.name.take(80),
+                "methodName" to method.name.trim().ifBlank { "Payment Method" }.take(80),
                 "amountEtb" to plan.priceEtb,
-                "currency" to plan.currency.ifBlank { "ETB" }.take(8),
+                "currency" to plan.currency.trim().ifBlank { "ETB" }.take(8),
                 "transactionReference" to cleanRef,
                 "payerPhone" to cleanPhone,
                 "payerAccountName" to cleanOwner,
@@ -406,6 +408,14 @@ class SubscriptionRepository(
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: FirebaseFirestoreException) {
+            Log.e(TAG, "submitPaymentRequest failed: code=${e.code} msg=${e.message}", e)
+            val msg = if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                "Permission denied while submitting payment. Confirm you are signed in with an active account and try again."
+            } else {
+                e.message ?: "Unable to submit payment reference."
+            }
+            Result.failure(Exception(msg, e))
         } catch (e: Exception) {
             Log.e(TAG, "submitPaymentRequest failed", e)
             Result.failure(e)
@@ -424,8 +434,9 @@ class SubscriptionRepository(
             val email = auth.currentUser?.email.orEmpty()
             val cleanRef = transactionReference.trim()
             val cleanSender = senderName.trim().ifBlank { "Fen Shop User" }
-            require(amountEtb > 0.0) { "Gift amount must be greater than zero." }
+            require(amountEtb.isFinite() && amountEtb > 0.0) { "Gift amount must be greater than zero." }
             require(cleanRef.isNotBlank()) { "Please enter your payment transaction reference." }
+            require(cleanRef.length <= 120) { "Transaction reference is too long." }
             require(method.id.isNotBlank()) { "Please select a payment method." }
 
             val docId = "gift_${UUID.randomUUID().toString().replace("-", "").take(20)}"
@@ -434,10 +445,10 @@ class SubscriptionRepository(
                 "userEmail" to email.take(200),
                 "senderName" to cleanSender.take(120),
                 "methodId" to method.id.take(128),
-                "methodName" to method.name.take(80),
+                "methodName" to method.name.trim().ifBlank { "Payment Method" }.take(80),
                 "amountEtb" to amountEtb,
                 "currency" to "ETB",
-                "transactionReference" to cleanRef.take(120),
+                "transactionReference" to cleanRef,
                 "message" to message.trim().take(400),
                 "status" to "PENDING",
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -447,6 +458,14 @@ class SubscriptionRepository(
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: FirebaseFirestoreException) {
+            Log.e(TAG, "submitGift failed: code=${e.code} msg=${e.message}", e)
+            val msg = if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                "Permission denied while recording gift. Confirm you are signed in with an active account and try again."
+            } else {
+                e.message ?: "Unable to submit gift."
+            }
+            Result.failure(Exception(msg, e))
         } catch (e: Exception) {
             Log.e(TAG, "submitGift failed", e)
             Result.failure(e)

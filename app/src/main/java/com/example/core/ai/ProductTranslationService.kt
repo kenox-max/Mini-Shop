@@ -41,35 +41,148 @@ class ProductTranslationService {
 
         // Instant <1ms Ethiopian retail glossary for offline-first product entry
         private val localGlossary = listOf(
+            // Grains, flour & staples
             Triple("coffee", "ቡና", "Buna"),
-            Triple("milk", "ወተት", "Aannan"),
+            Triple("roasted coffee", "የተቆላ ቡና", "Buna akaa'amaa"),
             Triple("sugar", "ስኳር", "Sukkaara"),
             Triple("teff", "ጤፍ", "Xaafii"),
+            Triple("white teff", "ነጭ ጤፍ", "Xaafii adii"),
+            Triple("red teff", "ቀይ ጤፍ", "Xaafii diimaa"),
             Triple("flour", "ዱቄት", "Daakuu"),
-            Triple("oil", "ዘይት", "Zayitii"),
-            Triple("cooking oil", "የምግብ ዘይት", "Zayitii nyaataa"),
-            Triple("water", "ውሃ", "Bishaan"),
-            Triple("bread", "ዳቦ", "Daabboo"),
-            Triple("soap", "ሳሙና", "Saamunaa"),
-            Triple("dish soap", "የእቃ ሳሙና", "Saamunaa mi'aa"),
+            Triple("wheat flour", "የስንዴ ዱቄት", "Daakuu qamadii"),
+            Triple("maize flour", "የበቆሎ ዱቄት", "Daakuu boqqolloo"),
             Triple("rice", "ሩዝ", "Ruuzii"),
             Triple("pasta", "ፓስታ", "Paastaa"),
-            Triple("tea", "ሻይ", "Shaayii"),
+            Triple("macaroni", "ማካሮኒ", "Maakaaronii"),
+            Triple("bread", "ዳቦ", "Daabboo"),
+            Triple("injera", "እንጀራ", "Buddeena"),
+            Triple("biscuit", "ብስኩት", "Biskuutii"),
+            Triple("oats", "አጃ", "Ajjaa"),
+            Triple("wheat", "ስንዴ", "Qamadii"),
+            Triple("barley", "ገብስ", "Garbuu"),
+            Triple("maize", "በቆሎ", "Boqqolloo"),
+            Triple("sorghum", "ማሽላ", "Misingaa"),
+            Triple("beso", "በሶ", "Bassoo"),
+            Triple("shiro", "ሽሮ", "Shiroo"),
+            Triple("mitmita", "ሚጥሚጣ", "Mixmixaa"),
+            Triple("berbere", "በርበሬ", "Barbaree"),
+            // Legumes & pulses
+            Triple("lentils", "ምስር", "Misira"),
+            Triple("chickpeas", "ሽምብራ", "Shumburaa"),
+            Triple("peas", "አተር", "Atara"),
+            Triple("beans", "ባቄላ", "Baaqelaa"),
+            Triple("red kidney beans", "ቀይ ቦሎቄ", "Boloqqee diimaa"),
+            Triple("white beans", "ነጭ ቦሎቄ", "Boloqqee adii"),
+            Triple("peanuts", "ኦቾሎኒ", "Ocholoonii"),
+            // Oils, fats & condiments
+            Triple("oil", "ዘይት", "Zayitii"),
+            Triple("cooking oil", "የምግብ ዘይት", "Zayitii nyaataa"),
             Triple("salt", "ጨው", "Ashaboo"),
-            Triple("egg", "እንቁላል", "Hanqaaquu"),
-            Triple("butter", "ቅቤ", "Dhadhaa"),
             Triple("honey", "ማር", "Damma"),
+            Triple("butter", "ቅቤ", "Dhadhaa"),
+            Triple("ketchup", "ኬቻፕ", "Kechaappii"),
+            Triple("tomato paste", "የቲማቲም ድልህ", "Dillii timaatimaa"),
+            Triple("vinegar", "አቸቶ", "Acheetoo"),
+            Triple("garlic", "ነጭ ሽንኩርት", "Qullubbii adii"),
+            Triple("ginger", "ዝንጅብል", "Zinjibila"),
+            Triple("pepper", "ቃሪያ", "Qaarree"),
+            Triple("black pepper", "ቁንዶ በርበሬ", "Qundoo barbaree"),
+            Triple("cinnamon", "ቀረፋ", "Qarafaa"),
+            Triple("cardamom", "ኮረሪማ", "Koorarimaa"),
+            Triple("turmeric", "እርድ", "Irdi"),
+            Triple("fenugreek", "አብሽ", "Abishii"),
+            Triple("peanut butter", "የኦቾሎኒ ቅቤ", "Dhadhaa ocholoonii"),
+            Triple("jam", "ማርመላት", "Marmalaata"),
+            // Dairy, eggs & protein
+            Triple("milk", "ወተት", "Aannan"),
+            Triple("powdered milk", "ዱቄት ወተት", "Aannan daakuu"),
+            Triple("yogurt", "እርጎ", "Itittuu"),
+            Triple("cheese", "አይብ", "Ayibii"),
+            Triple("egg", "እንቁላል", "Hanqaaquu"),
+            Triple("chicken", "ዶሮ", "Lukkee"),
+            Triple("beef", "የበሬ ስጋ", "Foon sangaa"),
+            Triple("tuna", "ቱና", "Tuunaa"),
+            Triple("sardines", "ሳርዲን", "Saardiinii"),
+            // Produce
             Triple("onion", "ሽንኩርት", "Shunkurtii"),
             Triple("tomato", "ቲማቲም", "Timaatima"),
             Triple("potato", "ድንች", "Dinnicha"),
+            Triple("carrot", "ካሮት", "Kaarotii"),
+            Triple("cabbage", "ጥቅል ጎመን", "Raafuu maramaa"),
+            Triple("kale", "ሀበሻ ጎመን", "Raafuu habashaa"),
             Triple("banana", "ሙዝ", "Muuzii"),
+            Triple("orange", "ብርቱካን", "Burtukaana"),
+            Triple("mango", "ማንጎ", "Maangoo"),
+            Triple("avocado", "አቮካዶ", "Avokaadoo"),
+            Triple("lemon", "ሎሚ", "Loomii"),
+            Triple("apple", "ፖም", "Poomii"),
+            Triple("papaya", "ፓፓያ", "Paappaayaa"),
+            // Beverages
+            Triple("water", "ውሃ", "Bishaan"),
+            Triple("bottled water", "የታሸገ ውሃ", "Bishaan saamsame"),
+            Triple("tea", "ሻይ", "Shaayii"),
             Triple("juice", "ጭማቂ", "Cuunfaa"),
-            Triple("biscuit", "ብስኩት", "Biskuutii"),
+            Triple("soft drink", "ለስላሳ መጠጥ", "Dhugaatii lallaafaa"),
+            Triple("soda", "ለስላሳ", "Lallaafaa"),
+            Triple("energy drink", "ኢነርጂ ድሪንክ", "Dhugaatii humnaa"),
+            // Household & cleaning
+            Triple("soap", "ሳሙና", "Saamunaa"),
+            Triple("laundry soap", "የልብስ ሳሙና", "Saamunaa uffataa"),
+            Triple("dish soap", "የእቃ ሳሙና", "Saamunaa mi'aa"),
+            Triple("detergent", "ሳሙና ዱቄት", "Daakuu saamunaa"),
+            Triple("bleach", "በረኪና", "Barakiinaa"),
+            Triple("toilet paper", "ሶፍት", "Waraqaa qulqullinaa"),
+            Triple("tissue", "ሶፍት ወረቀት", "Sooftii"),
+            Triple("diaper", "ዳይፐር", "Daayiparii"),
+            Triple("sanitizer", "ሳኒታይዘር", "Saanitaayizarii"),
+            Triple("broom", "መጥረጊያ", "Haraa"),
+            Triple("sponge", "ስፖንጅ", "Ispoonjii"),
+            Triple("matches", "ክብሪት", "Kibriitii"),
             Triple("candle", "ሻማ", "Shaamaa"),
-            Triple("battery", "ባትሪ", "Baatirii"),
+            Triple("insecticide", "የተባይ መድሀኒት", "Qoricha ilbiisaa"),
+            Triple("trash bag", "የቆሻሻ ከረጢት", "Korojo qulqullinaa"),
+            // Personal care
+            Triple("toothpaste", "የጥርስ ሳሙና", "Saamunaa ilkaanii"),
+            Triple("toothbrush", "የጥርስ ብሩሽ", "Burushii ilkaanii"),
+            Triple("shampoo", "ሻምፖ", "Shaampuu"),
+            Triple("lotion", "ሎሽን", "Looshinii"),
+            Triple("vaseline", "ቫዝሊን", "Vaaziliinii"),
+            Triple("deodorant", "ዲዮዶራንት", "Diyoodoraantii"),
+            Triple("razor", "ምላጭ", "Milaachii"),
+            Triple("sanitary pad", "ሞዴስ", "Moodeesii"),
+            // Stationery & electronics basics
             Triple("notebook", "ደብተር", "Dabtara"),
-            Triple("pen", "እስክሪብቶ", "Qalama")
+            Triple("pen", "እስክሪብቶ", "Qalama"),
+            Triple("pencil", "እርሳስ", "Qalama irsaasii"),
+            Triple("paper", "ወረቀት", "Waraqaa"),
+            Triple("glue", "ሙጫ", "Haphee"),
+            Triple("scissors", "መቀስ", "Maqasii"),
+            Triple("battery", "ባትሪ", "Baatirii"),
+            Triple("charger", "ቻርጀር", "Chaarjarii"),
+            Triple("usb cable", "ዩኤስቢ ገመድ", "Wadaroo USB"),
+            Triple("earphones", "ኢርፎን", "Iirfoonii"),
+            Triple("bulb", "አምፖል", "Ampoolii"),
+            Triple("extension cord", "ኤክስቴንሽን", "Ekisteenshinii"),
+            Triple("tape", "ፕላስተር", "Teeppii"),
+            Triple("padlock", "ቁልፍ", "Qulfii"),
+            Triple("cement", "ሲሚንቶ", "Simintoo"),
+            Triple("nails", "ሚስማር", "Mismaara")
         )
+
+        // Pre-indexed O(1) lookup table for <1ms exact match
+        private val exactGlossaryIndex: Map<String, TranslatedProductNames> = buildMap {
+            for ((en, am, om) in localGlossary) {
+                val entry = TranslatedProductNames(
+                    english = en.replaceFirstChar { it.uppercase() },
+                    amharic = am,
+                    afaanOromo = om,
+                    fromOfflineGlossary = true
+                )
+                put(en.lowercase(), entry)
+                put(am, entry)
+                put(om.lowercase(), entry)
+            }
+        }
     }
 
     private val translationSchema = Schema.obj(
@@ -107,18 +220,9 @@ class ProductTranslationService {
         val clean = inputName.trim()
         if (clean.isBlank()) return null
         val lower = clean.lowercase()
-        val match = localGlossary.firstOrNull { (en, am, om) ->
-            lower == en || clean == am || lower == om.lowercase()
-        }
-        if (match != null) {
-            return TranslatedProductNames(
-                english = match.first.replaceFirstChar { it.uppercase() },
-                amharic = match.second,
-                afaanOromo = match.third,
-                fromOfflineGlossary = true
-            )
-        }
-        // Check keyword match preserving unit suffix (e.g. "Sugar 2kg" -> "ስኳር 2kg")
+        exactGlossaryIndex[lower]?.let { return it }
+        exactGlossaryIndex[clean]?.let { return it }
+        // Check keyword prefix match preserving unit suffix (e.g. "Sugar 2kg" -> "ስኳር 2kg")
         val partial = localGlossary.firstOrNull { (en, _, _) -> lower.startsWith("$en ") }
         if (partial != null) {
             val suffix = clean.substring(partial.first.length).trim()

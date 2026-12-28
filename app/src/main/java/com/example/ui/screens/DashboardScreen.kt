@@ -46,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -118,7 +119,8 @@ fun DashboardScreen(
     onDismissUpdateBanner: () -> Unit = {},
     moduleCounters: ModuleDashboardCounters = ModuleDashboardCounters(),
     enabledModules: Set<BusinessModuleId> = LocalEnabledModules.current,
-    subscription: UserSubscription? = null
+    subscription: UserSubscription? = null,
+    unreadSubNotifications: Int = 0
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
@@ -309,12 +311,44 @@ fun DashboardScreen(
             }
         }
 
-        if (subscription != null && subscription.isRenewalDueSoon() && currentRole == UserRole.OWNER) {
+        if (unreadSubNotifications > 0 && currentRole == UserRole.OWNER) {
+            item {
+                Card(
+                    onClick = { onNavigate(AppRoute.Subscription) },
+                    modifier = Modifier.fillMaxWidth().testTag("subscription_notification_banner"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "$unreadSubNotifications new subscription update(s)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Tap to view payment verification results and messages.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        TextButton(onClick = { onNavigate(AppRoute.Subscription) }) {
+                            Text("View")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (subscription != null && (subscription.isRenewalDueSoon() || subscription.isSuspended()) && currentRole == UserRole.OWNER) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth().testTag("subscription_renewal_warning_banner"),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (subscription.isExpired())
+                        containerColor = if (subscription.isExpired() || subscription.isSuspended())
                             MaterialTheme.colorScheme.errorContainer
                         else MaterialTheme.colorScheme.tertiaryContainer
                     )

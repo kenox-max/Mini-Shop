@@ -94,6 +94,7 @@ import com.example.core.subscription.PaymentMethodInfo
 import com.example.core.subscription.PaymentSubmissionRecord
 import com.example.core.subscription.SubscriptionPlan
 import com.example.core.subscription.SubscriptionRepository
+import com.example.core.subscription.UserNotificationRecord
 import com.example.core.subscription.UserSubscription
 import com.example.core.update.AppUpdateCheckWorker
 import com.example.core.update.AppUpdateManager
@@ -277,14 +278,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val paymentSubmissions: StateFlow<List<PaymentSubmissionRecord>> = _paymentSubmissions.asStateFlow()
     private val _giftRecords = MutableStateFlow<List<GiftRecord>>(emptyList())
     val giftRecords: StateFlow<List<GiftRecord>> = _giftRecords.asStateFlow()
-    private val _subscriptionNotifications = MutableStateFlow<List<com.example.core.subscription.UserNotificationRecord>>(emptyList())
-    val subscriptionNotifications: StateFlow<List<com.example.core.subscription.UserNotificationRecord>> = _subscriptionNotifications.asStateFlow()
+    private val _subscriptionNotifications = MutableStateFlow<List<UserNotificationRecord>>(emptyList())
+    val subscriptionNotifications: StateFlow<List<UserNotificationRecord>> = _subscriptionNotifications.asStateFlow()
+    private val _subscriptionLoadError = MutableStateFlow<String?>(null)
+    val subscriptionLoadError: StateFlow<String?> = _subscriptionLoadError.asStateFlow()
     private val _isSubmittingSubscription = MutableStateFlow(false)
     val isSubmittingSubscription: StateFlow<Boolean> = _isSubmittingSubscription.asStateFlow()
-    private val _isLoadingSubscription = MutableStateFlow(false)
-    val isLoadingSubscription: StateFlow<Boolean> = _isLoadingSubscription.asStateFlow()
-    private val _subscriptionError = MutableStateFlow<String?>(null)
-    val subscriptionError: StateFlow<String?> = _subscriptionError.asStateFlow()
     private var subscriptionListenerJob: kotlinx.coroutines.Job? = null
     val operationsRepository = OperationsRepository(db)
     val stockCounts: StateFlow<List<StockCountEntity>> = operationsRepository.stockCounts
@@ -4077,39 +4076,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun startSubscriptionListeners() {
         val uid = _firebaseUser.value?.uid.orEmpty()
-            .ifBlank { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }
-        if (uid.isBlank()) {
-            _isLoadingSubscription.value = false
-            _subscriptionError.value = "Please sign in with Google to load plans and payment methods."
-            return
-        }
+        if (uid.isBlank()) return
         // Instant cached read before remote snapshots arrive
         subscriptionRepository.getCachedSubscription(uid)?.let { _userSubscription.value = it }
-        _isLoadingSubscription.value = true
-        _subscriptionError.value = null
+        _subscriptionLoadError.value = null
         subscriptionListenerJob?.cancel()
         subscriptionListenerJob = viewModelScope.launch {
             launch {
                 subscriptionRepository.observeActivePlans(
-                    onError = { msg ->
-                        _subscriptionError.value = msg
-                        _isLoadingSubscription.value = false
-                    }
+                    onError = { _subscriptionLoadError.value = it }
                 ).collect {
                     _subscriptionPlans.value = it
-                    _isLoadingSubscription.value = false
+                    if (it.isNotEmpty()) _subscriptionLoadError.value = null
                 }
             }
             launch {
                 subscriptionRepository.observeActivePaymentMethods(
-                    onError = { msg ->
-                        _subscriptionError.value = msg
-                        _isLoadingSubscription.value = false
-                    }
-                ).collect {
-                    _subscriptionMethods.value = it
-                    _isLoadingSubscription.value = false
-                }
+                    onError = { _subscriptionLoadError.value = it }
+                ).collect { _subscriptionMethods.value = it }
             }
             launch {
                 subscriptionRepository.observeMySubscription(uid).collect { sub ->
@@ -4127,31 +4111,23 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             launch {
                 subscriptionRepository.observeMySubmissions(
                     userId = uid,
-                    onError = { msg ->
-                        if (_subscriptionError.value.isNullOrBlank()) {
-                            _subscriptionError.value = msg
-                        }
-                    }
+                    onError = { _subscriptionLoadError.value = it }
                 ).collect { _paymentSubmissions.value = it }
             }
             launch {
-                subscriptionRepository.observeMyGifts(
-                    userId = uid,
-                    onError = { msg ->
-                        if (_subscriptionError.value.isNullOrBlank()) {
-                            _subscriptionError.value = msg
-                        }
-                    }
-                ).collect { _giftRecords.value = it }
+                subscriptionRepository.observeMyGifts(uid).collect { _giftRecords.value = it }
             }
             launch {
-                subscriptionRepository.observeMyNotifications(userId = uid)
-                    .collect { _subscriptionNotifications.value = it }
+                subscriptionRepository.observeMyNotifications(uid).collect { _subscriptionNotifications.value = it }
             }
         }
     }
 
     fun markSubscriptionNotificationRead(notificationId: String) {
+        if (notificationId.isBlank()) return
+        _subscriptionNotifications.value = _subscriptionNotifications.value.map {
+            if (it.id == notificationId) it.copy(read = true) else it
+        }
         viewModelScope.launch {
             subscriptionRepository.markNotificationRead(notificationId)
         }
@@ -4164,16 +4140,15 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         payerAccountName: String,
         transactionReference: String,
         notes: String,
-        onSuccess: (() -> Unit)? = null
+        onResult: (Boolean) -> Unit = {}
     ) {
         if (_isSubmittingSubscription.value) return
-        val uid = _firebaseUser.value?.uid.orEmpty()
-            .ifBlank { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid.orEmpty() }
         _isSubmittingSubscription.value = true
         viewModelScope.launch {
+            var succeeded = false
             try {
                 val res = subscriptionRepository.submitPaymentRequest(
-                    businessId = uid,
+                    businessId = accountingBusinessId(),
                     shopName = _shopSettings.value.shopName,
                     plan = plan,
                     method = method,
@@ -4183,13 +4158,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     notes = notes
                 )
                 res.onSuccess {
-                    _statusMessage.value = "Payment submitted for admin verification. Your subscription is not active until approved."
-                    onSuccess?.invoke()
+                    succeeded = true
+                    _statusMessage.value = "Payment submitted! Admin will verify it shortly."
                 }.onFailure {
-                    _statusMessage.value = it.message ?: "Unable to submit payment details."
+                    _statusMessage.value = it.message ?: "Unable to submit payment."
                 }
             } finally {
                 _isSubmittingSubscription.value = false
+                onResult(succeeded)
             }
         }
     }
@@ -4199,8 +4175,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         method: PaymentMethodInfo,
         amountEtb: Double,
         transactionReference: String,
-        message: String,
-        onSuccess: (() -> Unit)? = null
+        message: String
     ) {
         if (_isSubmittingSubscription.value) return
         _isSubmittingSubscription.value = true
@@ -4215,7 +4190,6 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
                 res.onSuccess {
                     _statusMessage.value = "Thank you! Your gift reference was recorded."
-                    onSuccess?.invoke()
                 }.onFailure {
                     _statusMessage.value = it.message ?: "Unable to submit gift."
                 }

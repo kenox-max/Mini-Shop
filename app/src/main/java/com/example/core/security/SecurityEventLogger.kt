@@ -3,6 +3,7 @@ package com.example.core.security
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -28,7 +29,7 @@ object SecurityEventLogger {
             val auth = FirebaseAuth.getInstance()
             val user = auth.currentUser ?: return@runCatching
             val dbId = context.getString(R.string.firestore_database_id)
-            val db = FirebaseFirestore.getInstance(dbId)
+            val db = FirebaseFirestore.getInstance(FirebaseApp.getInstance(), dbId)
             val id = "sec_${UUID.randomUUID().toString().replace("-", "").take(20)}"
             val payload = hashMapOf<String, Any>(
                 "actorUid" to user.uid,

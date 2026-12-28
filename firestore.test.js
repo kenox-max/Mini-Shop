@@ -550,3 +550,180 @@ test('agents collection, optional immutable referrals, suspended/inactive backen
   );
 });
 
+test('payment submissions, gifts, legacy user docs, admin testing, and suspended denial', async () => {
+  await testEnv.clearFirestore();
+  const userA = dbFor(
+    testEnv.authenticatedContext('userA', { email: 'ownerA@shop.com', email_verified: true })
+  );
+  const userB = dbFor(
+    testEnv.authenticatedContext('userB', { email: 'ownerB@shop.com', email_verified: true })
+  );
+  const legacyUser = dbFor(
+    testEnv.authenticatedContext('legacy1', { email: 'legacy@shop.com', email_verified: true })
+  );
+  const admin = dbFor(
+    testEnv.authenticatedContext('admin1', { email: 'lako65582@gmail.com', email_verified: true })
+  );
+
+  // Seed active userA, suspended userB, and legacy user missing status field
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = dbFor(ctx);
+    await setDoc(doc(db, 'users', 'userA'), { email: 'ownerA@shop.com', status: 'ACTIVE' });
+    await setDoc(doc(db, 'users', 'userB'), { email: 'ownerB@shop.com', status: 'SUSPENDED' });
+    await setDoc(doc(db, 'users', 'legacy1'), { email: 'legacy@shop.com' });
+  });
+
+  const makePayload = (uid, email, overrides = {}) => ({
+    userId: uid,
+    userEmail: email,
+    businessId: uid,
+    shopName: 'Abebe Mart',
+    planId: 'monthly',
+    planName: 'Monthly Plan',
+    durationDays: 30,
+    isLifetime: false,
+    methodId: 'cbe',
+    methodName: 'Commercial Bank of Ethiopia (CBE)',
+    amountEtb: 120,
+    currency: 'ETB',
+    transactionReference: 'FT2612345678',
+    payerPhone: '0911223344',
+    payerAccountName: 'Abebe Kebede',
+    notes: '',
+    status: 'PENDING',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides
+  });
+
+  // Active user can submit monthly and lifetime payment references
+  await assertSucceeds(setDoc(doc(userA, 'payment_submissions', 'sub_0001'), makePayload('userA', 'ownerA@shop.com')));
+  await assertSucceeds(
+    setDoc(
+      doc(userA, 'payment_submissions', 'sub_0002'),
+      makePayload('userA', 'ownerA@shop.com', { planId: 'lifetime', planName: 'Lifetime', durationDays: 0, isLifetime: true, amountEtb: 1500 })
+    )
+  );
+  // Submitting with payerPhone + payerAccountName and blank reference succeeds
+  await assertSucceeds(
+    setDoc(
+      doc(userA, 'payment_submissions', 'sub_0002b'),
+      makePayload('userA', 'ownerA@shop.com', { transactionReference: '' })
+    )
+  );
+  // Submitting without reference AND without payer account owner/phone is denied
+  await assertFails(
+    setDoc(
+      doc(userA, 'payment_submissions', 'sub_0002c'),
+      makePayload('userA', 'ownerA@shop.com', { transactionReference: '', payerPhone: '', payerAccountName: '' })
+    )
+  );
+
+  // Legacy user doc without status field is allowed
+  await assertSucceeds(setDoc(doc(legacyUser, 'payment_submissions', 'sub_0003'), makePayload('legacy1', 'legacy@shop.com')));
+
+  // Admin can also submit payment reference for testing
+  await assertSucceeds(setDoc(doc(admin, 'payment_submissions', 'sub_0004'), makePayload('admin1', 'lako65582@gmail.com')));
+
+  // Suspended user is denied
+  await assertFails(setDoc(doc(userB, 'payment_submissions', 'sub_0005'), makePayload('userB', 'ownerB@shop.com')));
+
+  // Self-approval and spoofed userId are denied
+  await assertFails(setDoc(doc(userA, 'payment_submissions', 'sub_0006'), makePayload('userA', 'ownerA@shop.com', { status: 'APPROVED' })));
+  await assertFails(setDoc(doc(userA, 'payment_submissions', 'sub_0007'), makePayload('userB', 'ownerA@shop.com')));
+
+  // Cross-user read is denied; owner query is allowed
+  await assertFails(getDoc(doc(legacyUser, 'payment_submissions', 'sub_0001')));
+  await assertSucceeds(getDocs(query(collection(userA, 'payment_submissions'), where('userId', '==', 'userA'))));
+
+  // Client cannot write subscriptions directly
+  await assertFails(setDoc(doc(userA, 'subscriptions', 'userA'), { status: 'ACTIVE', isLifetime: true }));
+
+  // subscription_history: admin-only and immutable
+  await assertSucceeds(
+    setDoc(doc(admin, 'subscription_history', 'hist_0001'), {
+      userId: 'userA',
+      userEmail: 'ownerA@shop.com',
+      shopName: 'Abebe Mart',
+      eventType: 'PAYMENT_APPROVED',
+      planId: 'monthly',
+      planName: 'Monthly Plan',
+      isLifetime: false,
+      durationDays: 30,
+      submissionId: 'sub_0001',
+      sourceGiftId: '',
+      previousStatus: 'NONE',
+      newStatus: 'ACTIVE',
+      startedAt: serverTimestamp(),
+      expiresAt: serverTimestamp(),
+      reason: 'Verified',
+      adminEmail: 'lako65582@gmail.com',
+      createdAt: serverTimestamp()
+    })
+  );
+  await assertFails(getDoc(doc(userA, 'subscription_history', 'hist_0001')));
+  await assertFails(updateDoc(doc(admin, 'subscription_history', 'hist_0001'), { reason: 'Tampered' }));
+  await assertFails(deleteDoc(doc(admin, 'subscription_history', 'hist_0001')));
+
+  // user_notifications: admin creates, owner reads and can only mark read=true
+  await assertSucceeds(
+    setDoc(doc(admin, 'user_notifications', 'notif_0001'), {
+      userId: 'userA',
+      type: 'SUBSCRIPTION_APPROVED',
+      title: 'Payment Approved',
+      message: 'Your Monthly Plan is active.',
+      relatedId: 'sub_0001',
+      read: false,
+      createdAt: serverTimestamp()
+    })
+  );
+  await assertFails(
+    setDoc(doc(userA, 'user_notifications', 'notif_fake'), {
+      userId: 'userA',
+      type: 'SUBSCRIPTION_APPROVED',
+      title: 'Fake',
+      message: 'Spoof',
+      relatedId: '',
+      read: false,
+      createdAt: serverTimestamp()
+    })
+  );
+  await assertSucceeds(getDocs(query(collection(userA, 'user_notifications'), where('userId', '==', 'userA'))));
+  await assertFails(getDoc(doc(legacyUser, 'user_notifications', 'notif_0001')));
+  await assertSucceeds(updateDoc(doc(userA, 'user_notifications', 'notif_0001'), { read: true, readAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(userA, 'user_notifications', 'notif_0001'), { message: 'Edited' }));
+
+  // Gift submission allowed for active user, denied for suspended user
+  await assertSucceeds(
+    setDoc(doc(userA, 'gifts', 'gift_0001'), {
+      userId: 'userA',
+      userEmail: 'ownerA@shop.com',
+      senderName: 'Abebe',
+      methodId: 'telebirr',
+      methodName: 'Telebirr',
+      amountEtb: 100,
+      currency: 'ETB',
+      transactionReference: 'TB987654',
+      message: 'Great app!',
+      status: 'PENDING',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+  await assertFails(
+    setDoc(doc(userB, 'gifts', 'gift_0002'), {
+      userId: 'userB',
+      userEmail: 'ownerB@shop.com',
+      senderName: 'Blocked',
+      methodId: 'telebirr',
+      methodName: 'Telebirr',
+      amountEtb: 100,
+      currency: 'ETB',
+      transactionReference: 'TB000000',
+      message: '',
+      status: 'PENDING',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
+});

@@ -3,42 +3,47 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -85,36 +91,27 @@ fun SubscriptionScreen(
     submissions: List<PaymentSubmissionRecord>,
     gifts: List<GiftRecord>,
     notifications: List<UserNotificationRecord> = emptyList(),
+    loadError: String? = null,
     isSubmitting: Boolean,
-    isLoading: Boolean = false,
-    errorMessage: String? = null,
-    onRefresh: () -> Unit = {},
-    onMarkNotificationRead: (String) -> Unit = {},
     onSubmitPayment: (
         plan: SubscriptionPlan,
         method: PaymentMethodInfo,
         payerPhone: String,
         payerAccountName: String,
-        transactionReference: String,
-        notes: String,
-        onSuccess: () -> Unit
-    ) -> Unit,
-    onSubmitGift: (
-        senderName: String,
-        method: PaymentMethodInfo,
-        amountEtb: Double,
         reference: String,
-        message: String,
-        onSuccess: () -> Unit
+        notes: String,
+        onResult: (Boolean) -> Unit
     ) -> Unit,
+    onMarkNotificationRead: (String) -> Unit = {},
+    onSubmitGift: (senderName: String, method: PaymentMethodInfo, amountEtb: Double, reference: String, message: String) -> Unit,
     onNotify: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Plans & Pay", "History", "Gift")
+    val unreadCount = remember(notifications) { notifications.count { !it.read } }
+    val tabs = listOf("Plans & Pay", if (unreadCount > 0) "History ($unreadCount)" else "History", "Gift")
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
-    val dateTimeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
 
     Scaffold(
         topBar = {
@@ -123,11 +120,6 @@ fun SubscriptionScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("sub_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onRefresh, modifier = Modifier.testTag("sub_refresh_button")) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
                 }
             )
@@ -156,32 +148,25 @@ fun SubscriptionScreen(
                     subscription = subscription,
                     plans = plans,
                     paymentMethods = paymentMethods,
-                    notifications = notifications,
+                    loadError = loadError,
                     isSubmitting = isSubmitting,
-                    isLoading = isLoading,
-                    errorMessage = errorMessage,
                     dateFmt = dateFmt,
-                    onRefresh = onRefresh,
-                    onMarkNotificationRead = onMarkNotificationRead,
-                    onOpenGiftTab = { selectedTab = 2 },
                     onSubmitPayment = onSubmitPayment,
+                    onSubmittedSuccess = { selectedTab = 1 },
                     onNotify = onNotify
                 )
                 1 -> HistoryTab(
                     submissions = submissions,
                     gifts = gifts,
-                    dateTimeFmt = dateTimeFmt
+                    notifications = notifications,
+                    dateFmt = dateFmt,
+                    onMarkNotificationRead = onMarkNotificationRead
                 )
                 2 -> GiftTab(
-                    context = context,
                     defaultSender = ownerName.ifBlank { shopName },
                     paymentMethods = paymentMethods,
                     isSubmitting = isSubmitting,
-                    isLoading = isLoading,
-                    errorMessage = errorMessage,
-                    onRefresh = onRefresh,
-                    onSubmitGift = onSubmitGift,
-                    onNotify = onNotify
+                    onSubmitGift = onSubmitGift
                 )
             }
         }
@@ -195,426 +180,459 @@ private fun PlansAndPayTab(
     subscription: UserSubscription?,
     plans: List<SubscriptionPlan>,
     paymentMethods: List<PaymentMethodInfo>,
-    notifications: List<UserNotificationRecord>,
+    loadError: String?,
     isSubmitting: Boolean,
-    isLoading: Boolean,
-    errorMessage: String?,
     dateFmt: SimpleDateFormat,
-    onRefresh: () -> Unit,
-    onMarkNotificationRead: (String) -> Unit,
-    onOpenGiftTab: () -> Unit,
-    onSubmitPayment: (SubscriptionPlan, PaymentMethodInfo, String, String, String, String, () -> Unit) -> Unit,
+    onSubmitPayment: (SubscriptionPlan, PaymentMethodInfo, String, String, String, String, (Boolean) -> Unit) -> Unit,
+    onSubmittedSuccess: () -> Unit,
     onNotify: (String) -> Unit
 ) {
-    // Do NOT key remember() on plans/paymentMethods so live updates preserve the user's choice.
+    var currentStep by remember { mutableIntStateOf(1) }
     var selectedPlanId by remember { mutableStateOf("") }
     var selectedMethodId by remember { mutableStateOf("") }
-    var payerPhoneText by remember { mutableStateOf("") }
-    var payerAccountNameText by remember { mutableStateOf(defaultOwnerName) }
+    var payerAccountNameText by remember(defaultOwnerName) { mutableStateOf(defaultOwnerName) }
     var referenceText by remember { mutableStateOf("") }
+    var phoneText by remember { mutableStateOf("") }
     var notesText by remember { mutableStateOf("") }
 
-    val selectedPlan = plans.firstOrNull { it.id == selectedPlanId } ?: plans.firstOrNull()
-    val selectedMethod = paymentMethods.firstOrNull { it.id == selectedMethodId } ?: paymentMethods.firstOrNull()
-    val unreadNotifications = notifications.filter { !it.read }
+    val selectedPlan = plans.firstOrNull { it.id == selectedPlanId }
+    val selectedMethod = paymentMethods.firstOrNull { it.id == selectedMethodId }
+    val effectiveStep = when {
+        currentStep >= 3 && selectedPlan != null && selectedMethod != null -> 3
+        currentStep >= 2 && selectedPlan != null -> 2
+        else -> 1
+    }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .imePadding(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            CurrentStatusCard(subscription = subscription, dateFmt = dateFmt)
-        }
+        CurrentStatusCard(subscription = subscription, dateFmt = dateFmt)
 
-        if (unreadNotifications.isNotEmpty()) {
-            items(unreadNotifications, key = { it.id }) { notif ->
-                val isNegative = notif.type.contains("REJECT") || notif.type.contains("SUSPEND")
-                Card(
-                    modifier = Modifier.fillMaxWidth().testTag("sub_notification_${notif.id}"),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isNegative) MaterialTheme.colorScheme.errorContainer
-                        else MaterialTheme.colorScheme.secondaryContainer
-                    )
+        PaymentStepProgressBar(
+            currentStep = effectiveStep,
+            hasPlan = selectedPlan != null,
+            hasMethod = selectedMethod != null,
+            onStepClick = { step ->
+                if (step < effectiveStep ||
+                    (step == 2 && selectedPlan != null) ||
+                    (step == 3 && selectedPlan != null && selectedMethod != null)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(notif.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { onMarkNotificationRead(notif.id) }) {
-                                Text("Dismiss")
-                            }
-                        }
-                        Text(notif.message, style = MaterialTheme.typography.bodySmall)
-                    }
+                    currentStep = step
                 }
             }
-        }
+        )
 
-        if (!errorMessage.isNullOrBlank()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth().testTag("sub_error_card"),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+        AnimatedContent(
+            targetState = effectiveStep,
+            modifier = Modifier.weight(1f),
+            transitionSpec = {
+                val forward = targetState > initialState
+                (fadeIn(tween(240)) +
+                    slideInHorizontally(tween(260)) { full -> if (forward) full / 3 else -full / 3 } +
+                    scaleIn(initialScale = 0.96f, animationSpec = tween(240))) togetherWith
+                    (fadeOut(tween(180)) +
+                        slideOutHorizontally(tween(220)) { full -> if (forward) -full / 4 else full / 4 })
+            },
+            label = "subscription_step_transition"
+        ) { step ->
+            when (step) {
+                1 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        OutlinedButton(onClick = onRefresh, modifier = Modifier.testTag("sub_retry_button")) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Step 1: Choose a Plan
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Step 1: Choose a Plan", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = onOpenGiftTab) {
-                    Icon(Icons.Default.CardGiftcard, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Send Gift")
-                }
-            }
-        }
-
-        if (isLoading && plans.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Loading subscription plans...", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-        } else if (plans.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "No active subscription plans are available yet. Ensure plans are published in the Admin Portal and tap Retry.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(onClick = onRefresh) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
-                        }
-                    }
-                }
-            }
-        } else {
-            items(plans, key = { it.id }) { plan ->
-                val isSelected = selectedPlan?.id == plan.id
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selectedPlanId = plan.id }
-                        .testTag("sub_plan_${plan.code.ifBlank { plan.id }}"),
-                    border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(plan.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                if (plan.isLifetime) "One-time lifetime access (does not expire)" else "${plan.durationDays} days validity",
+                                "Choose a Plan",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Select a plan to reveal payment account options.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (plan.description.isNotBlank()) {
-                                Text(plan.description, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                formatPrice(plan.priceEtb, plan.currency),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (isSelected) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = "Selected", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                            }
                         }
                     }
-                }
-            }
-        }
 
-        // Step 2: Select Payment Method
-        item {
-            Text("Step 2: Select Payment Method", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
-
-        if (isLoading && paymentMethods.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Loading payment accounts...", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-        } else if (paymentMethods.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "No payment accounts are available yet. Payment accounts are configured in the Admin Portal.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(onClick = onRefresh) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
-                        }
-                    }
-                }
-            }
-        } else {
-            items(paymentMethods, key = { it.id }) { method ->
-                val isSelected = selectedMethod?.id == method.id
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selectedMethodId = method.id }
-                        .testTag("sub_method_${method.id}"),
-                    border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(method.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text("Account / Phone: ${method.accountNumber}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Holder: ${method.accountHolder}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (isSelected) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "Selected", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Step 3: Payment Instructions
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth().testTag("sub_instructions_card"),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = if (selectedPlan != null && selectedMethod != null) {
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                } else null
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Step 3: Payment Instructions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (selectedPlan == null || selectedMethod == null) {
-                        Text(
-                            "Select a subscription plan and payment method above to view your payment instructions.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        InstructionRow("Selected Plan", "${selectedPlan.name} (${if (selectedPlan.isLifetime) "Lifetime" else "${selectedPlan.durationDays} days"})")
-                        InstructionRow("Amount to Pay", formatPrice(selectedPlan.priceEtb, selectedPlan.currency))
-                        HorizontalDivider()
-                        InstructionRow("Payment Recipient", selectedMethod.name)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Account / Phone Number", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(selectedMethod.accountNumber, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    copyToClipboard(context, selectedMethod.name, selectedMethod.accountNumber)
-                                    onNotify("Copied ${selectedMethod.name} account number.")
-                                },
-                                modifier = Modifier.testTag("copy_method_${selectedMethod.id}")
+                    if (plans.isEmpty()) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (!loadError.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    }
+                                )
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Copy")
-                            }
-                        }
-                        InstructionRow("Account Holder Name", selectedMethod.accountHolder)
-                        if (selectedMethod.instructions.isNotBlank()) {
-                            Text(selectedMethod.instructions, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Text(
-                                    "Complete the payment externally using your bank app or Telebirr, then return to Fen Shop and submit your sender details in Step 4 below.",
-                                    style = MaterialTheme.typography.bodySmall
+                                    loadError ?: "Plans are loading or not yet published by the administrator. Connect to the internet to refresh.",
+                                    modifier = Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (!loadError.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                         }
+                    } else {
+                        items(plans, key = { it.id }) { plan ->
+                            val isSelected = selectedPlan?.id == plan.id
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedPlanId = plan.id
+                                        currentStep = 2
+                                    }
+                                    .testTag("sub_plan_${plan.code.ifBlank { plan.id }}"),
+                                border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            plan.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            if (plan.isLifetime) "One-time lifetime access" else "${plan.durationDays} days access",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (plan.description.isNotBlank()) {
+                                            Text(plan.description, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            String.format(Locale.US, "%.0f %s", plan.priceEtb, plan.currency),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = if (isSelected) "Selected" else "Continue with plan",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        // Step 4: Submit Payment Information (NO screenshot required)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Step 4: Submit Payment Information", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (selectedPlan == null || selectedMethod == null) {
-                        Text(
-                            "Select a subscription plan and payment method above (tap Retry if they haven't loaded yet) to verify your payment.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text(
-                            "No screenshot upload required. Enter the account details you used to pay so our team can verify your transfer.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = payerPhoneText,
-                            onValueChange = { payerPhoneText = it },
-                            label = { Text("Account / Phone Number Used to Pay *") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sub_phone_input")
-                        )
-                        OutlinedTextField(
-                            value = payerAccountNameText,
-                            onValueChange = { payerAccountNameText = it },
-                            label = { Text("Name of Account Owner Used to Pay *") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sub_account_owner_input")
-                        )
-                        OutlinedTextField(
-                            value = referenceText,
-                            onValueChange = { referenceText = it },
-                            label = { Text("Transaction Reference / Receipt ID (optional)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sub_reference_input")
-                        )
-                        OutlinedTextField(
-                            value = notesText,
-                            onValueChange = { notesText = it },
-                            label = { Text("Notes (optional)") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                "Submitting payment information does not automatically activate your subscription. An administrator will verify your payment and notify you.",
-                                modifier = Modifier.padding(10.dp),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        val canSubmit = !isSubmitting &&
-                            payerPhoneText.isNotBlank() &&
-                            payerAccountNameText.isNotBlank()
-                        Button(
-                            onClick = {
-                                onSubmitPayment(
-                                    selectedPlan,
-                                    selectedMethod,
-                                    payerPhoneText,
-                                    payerAccountNameText,
-                                    referenceText,
-                                    notesText
+                2 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    selectedPlan?.let { plan ->
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    payerPhoneText = ""
-                                    referenceText = ""
-                                    notesText = ""
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "Selected Plan",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            "${plan.name} · ${String.format(Locale.US, "%.0f %s", plan.priceEtb, plan.currency)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { currentStep = 1 },
+                                        modifier = Modifier.testTag("sub_change_plan_button")
+                                    ) {
+                                        Text("Change")
+                                    }
                                 }
-                            },
-                            enabled = canSubmit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sub_submit_button")
-                        ) {
-                            Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (isSubmitting) "Submitting..." else "Submit Payment for Verification")
-                        }
-                        if (!isSubmitting && !canSubmit) {
-                            val missing = when {
-                                payerPhoneText.isBlank() && payerAccountNameText.isBlank() ->
-                                    "Enter the account/phone number and account owner name used to pay."
-                                payerPhoneText.isBlank() ->
-                                    "Enter the account or phone number used to pay."
-                                else ->
-                                    "Enter the name of the account owner used to pay."
                             }
+                        }
+                    }
+
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                missing,
-                                style = MaterialTheme.typography.labelSmall,
+                                "Choose Payment Method",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Transfer manually (no screenshot needed), then tap the method to continue.",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    if (paymentMethods.isEmpty()) {
+                        item {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "Payment accounts are managed in the Admin Portal and will appear here when online.",
+                                    modifier = Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(paymentMethods, key = { it.id }) { method ->
+                            val isSelected = selectedMethod?.id == method.id
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedMethodId = method.id
+                                        currentStep = 3
+                                    }
+                                    .testTag("sub_method_${method.id}"),
+                                border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            method.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "Account: ${method.accountNumber}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            "Name: ${method.accountHolder}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (method.instructions.isNotBlank()) {
+                                            Text(method.instructions, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText(method.name, method.accountNumber))
+                                            onNotify("Copied ${method.name} account number.")
+                                        },
+                                        modifier = Modifier.testTag("copy_method_${method.id}")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy account number")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        OutlinedButton(
+                            onClick = { currentStep = 1 },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sub_step2_back_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Back to Plans")
+                        }
+                    }
+                }
+
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (selectedPlan != null && selectedMethod != null) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            "${selectedPlan.name} · ${String.format(Locale.US, "%.0f %s", selectedPlan.priceEtb, selectedPlan.currency)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "${selectedMethod.name} (${selectedMethod.accountNumber})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText(selectedMethod.name, selectedMethod.accountNumber))
+                                            onNotify("Copied ${selectedMethod.name} account number.")
+                                        },
+                                        modifier = Modifier.testTag("copy_method_step3")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy account number")
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        "Confirm Your Payment Details",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    OutlinedTextField(
+                                        value = payerAccountNameText,
+                                        onValueChange = { payerAccountNameText = it },
+                                        label = { Text("Sender Account Owner Name *") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sub_payer_name_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = phoneText,
+                                        onValueChange = { phoneText = it },
+                                        label = { Text("Sender Account / Phone Number *") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sub_phone_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = referenceText,
+                                        onValueChange = { referenceText = it },
+                                        label = { Text("Transaction Reference / Receipt ID (optional)") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sub_reference_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = notesText,
+                                        onValueChange = { notesText = it },
+                                        label = { Text("Notes (optional)") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        onClick = {
+                                            onSubmitPayment(
+                                                selectedPlan,
+                                                selectedMethod,
+                                                phoneText,
+                                                payerAccountNameText,
+                                                referenceText,
+                                                notesText
+                                            ) { ok ->
+                                                if (ok) {
+                                                    referenceText = ""
+                                                    notesText = ""
+                                                    selectedPlanId = ""
+                                                    selectedMethodId = ""
+                                                    currentStep = 1
+                                                    onSubmittedSuccess()
+                                                }
+                                            }
+                                        },
+                                        enabled = !isSubmitting &&
+                                            payerAccountNameText.isNotBlank() &&
+                                            phoneText.isNotBlank(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sub_submit_button")
+                                    ) {
+                                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (isSubmitting) "Submitting..." else "Submit Payment for Verification")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { currentStep = 2 },
+                                        enabled = !isSubmitting,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sub_step3_back_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Change Payment Method")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -624,19 +642,86 @@ private fun PlansAndPayTab(
 }
 
 @Composable
-private fun InstructionRow(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+private fun PaymentStepProgressBar(
+    currentStep: Int,
+    hasPlan: Boolean,
+    hasMethod: Boolean,
+    onStepClick: (Int) -> Unit
+) {
+    val steps = listOf(1 to "Plan", 2 to "Pay", 3 to "Submit")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        steps.forEach { (stepNum, label) ->
+            val completed = stepNum < currentStep
+            val active = stepNum == currentStep
+            val unlocked = stepNum == 1 || (stepNum == 2 && hasPlan) || (stepNum == 3 && hasPlan && hasMethod)
+            val bg = when {
+                active -> MaterialTheme.colorScheme.primaryContainer
+                completed -> MaterialTheme.colorScheme.secondaryContainer
+                else -> MaterialTheme.colorScheme.surfaceContainerLow
+            }
+            val dotBg = when {
+                active || completed -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+            Surface(
+                color = bg,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(enabled = unlocked) { onStepClick(stepNum) }
+                    .testTag("sub_step_indicator_$stepNum")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(dotBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (completed) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        } else {
+                            Text(
+                                text = stepNum.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (unlocked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun CurrentStatusCard(subscription: UserSubscription?, dateFmt: SimpleDateFormat) {
-    val suspended = subscription?.isSuspended() == true
     val active = subscription?.isActiveNow() == true
     val dueSoon = subscription?.isRenewalDueSoon() == true
     val expired = subscription?.isExpired() == true
+    val suspended = subscription?.isSuspended() == true
     val containerColor = when {
         suspended || expired -> MaterialTheme.colorScheme.errorContainer
         dueSoon -> MaterialTheme.colorScheme.tertiaryContainer
@@ -669,24 +754,16 @@ private fun CurrentStatusCard(subscription: UserSubscription?, dateFmt: SimpleDa
                     fontWeight = FontWeight.Bold
                 )
                 val subtitle = when {
-                    suspended -> subscription.renewalAlertMessage()
-                    expired -> subscription.renewalAlertMessage()
-                    !active -> "Choose a plan and submit your manual payment details below to activate or renew."
-                    subscription.isLifetime -> {
-                        val started = subscription.startedAtMs?.let { " (active since ${dateFmt.format(Date(it))})" }.orEmpty()
-                        "Lifetime access — never expires$started."
-                    }
+                    suspended || expired -> subscription.renewalAlertMessage()
+                    !active -> "Choose a plan below to submit payment for verification."
+                    subscription.isLifetime -> "Lifetime access — never expires."
                     dueSoon -> subscription.renewalAlertMessage()
-                    else -> {
-                        val started = subscription.startedAtMs?.let { "Started ${dateFmt.format(Date(it))} · " }.orEmpty()
-                        "${started}Valid until ${subscription.expiresAtMs?.let { dateFmt.format(Date(it)) } ?: "-"} (${subscription.daysRemaining()} days left)"
-                    }
+                    else -> "Valid until ${subscription.expiresAtMs?.let { dateFmt.format(Date(it)) } ?: "-"} (${subscription.daysRemaining()} days left)"
                 }
                 Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
-            when {
-                suspended -> Icon(Icons.Default.Block, contentDescription = "Suspended", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(28.dp))
-                active && !dueSoon -> Icon(Icons.Default.Verified, contentDescription = "Active subscription", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+            if (active && !dueSoon) {
+                Icon(Icons.Default.Verified, contentDescription = "Active subscription", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
             }
         }
     }
@@ -696,13 +773,68 @@ private fun CurrentStatusCard(subscription: UserSubscription?, dateFmt: SimpleDa
 private fun HistoryTab(
     submissions: List<PaymentSubmissionRecord>,
     gifts: List<GiftRecord>,
-    dateTimeFmt: SimpleDateFormat
+    notifications: List<UserNotificationRecord>,
+    dateFmt: SimpleDateFormat,
+    onMarkNotificationRead: (String) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (notifications.isNotEmpty()) {
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Notifications,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("Updates & Notifications", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            items(notifications, key = { it.id }) { notif ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("sub_notification_${notif.id}"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (notif.read) {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(notif.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(notif.message, style = MaterialTheme.typography.bodySmall)
+                            if (notif.createdAtMs > 0L) {
+                                Text(
+                                    dateFmt.format(Date(notif.createdAtMs)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (!notif.read) {
+                            TextButton(onClick = { onMarkNotificationRead(notif.id) }) {
+                                Text("Mark read")
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.size(4.dp)) }
+        }
+
         item {
             Text("Payment Submissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         }
@@ -715,39 +847,21 @@ private fun HistoryTab(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${sub.planName} · ${formatPrice(sub.amountEtb, sub.currency)}", fontWeight = FontWeight.SemiBold)
+                            Text("${sub.planName} · ${String.format(Locale.US, "%.0f %s", sub.amountEtb, sub.currency)}", fontWeight = FontWeight.SemiBold)
                             StatusPill(sub.status)
                         }
-                        Text(sub.methodName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (sub.payerAccountName.isNotBlank() || sub.payerPhone.isNotBlank()) {
-                            Text(
-                                "Paid by: ${sub.payerAccountName.ifBlank { "-" }}${if (sub.payerPhone.isNotBlank()) " (${sub.payerPhone})" else ""}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                        val detailParts = buildList {
+                            add(sub.methodName)
+                            if (sub.payerAccountName.isNotBlank()) add("From: ${sub.payerAccountName}")
+                            if (sub.payerPhone.isNotBlank()) add(sub.payerPhone)
+                            if (sub.transactionReference.isNotBlank()) add("Ref: ${sub.transactionReference}")
                         }
-                        if (sub.transactionReference.isNotBlank()) {
-                            Text("Ref: ${sub.transactionReference}", style = MaterialTheme.typography.bodySmall)
-                        }
+                        Text(detailParts.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
                         if (sub.createdAtMs > 0L) {
-                            Text("Submitted ${dateTimeFmt.format(Date(sub.createdAtMs))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (sub.reviewedAtMs > 0L) {
-                            Text("Reviewed ${dateTimeFmt.format(Date(sub.reviewedAtMs))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Submitted ${dateFmt.format(Date(sub.createdAtMs))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (sub.adminNote.isNotBlank()) {
-                            val isRejected = sub.status == "REJECTED"
-                            Surface(
-                                color = if (isRejected) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
-                                shape = MaterialTheme.shapes.small,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    if (isRejected) "Rejection reason: ${sub.adminNote}" else "Admin note: ${sub.adminNote}",
-                                    modifier = Modifier.padding(8.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isRejected) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
+                            Text("Admin note: ${sub.adminNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -757,13 +871,13 @@ private fun HistoryTab(
         if (gifts.isNotEmpty()) {
             item {
                 Spacer(Modifier.size(8.dp))
-                Text("Voluntary Gifts (Separate from Subscriptions)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Gifts Sent (Separate from Subscriptions)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
             items(gifts, key = { it.id }) { gift ->
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatPrice(gift.amountEtb, gift.currency), fontWeight = FontWeight.SemiBold)
+                            Text("${String.format(Locale.US, "%.0f %s", gift.amountEtb, gift.currency)}", fontWeight = FontWeight.SemiBold)
                             StatusPill(gift.status)
                         }
                         Text("${gift.methodName} • Ref: ${gift.transactionReference}", style = MaterialTheme.typography.bodySmall)
@@ -779,18 +893,13 @@ private fun HistoryTab(
 
 @Composable
 private fun GiftTab(
-    context: Context,
     defaultSender: String,
     paymentMethods: List<PaymentMethodInfo>,
     isSubmitting: Boolean,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onRefresh: () -> Unit,
-    onSubmitGift: (String, PaymentMethodInfo, Double, String, String, () -> Unit) -> Unit,
-    onNotify: (String) -> Unit
+    onSubmitGift: (String, PaymentMethodInfo, Double, String, String) -> Unit
 ) {
     var sender by remember(defaultSender) { mutableStateOf(defaultSender) }
-    var selectedMethodId by remember { mutableStateOf("") }
+    var selectedMethodId by remember(paymentMethods) { mutableStateOf(paymentMethods.firstOrNull()?.id.orEmpty()) }
     var amountText by remember { mutableStateOf("") }
     var referenceText by remember { mutableStateOf("") }
     var messageText by remember { mutableStateOf("") }
@@ -798,9 +907,7 @@ private fun GiftTab(
     val amountVal = amountText.trim().toDoubleOrNull() ?: 0.0
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -811,27 +918,9 @@ private fun GiftTab(
                     Column {
                         Text("Optional Support Gift", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Gifts are voluntary contributions to support Fen Shop and are strictly separate from subscriptions. Sending a gift does not automatically activate or extend any subscription plan.",
+                            "Gifts help support ongoing development and are completely separate from subscription plans.",
                             style = MaterialTheme.typography.bodySmall
                         )
-                    }
-                }
-            }
-        }
-
-        if (!errorMessage.isNullOrBlank()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                        OutlinedButton(onClick = onRefresh) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
-                        }
                     }
                 }
             }
@@ -847,58 +936,15 @@ private fun GiftTab(
             )
         }
 
-        if (isLoading && paymentMethods.isEmpty()) {
+        if (paymentMethods.isNotEmpty()) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("Loading payment methods...", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        } else if (paymentMethods.isEmpty()) {
-            item {
-                OutlinedButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Load Payment Methods")
-                }
-            }
-        } else {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     paymentMethods.forEach { method ->
                         FilterChip(
                             selected = selectedMethod?.id == method.id,
                             onClick = { selectedMethodId = method.id },
                             label = { Text(method.name) }
                         )
-                    }
-                }
-            }
-            if (selectedMethod != null) {
-                item {
-                    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(selectedMethod.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                                Text(selectedMethod.accountNumber, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                Text(selectedMethod.accountHolder, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = {
-                                copyToClipboard(context, selectedMethod.name, selectedMethod.accountNumber)
-                                onNotify("Copied ${selectedMethod.name} account number.")
-                            }) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy account number")
-                            }
-                        }
                     }
                 }
             }
@@ -939,35 +985,20 @@ private fun GiftTab(
         }
 
         item {
-            val canSubmitGift = !isSubmitting && selectedMethod != null && amountVal > 0.0 && referenceText.isNotBlank()
             Button(
                 onClick = {
                     val m = selectedMethod ?: return@Button
-                    onSubmitGift(sender, m, amountVal, referenceText, messageText) {
-                        amountText = ""
-                        referenceText = ""
-                        messageText = ""
-                    }
+                    onSubmitGift(sender, m, amountVal, referenceText, messageText)
+                    amountText = ""
+                    referenceText = ""
+                    messageText = ""
                 },
-                enabled = canSubmitGift,
+                enabled = !isSubmitting && selectedMethod != null && amountVal > 0.0 && referenceText.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("gift_submit_button")
             ) {
-                Text(if (isSubmitting) "Sending..." else "Record Voluntary Gift")
-            }
-            if (!isSubmitting && !canSubmitGift) {
-                val hint = when {
-                    selectedMethod == null -> "Load and select a payment method above first."
-                    amountVal <= 0.0 -> "Enter a gift amount greater than 0."
-                    else -> "Enter your transaction reference above to submit."
-                }
-                Text(
-                    hint,
-                    modifier = Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text(if (isSubmitting) "Sending..." else "Record Gift")
             }
         }
     }
@@ -977,7 +1008,7 @@ private fun GiftTab(
 private fun StatusPill(status: String) {
     val bg = when (status) {
         "APPROVED", "RECEIVED", "THANKED" -> MaterialTheme.colorScheme.primaryContainer
-        "REJECTED", "NOT_FOUND", "SUSPENDED" -> MaterialTheme.colorScheme.errorContainer
+        "REJECTED", "NOT_FOUND" -> MaterialTheme.colorScheme.errorContainer
         else -> MaterialTheme.colorScheme.tertiaryContainer
     }
     Surface(color = bg, shape = MaterialTheme.shapes.small) {
@@ -988,13 +1019,4 @@ private fun StatusPill(status: String) {
             fontWeight = FontWeight.SemiBold
         )
     }
-}
-
-private fun formatPrice(amount: Double, currency: String): String {
-    return String.format(Locale.US, "%,.0f %s", amount, currency.ifBlank { "ETB" })
-}
-
-private fun copyToClipboard(context: Context, label: String, value: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText(label, value))
 }

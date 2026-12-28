@@ -667,7 +667,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onDismissUpdateBanner = vm::dismissAppUpdateBanner,
                                         moduleCounters = moduleCounters,
                                         enabledModules = enabledModules,
-                                        subscription = vm.userSubscription.collectAsStateWithLifecycle().value
+                                        subscription = vm.userSubscription.collectAsStateWithLifecycle().value,
+                                        unreadSubNotifications = vm.subscriptionNotifications.collectAsStateWithLifecycle().value.count { !it.read }
                                     )
                                 }
 
@@ -990,9 +991,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val submissions by vm.paymentSubmissions.collectAsStateWithLifecycle()
                                     val gifts by vm.giftRecords.collectAsStateWithLifecycle()
                                     val notifications by vm.subscriptionNotifications.collectAsStateWithLifecycle()
+                                    val loadError by vm.subscriptionLoadError.collectAsStateWithLifecycle()
                                     val isSubmitting by vm.isSubmittingSubscription.collectAsStateWithLifecycle()
-                                    val isLoading by vm.isLoadingSubscription.collectAsStateWithLifecycle()
-                                    val subError by vm.subscriptionError.collectAsStateWithLifecycle()
                                     LaunchedEffect(firebaseUser?.uid) { vm.startSubscriptionListeners() }
                                     SubscriptionScreen(
                                         shopName = shopSettings.shopName,
@@ -1003,17 +1003,13 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         submissions = submissions,
                                         gifts = gifts,
                                         notifications = notifications,
+                                        loadError = loadError,
                                         isSubmitting = isSubmitting,
-                                        isLoading = isLoading,
-                                        errorMessage = subError,
-                                        onRefresh = vm::startSubscriptionListeners,
+                                        onSubmitPayment = { plan, method, phone, accountName, ref, notes, onDone ->
+                                            vm.submitSubscriptionPayment(plan, method, phone, accountName, ref, notes, onDone)
+                                        },
                                         onMarkNotificationRead = vm::markSubscriptionNotificationRead,
-                                        onSubmitPayment = { plan, method, payerPhone, payerAccountName, ref, notes, onSuccess ->
-                                            vm.submitSubscriptionPayment(plan, method, payerPhone, payerAccountName, ref, notes, onSuccess)
-                                        },
-                                        onSubmitGift = { sender, method, amount, ref, message, onSuccess ->
-                                            vm.submitSupportGift(sender, method, amount, ref, message, onSuccess)
-                                        },
+                                        onSubmitGift = vm::submitSupportGift,
                                         onNotify = vm::postStatusMessage,
                                         onBack = { navController.popBackStack() }
                                     )
