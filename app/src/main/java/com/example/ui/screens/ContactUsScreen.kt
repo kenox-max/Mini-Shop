@@ -20,11 +20,13 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
@@ -241,6 +243,89 @@ fun ContactUsScreen(
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Legal & Policies",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            launchContactUri(
+                                context,
+                                "https://kenox-max.github.io/Mini-Shop/privacy.html",
+                                strings.noAppForLinkMsg
+                            )
+                        }
+                        .testTag("contact_legal_privacy")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.PrivacyTip, contentDescription = "Privacy Policy", tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Privacy Policy", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "How your shop data is stored and protected",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open Privacy Policy",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+            }
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            launchContactUri(
+                                context,
+                                "https://kenox-max.github.io/Mini-Shop/terms.html",
+                                strings.noAppForLinkMsg
+                            )
+                        }
+                        .testTag("contact_legal_terms")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Description, contentDescription = "Terms of Service", tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Terms of Service", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Usage rules, subscriptions, and responsibilities",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Open Terms of Service",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
                     }
                 }
             }

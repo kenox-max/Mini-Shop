@@ -233,7 +233,7 @@ object CategoryProfileRegistry {
         sampleHighlights = listOf("FEFO Batches", "Rx & Dispensing", "Blocks Expired Sales"),
         defaultEnabledModules = listOf("batch_fefo", "pharmacy_rx"),
         availableOptionalModules = listOf("cashier_shifts"),
-        dashboardWidgets = listOf("PHARMACY_OPERATIONS_CARD", "EXPIRY_ALERT_BANNER")
+        dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
     )
 
     val groceryProfile = BusinessCategoryProfile(
@@ -986,7 +986,7 @@ object CategoryProfileRegistry {
             "project_sales",
             "bookshop_bundles"
         ),
-        dashboardWidgets = listOf("OTHER_PROFILE_CARD")
+        dashboardWidgets = emptyList()
     )
 
     val defaultProfiles: List<BusinessCategoryProfile> = listOf(
@@ -1096,6 +1096,38 @@ object CategoryProfileRegistry {
             ExpiryStatus.EXPIRING_SOON
         } else {
             ExpiryStatus.OK
+        }
+    }
+
+    fun isWithinOneMonthOrExpired(
+        expiryDateMs: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val days = daysUntilExpiry(expiryDateMs, nowMs) ?: return false
+        return days <= 30
+    }
+
+    fun formatExpiryCountdown(
+        expiryDateMs: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        val days = daysUntilExpiry(expiryDateMs, nowMs) ?: return null
+        return when {
+            days < -1 -> {
+                val ago = -days
+                if (ago >= 60) "${ago / 30} months ago (expired)"
+                else if (ago >= 30) "1 month ago (expired)"
+                else "Expired $ago days ago"
+            }
+            days == -1 -> "Expired 1 day ago"
+            days == 0 -> "Expires today"
+            days == 1 -> "1 day left"
+            days < 30 -> "$days days left"
+            days < 60 -> "1 month left"
+            else -> {
+                val months = days / 30
+                "$months months left"
+            }
         }
     }
 

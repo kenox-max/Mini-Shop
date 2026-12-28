@@ -241,6 +241,164 @@ class OrganizationRepository(private val db: MiniShopDatabase) {
         }
     }
 
+    /**
+     * Same-business inter-branch borrow request. Does not move stock until the owner approves it.
+     */
+    suspend fun createBorrowRequest(
+        businessId: String,
+        fromBranchKey: String,
+        fromBranchName: String,
+        toBranchKey: String,
+        toBranchName: String,
+        items: List<TransferDraftLine>,
+        notes: String = "",
+        requestedBy: String = "BRANCH"
+    ): Result<StockTransferEntity> = runCatching {
+        require(businessId.isNotBlank()) { "Business ID is required." }
+        require(fromBranchKey.isNotBlank() && toBranchKey.isNotBlank()) { "Select both lending and borrowing branches." }
+        require(fromBranchKey != toBranchKey) { "Borrowing and lending branches must be different." }
+        require(items.isNotEmpty()) { "Select at least one product to borrow." }
+        require(items.all { it.requestedQtyMilli > 0L }) { "Borrow quantities must be greater than zero." }
+
+        val now = System.currentTimeMillis()
+        val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(now))
+        val code = "BR-$stamp-${UUID.randomUUID().toString().take(4).uppercase()}"
+
+        db.withTransaction {
+            val request = StockTransferEntity(
+                transferCode = code,
+                businessId = businessId,
+                fromBranchKey = fromBranchKey,
+                fromBranchName = fromBranchName.ifBlank { fromBranchKey },
+                toBranchKey = toBranchKey,
+                toBranchName = toBranchName.ifBlank { toBranchKey },
+                status = TransferStatus.REQUESTED,
+                notes = notes.trim(),
+                createdBy = requestedBy,
+                createdAt = now,
+                updatedAt = now
+            )
+            val transferId = orgDao.insertTransfer(request)
+            val lineEntities = items.map { line ->
+                StockTransferItemEntity(
+                    transferId = transferId,
+                    productId = line.productId,
+                    productNameSnapshot = line.productNameSnapshot,
+                    requestedQtyMilli = line.requestedQtyMilli,
+                    dispatchedQtyMilli = 0L,
+                    receivedQtyMilli = 0L,
+                    unitId = line.unitId,
+                    unitCostCents = line.unitCostCents
+                )
+            }
+            orgDao.insertTransferItems(lineEntities)
+            auditDao.insert(
+                AuditLogEntity(
+                    action = "BORROW_REQUESTED",
+                    entityType = "STOCK_TRANSFER",
+                    entityId = code,
+                    summary = "$toBranchName requested to borrow ${items.size} item(s) from $fromBranchName",
+                    actorRole = requestedBy,
+                    branchId = toBranchKey,
+                    createdAt = now
+                )
+            )
+            request.copy(id = transferId)
+        }
+    }
+
+    /**
+     * Owner approves a borrow request and atomically transfers stock from lending branch to borrowing branch.
+     */
+    suspend fun approveBorrowRequest(
+        transferId: Long,
+        approverRole: String = "OWNER"
+    ): Result<StockTransferEntity> = runCatching {
+        val now = System.currentTimeMillis()
+        val productDao = db.productDao()
+        db.withTransaction {
+            val transfer = orgDao.getTransferById(transferId)
+                ?: throw IllegalArgumentException("Borrow request not found.")
+            require(transfer.status == TransferStatus.REQUESTED) {
+                "Only pending borrow requests can be approved."
+            }
+            val items = orgDao.getItemsForTransfer(transferId)
+            require(items.isNotEmpty()) { "Borrow request has no items." }
+
+            val allBranches = accessDao.getAllBranches().sortedBy { it.createdAt }
+            val mainBranchKey = allBranches.firstOrNull()?.branchKey.orEmpty()
+
+            for (item in items) {
+                var src = orgDao.getBranchProductStock(transfer.businessId, transfer.fromBranchKey, item.productId)
+                if (src == null && transfer.fromBranchKey == mainBranchKey) {
+                    val product = productDao.getById(item.productId)
+                    if (product != null) {
+                        src = BranchInventoryEntity(
+                            businessId = transfer.businessId,
+                            branchKey = transfer.fromBranchKey,
+                            productId = item.productId,
+                            productNameSnapshot = item.productNameSnapshot,
+                            stockQtyMilli = product.stockQtyMilli,
+                            lowStockThresholdMilli = product.lowStockThreshold.toLong() * 1000L,
+                            updatedAt = now
+                        )
+                    }
+                }
+                val available = src?.stockQtyMilli ?: 0L
+                require(available >= item.requestedQtyMilli) {
+                    "Not enough stock in ${transfer.fromBranchName} for ${item.productNameSnapshot} (have ${available / 1000.0}, need ${item.requestedQtyMilli / 1000.0})."
+                }
+                orgDao.upsertBranchInventory(
+                    src!!.copy(
+                        stockQtyMilli = available - item.requestedQtyMilli,
+                        updatedAt = now
+                    )
+                )
+                val dest = orgDao.getBranchProductStock(transfer.businessId, transfer.toBranchKey, item.productId)
+                orgDao.upsertBranchInventory(
+                    BranchInventoryEntity(
+                        id = dest?.id ?: 0L,
+                        businessId = transfer.businessId,
+                        branchKey = transfer.toBranchKey,
+                        productId = item.productId,
+                        productNameSnapshot = item.productNameSnapshot,
+                        stockQtyMilli = (dest?.stockQtyMilli ?: 0L) + item.requestedQtyMilli,
+                        lowStockThresholdMilli = dest?.lowStockThresholdMilli ?: 5_000L,
+                        updatedAt = now
+                    )
+                )
+                orgDao.updateTransferItem(
+                    item.copy(
+                        dispatchedQtyMilli = item.requestedQtyMilli,
+                        receivedQtyMilli = item.requestedQtyMilli
+                    )
+                )
+            }
+
+            val updated = transfer.copy(
+                status = TransferStatus.RECEIVED,
+                dispatchedBy = approverRole,
+                receivedBy = approverRole,
+                dispatchedAt = now,
+                receivedAt = now,
+                updatedAt = now
+            )
+            orgDao.updateTransfer(updated)
+            auditDao.insert(
+                AuditLogEntity(
+                    action = "BORROW_APPROVED",
+                    entityType = "STOCK_TRANSFER",
+                    entityId = transfer.transferCode,
+                    summary = "Owner approved borrow ${transfer.transferCode}: ${transfer.fromBranchName} -> ${transfer.toBranchName}",
+                    actorRole = approverRole,
+                    branchId = transfer.toBranchKey,
+                    createdAt = now
+                )
+            )
+            updated
+        }
+    }
+
     suspend fun dispatchTransfer(transferId: Long, actorRole: String = "OWNER"): Result<StockTransferEntity> = runCatching {
         val now = System.currentTimeMillis()
         db.withTransaction {
@@ -373,6 +531,7 @@ class OrganizationRepository(private val db: MiniShopDatabase) {
                 ?: throw IllegalArgumentException("Transfer not found.")
             require(
                 transfer.status == TransferStatus.DRAFT ||
+                    transfer.status == TransferStatus.REQUESTED ||
                     transfer.status == TransferStatus.DISPATCHED ||
                     transfer.status == TransferStatus.PARTIALLY_RECEIVED
             ) { "Completed or rejected transfers cannot be rejected again." }

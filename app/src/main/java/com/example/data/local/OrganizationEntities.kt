@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
 
 object TransferStatus {
     const val DRAFT = "DRAFT"
+    const val REQUESTED = "REQUESTED"
+    const val APPROVED = "APPROVED"
     const val DISPATCHED = "DISPATCHED"
     const val PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED"
     const val RECEIVED = "RECEIVED"

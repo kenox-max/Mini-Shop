@@ -115,7 +115,6 @@ import com.example.ui.screens.ShopOnboardingScreen
 import com.example.ui.screens.SuppliersPurchasesScreen
 import com.example.ui.screens.SupportScreen
 import com.example.ui.screens.SyncStatusScreen
-import com.example.ui.screens.AccountingHubScreen
 import com.example.ui.screens.OrganizationHubScreen
 import com.example.ui.screens.OperationsHubScreen
 import com.example.ui.screens.SubscriptionScreen
@@ -465,7 +464,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.BiometricSettings>() -> AppRoute.BiometricSettings
                         dest.hasRoute<AppRoute.SyncStatus>() -> AppRoute.SyncStatus
                         dest.hasRoute<AppRoute.OrganizationHub>() -> AppRoute.OrganizationHub
-                        dest.hasRoute<AppRoute.AccountingHub>() -> AppRoute.AccountingHub
                         dest.hasRoute<AppRoute.Subscription>() -> AppRoute.Subscription
                         dest.hasRoute<AppRoute.OperationsHub>() -> AppRoute.OperationsHub
                         else -> AppRoute.Dashboard
@@ -482,7 +480,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         AppRoute.EmployeesRoles -> AppPermission.EMPLOYEES_VIEW
                         AppRoute.BusinessModulesSettings -> AppPermission.SETTINGS_BUSINESS
                         AppRoute.OrganizationHub -> AppPermission.SETTINGS_BUSINESS
-                        AppRoute.AccountingHub -> AppPermission.FINANCIAL_VIEW_PROFIT
                         AppRoute.SecurityBackup -> null // Owner-only in multi-device mode
                         AppRoute.Reports -> null // Checked with hasAny below
                         else -> null
@@ -626,6 +623,12 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val todaySnapshot by vm.todaySnapshot.collectAsStateWithLifecycle()
                                     val recentSales by vm.recentSales.collectAsStateWithLifecycle()
                                     val moduleCounters by vm.moduleCounters.collectAsStateWithLifecycle()
+                                    val dashBusinesses by vm.businesses.collectAsStateWithLifecycle()
+                                    val dashBranches by vm.branches.collectAsStateWithLifecycle()
+                                    val dashActiveBid by vm.activeBusinessId.collectAsStateWithLifecycle()
+                                    val dashActiveBranch by vm.activeBranchKey.collectAsStateWithLifecycle()
+                                    val dashPendingBorrows by vm.pendingBorrowCount.collectAsStateWithLifecycle()
+                                    LaunchedEffect(Unit) { vm.ensureAndRefreshOrganization() }
                                     DashboardScreen(
                                         settings = shopSettings,
                                         activeProductCount = activeProductCount,
@@ -668,7 +671,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         moduleCounters = moduleCounters,
                                         enabledModules = enabledModules,
                                         subscription = vm.userSubscription.collectAsStateWithLifecycle().value,
-                                        unreadSubNotifications = vm.subscriptionNotifications.collectAsStateWithLifecycle().value.count { !it.read }
+                                        unreadSubNotifications = vm.subscriptionNotifications.collectAsStateWithLifecycle().value.count { !it.read },
+                                        businesses = dashBusinesses,
+                                        branches = dashBranches,
+                                        activeBusinessId = dashActiveBid,
+                                        activeBranchKey = dashActiveBranch,
+                                        pendingBorrowCount = dashPendingBorrows,
+                                        onSwitchBusiness = vm::switchActiveBusiness,
+                                        onSwitchBranch = vm::switchActiveBranch
                                     )
                                 }
 
@@ -941,9 +951,12 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     LaunchedEffect(Unit) { vm.ensureAndRefreshOrganization() }
                                     val allowMultiBusiness = shopSettings.hasMultipleBusinesses || businesses.size > 1
                                     val allowMultiBranch = shopSettings.hasMultipleBranches || branches.size > 1
+                                    val activeBranchKey by vm.activeBranchKey.collectAsStateWithLifecycle()
                                     OrganizationHubScreen(
                                         currency = shopSettings.currency,
                                         activeBusinessId = activeBid,
+                                        activeBranchKey = activeBranchKey,
+                                        isOwner = currentRole == UserRole.OWNER,
                                         businesses = businesses,
                                         branches = branches,
                                         departments = departments,
@@ -957,40 +970,14 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         shopTypes = shopTypes,
                                         onCreateBusiness = vm::createBusiness,
                                         onSwitchBusiness = vm::switchActiveBusiness,
+                                        onSwitchBranch = vm::switchActiveBranch,
                                         onSetBranchStock = vm::setBranchStock,
                                         onCreateTransfer = vm::createStockTransfer,
+                                        onRequestBorrow = vm::requestBranchBorrow,
+                                        onApproveBorrow = vm::approveBranchBorrow,
                                         onDispatchTransfer = vm::dispatchStockTransfer,
                                         onReceiveTransfer = vm::receiveStockTransfer,
                                         onRejectTransfer = vm::rejectStockTransfer,
-                                        onBack = { navController.popBackStack() }
-                                    )
-                                }
-
-                                composable<AppRoute.AccountingHub> {
-                                    val accounts by vm.accounts.collectAsStateWithLifecycle()
-                                    val entries by vm.journalEntries.collectAsStateWithLifecycle()
-                                    val periods by vm.accountingPeriods.collectAsStateWithLifecycle()
-                                    val tb by vm.trialBalance.collectAsStateWithLifecycle()
-                                    val bs by vm.balanceSheet.collectAsStateWithLifecycle()
-                                    val cf by vm.cashFlowReport.collectAsStateWithLifecycle()
-                                    val rec by vm.posReconciliation.collectAsStateWithLifecycle()
-                                    val syncing by vm.isSyncingAccounting.collectAsStateWithLifecycle()
-                                    LaunchedEffect(Unit) { vm.ensureAndRefreshAccounting() }
-                                    AccountingHubScreen(
-                                        currency = shopSettings.currency,
-                                        accounts = accounts,
-                                        journalEntries = entries,
-                                        periods = periods,
-                                        trialBalance = tb,
-                                        balanceSheet = bs,
-                                        cashFlow = cf,
-                                        reconciliation = rec,
-                                        isSyncing = syncing,
-                                        onSyncFromPos = vm::syncAccountingFromPos,
-                                        onPostManualEntry = vm::postManualJournalEntry,
-                                        onReverseEntry = vm::reverseJournalEntry,
-                                        onClosePeriod = vm::closeAccountingPeriod,
-                                        onReopenPeriod = vm::reopenAccountingPeriod,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }

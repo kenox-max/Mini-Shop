@@ -57,7 +57,9 @@ fun BusinessModulesSettingsScreen(
     onSaveConfig: (serviceChargeBps: Int, terminalLabel: String, regulatoryNotes: String, customAttributes: List<String>) -> Unit,
     onBack: () -> Unit
 ) {
-    val toggleableModules = remember(profile) { BusinessModuleRegistry.toggleableModulesFor(profile) }
+    val toggleableModules = remember(profile) {
+        BusinessModuleRegistry.toggleableModulesFor(profile).filter { it.id != BusinessModuleId.BATCH_FEFO }
+    }
     var serviceChargeText by remember(settings.serviceChargeBps) {
         val bps = if (settings.serviceChargeBps > 0) settings.serviceChargeBps else profile.rules.defaultServiceChargeBps
         mutableStateOf((bps / 100.0).toString())
@@ -174,15 +176,6 @@ fun BusinessModulesSettingsScreen(
                                 value = terminalText,
                                 onValueChange = { terminalText = it },
                                 label = { Text(ModuleStrings.terminalLabel(language)) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (BusinessModuleId.PHARMACY_RX in enabledModules || BusinessModuleId.BATCH_FEFO in enabledModules) {
-                            OutlinedTextField(
-                                value = regulatoryText,
-                                onValueChange = { regulatoryText = it },
-                                label = { Text(ModuleStrings.regulatoryTitle(language)) },
-                                minLines = 2,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

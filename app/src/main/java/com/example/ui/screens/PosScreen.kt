@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -403,6 +404,12 @@ private fun PosProductCard(
             warnBeforeDays = profile.rules.warnsBeforeExpiryDays
         )
     }
+    val isUrgentExpiry = remember(product.expiryDateMs) {
+        CategoryProfileRegistry.isWithinOneMonthOrExpired(product.expiryDateMs)
+    }
+    val expiryCountdown = remember(product.expiryDateMs) {
+        CategoryProfileRegistry.formatExpiryCountdown(product.expiryDateMs)
+    }
     val blockedByExpiry = profile.rules.blockExpiredSale && expStatus == ExpiryStatus.EXPIRED
     val outOfStock = (product.stockQtyMilli <= 0L && !allowNegativeStock) || blockedByExpiry
     val posAttrs = remember(product.customAttributesJson, profile.fields) {
@@ -415,6 +422,7 @@ private fun PosProductCard(
             }
             .joinToString(" • ")
     }
+    val cardContentColor = if (isUrgentExpiry) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -423,9 +431,13 @@ private fun PosProductCard(
             .testTag("pos_product_${product.id}"),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
-            containerColor = if (outOfStock) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.surface
-        )
+            containerColor = when {
+                isUrgentExpiry -> MaterialTheme.colorScheme.errorContainer
+                outOfStock -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                else -> MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = if (isUrgentExpiry) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error) else null
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -439,6 +451,7 @@ private fun PosProductCard(
                 Text(
                     text = displayName,
                     style = MaterialTheme.typography.titleMedium,
+                    color = cardContentColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -451,7 +464,7 @@ private fun PosProductCard(
                 Text(
                     text = posAttrs,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
+                    color = if (isUrgentExpiry) cardContentColor else MaterialTheme.colorScheme.tertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -459,19 +472,15 @@ private fun PosProductCard(
             Text(
                 text = "${product.sku} • ${UnitConversionCalculator.formatScaledMilli(product.stockQtyMilli)} $localizedUnit",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (product.isLowStock()) MaterialTheme.colorScheme.error
+                color = if (product.isLowStock() || isUrgentExpiry) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (profile.rules.tracksExpiry && (expStatus == ExpiryStatus.EXPIRED || expStatus == ExpiryStatus.EXPIRING_SOON)) {
+            if (expiryCountdown != null) {
                 Text(
-                    text = if (expStatus == ExpiryStatus.EXPIRED) {
-                        profile.terms.expiredLabel.resolve(currentLanguage) + if (blockedByExpiry) " • Blocked" else ""
-                    } else {
-                        profile.terms.expiringAlert.resolve(currentLanguage)
-                    },
+                    text = if (blockedByExpiry) "$expiryCountdown • Blocked" else expiryCountdown,
                     style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.error
+                    fontWeight = FontWeight.Bold,
+                    color = if (isUrgentExpiry) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                 )
             }
             Text(
@@ -480,7 +489,7 @@ private fun PosProductCard(
                     fontFamily = JetBrainsMono,
                     fontWeight = FontWeight.Bold
                 ),
-                color = MaterialTheme.colorScheme.primary
+                color = if (isUrgentExpiry) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             )
         }
     }

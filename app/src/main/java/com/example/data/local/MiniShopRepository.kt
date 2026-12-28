@@ -595,7 +595,10 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         allowFlexibleOverride: Boolean = true,
         actorUid: String = "",
         branchId: String = "",
-        departmentId: String = ""
+        departmentId: String = "",
+        businessId: String = "",
+        isMainBranch: Boolean = true,
+        multiBranchEnabled: Boolean = false
     ): CompletedSaleReceipt {
         require(items.isNotEmpty()) { "Cart is empty" }
         require(discountCents >= 0) { "Discount cannot be negative" }
@@ -614,20 +617,32 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             val resolvedLines = mutableListOf<ResolvedCartLine>()
             val pendingQtyByProduct = mutableMapOf<Long, Long>()
 
+            val orgDao = db.organizationDao()
+            val useBranchStock = multiBranchEnabled && branchId.isNotBlank() && businessId.isNotBlank()
+
             for (cartItem in items) {
                 val product = productDao.getById(cartItem.productId)
                     ?: throw IllegalArgumentException("Product ${cartItem.productId} not found")
                 val alreadyPending = pendingQtyByProduct[product.id] ?: 0L
+                val branchStockRow = if (useBranchStock) {
+                    orgDao.getBranchProductStock(businessId, branchId, product.id)
+                } else null
+                val availableMilli = when {
+                    !useBranchStock -> product.stockQtyMilli
+                    branchStockRow != null -> branchStockRow.stockQtyMilli
+                    isMainBranch -> product.stockQtyMilli
+                    else -> 0L
+                }
 
                 if (!cartItem.isFlexibleSale) {
                     val qtyMilli = cartItem.quantityMilli ?: (cartItem.quantity.toLong() * 1000L)
                     require(qtyMilli > 0L) { "Quantity must be positive" }
-                    if (product.stockQtyMilli - alreadyPending < qtyMilli && !allowNegativeStock) {
+                    if (availableMilli - alreadyPending < qtyMilli && !allowNegativeStock) {
                         throw InsufficientStockException(
                             productName = product.name,
-                            available = product.stockQty,
+                            available = UnitConversionCalculator.toCompatInt(availableMilli),
                             requested = UnitConversionCalculator.toCompatInt(alreadyPending + qtyMilli),
-                            availableMilli = product.stockQtyMilli,
+                            availableMilli = availableMilli,
                             requestedMilli = alreadyPending + qtyMilli
                         )
                     }
@@ -779,6 +794,7 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     hasUnresolvedItems = hasUnresolved,
                     profitCalculable = !hasUnresolved,
                     actorUid = actorUid,
+                    businessId = businessId,
                     branchId = branchId,
                     departmentId = departmentId,
                     createdAt = now
@@ -790,9 +806,33 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                 val freshProd = productDao.getById(line.product.id) ?: line.product
                 val qtyCompat = if (line.isQuantityKnown) UnitConversionCalculator.toCompatInt(line.qtyMilli) else 0
                 if (line.isQuantityKnown && line.qtyMilli > 0L) {
-                    val nextStockMilli = freshProd.stockQtyMilli - line.qtyMilli
+                    val nextStockMilli: Long
+                    if (useBranchStock) {
+                        val existingBi = orgDao.getBranchProductStock(businessId, branchId, freshProd.id)
+                        val curBiMilli = existingBi?.stockQtyMilli ?: if (isMainBranch) freshProd.stockQtyMilli else 0L
+                        nextStockMilli = curBiMilli - line.qtyMilli
+                        orgDao.upsertBranchInventory(
+                            BranchInventoryEntity(
+                                id = existingBi?.id ?: 0L,
+                                businessId = businessId,
+                                branchKey = branchId,
+                                productId = freshProd.id,
+                                productNameSnapshot = freshProd.name,
+                                stockQtyMilli = nextStockMilli,
+                                lowStockThresholdMilli = existingBi?.lowStockThresholdMilli ?: (freshProd.lowStockThreshold.toLong() * 1000L),
+                                updatedAt = now
+                            )
+                        )
+                        if (isMainBranch) {
+                            val nextStockCompat = UnitConversionCalculator.toCompatInt(nextStockMilli)
+                            productDao.updateStock(freshProd.id, nextStockCompat, nextStockMilli, now)
+                        }
+                    } else {
+                        nextStockMilli = freshProd.stockQtyMilli - line.qtyMilli
+                        val nextStockCompat = UnitConversionCalculator.toCompatInt(nextStockMilli)
+                        productDao.updateStock(freshProd.id, nextStockCompat, nextStockMilli, now)
+                    }
                     val nextStockCompat = UnitConversionCalculator.toCompatInt(nextStockMilli)
-                    productDao.updateStock(freshProd.id, nextStockCompat, nextStockMilli, now)
                     stockMovementDao.insert(
                         StockMovementEntity(
                             productId = freshProd.id,
@@ -1346,7 +1386,15 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
 
     suspend fun deleteExpense(id: Long) = expenseDao.deleteById(id)
 
-    suspend fun computeReportSnapshot(startMs: Long, endMs: Long): ReportSnapshot = coroutineScope {
+    suspend fun computeReportSnapshot(
+        startMs: Long,
+        endMs: Long,
+        businessId: String = "",
+        isDefaultBusiness: Boolean = true,
+        branchId: String = "",
+        isMainBranch: Boolean = true,
+        multiBranchEnabled: Boolean = false
+    ): ReportSnapshot = coroutineScope {
         val allSalesDeferred = async { saleDao.getSalesBetween(startMs, endMs) }
         val saleItemsDeferred = async { saleDao.getCompletedSaleItemsBetween(startMs, endMs) }
         val inflowsDeferred = async { paymentDao.getInflowsBetween(startMs, endMs) }
@@ -1357,18 +1405,41 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         val customersDeferred = async { customerDao.getAll() }
         val suppliersDeferred = async { supplierDao.getAll() }
         val movementsDeferred = async { stockMovementDao.getBetween(startMs, endMs) }
+        val branchInvDeferred = async {
+            if (multiBranchEnabled && branchId.isNotBlank() && businessId.isNotBlank()) {
+                db.organizationDao().getAllBranchInventory().filter {
+                    it.businessId == businessId && it.branchKey == branchId
+                }
+            } else emptyList()
+        }
 
-        val allSalesInPeriod = allSalesDeferred.await()
+        fun matchesBiz(rowBizId: String): Boolean =
+            businessId.isBlank() || rowBizId == businessId || (isDefaultBusiness && rowBizId.isBlank())
+
+        fun matchesBranch(rowBranchId: String): Boolean =
+            !multiBranchEnabled || branchId.isBlank() || rowBranchId == branchId || (isMainBranch && rowBranchId.isBlank())
+
+        val allSalesInPeriod = allSalesDeferred.await().filter { matchesBiz(it.businessId) && matchesBranch(it.branchId) }
         val completedSales = allSalesInPeriod.filter { it.status == "COMPLETED" }
+        val completedSaleIds = completedSales.map { it.id }.toSet()
         val refundedCount = allSalesInPeriod.count { it.status == "REFUNDED" }
-        val saleItems = saleItemsDeferred.await()
-        val inflows = inflowsDeferred.await()
-        val expenses = expensesDeferred.await()
-        val purchases = purchasesDeferred.await()
+        val saleItems = saleItemsDeferred.await().filter { it.saleId in completedSaleIds }
+        val inflows = inflowsDeferred.await().filter { it.saleId == null || it.saleId in completedSaleIds }
+        val expenses = expensesDeferred.await().filter { matchesBiz(it.businessId) && matchesBranch(it.branchId) }
+        val purchases = purchasesDeferred.await().filter { matchesBiz(it.businessId) && matchesBranch(it.branchId) }
+        val branchStockMap = branchInvDeferred.await().associateBy { it.productId }
         val products = productsDeferred.await()
+            .filter { matchesBiz(it.businessId) }
+            .map { p ->
+                if (multiBranchEnabled && branchId.isNotBlank()) {
+                    val bi = branchStockMap[p.id]
+                    val qtyMilli = bi?.stockQtyMilli ?: if (isMainBranch) p.stockQtyMilli else 0L
+                    p.copy(stockQtyMilli = qtyMilli, stockQty = UnitConversionCalculator.toCompatInt(qtyMilli))
+                } else p
+            }
         val openLots = openLotsDeferred.await()
-        val customers = customersDeferred.await()
-        val suppliers = suppliersDeferred.await()
+        val customers = customersDeferred.await().filter { matchesBiz(it.businessId) }
+        val suppliers = suppliersDeferred.await().filter { matchesBiz(it.businessId) }
         val movements = movementsDeferred.await()
 
         val grossSales = completedSales.sumOf { it.subtotalCents }

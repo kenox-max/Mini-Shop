@@ -35,6 +35,7 @@ import com.example.data.local.OrganizationRepository
 import com.example.data.local.StockTransferEntity
 import com.example.data.local.StockTransferItemEntity
 import com.example.data.local.TransferDraftLine
+import com.example.data.local.TransferStatus
 import com.example.core.backup.DriveAuthException
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.backup.DriveBackupFileMeta
@@ -238,14 +239,19 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _isSyncingQueue = MutableStateFlow(false)
     val isSyncingQueue: StateFlow<Boolean> = _isSyncingQueue.asStateFlow()
     val organizationRepository = OrganizationRepository(db)
-    private val _activeBusinessId = MutableStateFlow("")
+    private val _activeBusinessId = MutableStateFlow(securityService.getShopSettings().activeBusinessId)
     val activeBusinessId: StateFlow<String> = _activeBusinessId.asStateFlow()
+    private val _activeBranchKey = MutableStateFlow(securityService.getShopSettings().activeBranchKey)
+    val activeBranchKey: StateFlow<String> = _activeBranchKey.asStateFlow()
     val businesses: StateFlow<List<BusinessEntity>> = organizationRepository.activeBusinesses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _branchInventory = MutableStateFlow<List<BranchInventoryEntity>>(emptyList())
     val branchInventory: StateFlow<List<BranchInventoryEntity>> = _branchInventory.asStateFlow()
     private val _stockTransfers = MutableStateFlow<List<StockTransferEntity>>(emptyList())
     val stockTransfers: StateFlow<List<StockTransferEntity>> = _stockTransfers.asStateFlow()
+    val pendingBorrowCount: StateFlow<Int> = _stockTransfers
+        .map { list -> list.count { it.status == TransferStatus.REQUESTED } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val stockTransferItems: StateFlow<List<StockTransferItemEntity>> = organizationRepository.allTransferItems
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _organizationSummary = MutableStateFlow<ConsolidatedBusinessSummary?>(null)
@@ -317,29 +323,13 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val shopTypes: StateFlow<List<ShopTypeEntity>> = repository.shopTypes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val activeProducts: StateFlow<List<ProductEntity>> = repository.activeProducts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val activeProductCount: StateFlow<Int> = repository.activeProductCount
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-    val allProducts: StateFlow<List<ProductEntity>> = repository.allProducts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val sales: StateFlow<List<SaleEntity>> = repository.sales
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val recentSales: StateFlow<List<SaleEntity>> = repository.recentSales
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val payments: StateFlow<List<PaymentEntity>> = repository.payments
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val stockMovements: StateFlow<List<StockMovementEntity>> = repository.stockMovements
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val suppliers: StateFlow<List<SupplierEntity>> = repository.suppliers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val purchaseOrders: StateFlow<List<PurchaseOrderEntity>> = repository.purchaseOrders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val purchaseItems: StateFlow<List<PurchaseItemEntity>> = repository.purchaseItems
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val customers: StateFlow<List<CustomerEntity>> = repository.customers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val expenses: StateFlow<List<ExpenseEntity>> = repository.expenses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -445,6 +435,117 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private val _shopSettings = MutableStateFlow(securityService.getShopSettings())
     val shopSettings: StateFlow<ShopSettings> = _shopSettings.asStateFlow()
+
+    private fun isDefaultActiveBusiness(bizId: String, bizList: List<BusinessEntity>): Boolean {
+        if (bizId.isBlank()) return true
+        val match = bizList.firstOrNull { it.businessId == bizId }
+        return match?.isDefault == true || bizList.isEmpty() || bizList.firstOrNull()?.businessId == bizId
+    }
+
+    private fun isMainActiveBranch(branchKey: String, branchList: List<BranchEntity>): Boolean {
+        if (branchKey.isBlank()) return true
+        return branchList.isEmpty() || branchList.sortedBy { it.createdAt }.firstOrNull()?.branchKey == branchKey
+    }
+
+    private fun effectiveBranchKey(branchKey: String, branchList: List<BranchEntity>): String =
+        branchKey.ifBlank { branchList.sortedBy { it.createdAt }.firstOrNull()?.branchKey.orEmpty() }
+
+    private fun effectiveMultiBranch(): Boolean =
+        _shopSettings.value.hasMultipleBranches || branches.value.size > 1
+
+    private data class ScopeContext(
+        val bizId: String,
+        val isDefaultBiz: Boolean,
+        val branchKey: String,
+        val isMainBranch: Boolean,
+        val multiBranch: Boolean
+    )
+
+    private val activeScopeFlow = combine(
+        _activeBusinessId,
+        _activeBranchKey,
+        businesses,
+        branches,
+        _shopSettings
+    ) { bizId, rawBranchKey, bizList, branchList, settings ->
+        val effBiz = bizId.ifBlank { bizList.firstOrNull { it.isDefault }?.businessId ?: bizList.firstOrNull()?.businessId.orEmpty() }
+        val effBranch = effectiveBranchKey(rawBranchKey, branchList)
+        ScopeContext(
+            bizId = effBiz,
+            isDefaultBiz = isDefaultActiveBusiness(effBiz, bizList),
+            branchKey = effBranch,
+            isMainBranch = isMainActiveBranch(effBranch, branchList),
+            multiBranch = settings.hasMultipleBranches || branchList.size > 1
+        )
+    }
+
+    val allProducts: StateFlow<List<ProductEntity>> = combine(
+        repository.allProducts,
+        _branchInventory,
+        activeScopeFlow
+    ) { products, branchInv, scope ->
+        val stockByProduct = if (scope.multiBranch && scope.branchKey.isNotBlank()) {
+            branchInv.filter { it.businessId == scope.bizId && it.branchKey == scope.branchKey }
+                .associateBy { it.productId }
+        } else emptyMap()
+        products
+            .filter { scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank()) }
+            .map { p ->
+                if (scope.multiBranch && scope.branchKey.isNotBlank()) {
+                    val bi = stockByProduct[p.id]
+                    val qtyMilli = bi?.stockQtyMilli ?: if (scope.isMainBranch) p.stockQtyMilli else 0L
+                    p.copy(stockQtyMilli = qtyMilli, stockQty = UnitConversionCalculator.toCompatInt(qtyMilli))
+                } else p
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeProducts: StateFlow<List<ProductEntity>> = allProducts
+        .map { list -> list.filter { it.isActive } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeProductCount: StateFlow<Int> = activeProducts
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val sales: StateFlow<List<SaleEntity>> = combine(
+        repository.sales,
+        activeScopeFlow
+    ) { list, scope ->
+        list.filter { s ->
+            val bizMatch = scope.bizId.isBlank() || s.businessId == scope.bizId || (scope.isDefaultBiz && s.businessId.isBlank())
+            val branchMatch = !scope.multiBranch || scope.branchKey.isBlank() || s.branchId == scope.branchKey || (scope.isMainBranch && s.branchId.isBlank())
+            bizMatch && branchMatch
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentSales: StateFlow<List<SaleEntity>> = sales
+        .map { it.take(20) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val expenses: StateFlow<List<ExpenseEntity>> = combine(
+        repository.expenses,
+        activeScopeFlow
+    ) { list, scope ->
+        list.filter { e ->
+            val bizMatch = scope.bizId.isBlank() || e.businessId == scope.bizId || (scope.isDefaultBiz && e.businessId.isBlank())
+            val branchMatch = !scope.multiBranch || scope.branchKey.isBlank() || e.branchId == scope.branchKey || (scope.isMainBranch && e.branchId.isBlank())
+            bizMatch && branchMatch
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val suppliers: StateFlow<List<SupplierEntity>> = combine(
+        repository.suppliers,
+        activeScopeFlow
+    ) { list, scope ->
+        list.filter { scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val customers: StateFlow<List<CustomerEntity>> = combine(
+        repository.customers,
+        activeScopeFlow
+    ) { list, scope ->
+        list.filter { scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _permissionSession = MutableStateFlow(
         if (_currentRole.value == UserRole.CASHIER && _isOwnerPasswordSet.value) {
@@ -1490,8 +1591,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         costingMethod = settings.costingMethod,
                         allowFlexibleOverride = allowFlex,
                         actorUid = actor.actorUid,
-                        branchId = actor.branchId,
-                        departmentId = actor.departmentId
+                        branchId = effectiveBranchKey(_activeBranchKey.value.ifBlank { actor.branchId }, branches.value),
+                        departmentId = actor.departmentId,
+                        businessId = accountingBusinessId(),
+                        isMainBranch = isMainActiveBranch(effectiveBranchKey(_activeBranchKey.value.ifBlank { actor.branchId }, branches.value), branches.value),
+                        multiBranchEnabled = effectiveMultiBranch()
                     )
                 }.onSuccess { receipt ->
                     _lastReceipt.value = receipt
@@ -1587,7 +1691,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val activeLang = language.value
         val glossary = translationService.matchLocalGlossary(product.name)
         val trimmedName = product.name.trim()
+        val activeBiz = accountingBusinessId()
         val prepared = product.copy(
+            businessId = product.businessId.ifBlank { activeBiz },
             name = trimmedName,
             nameEn = product.nameEn.trim().ifBlank {
                 when {
@@ -1717,8 +1823,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveSupplier(supplier: SupplierEntity) {
+        val activeBiz = accountingBusinessId()
+        val scoped = supplier.copy(businessId = supplier.businessId.ifBlank { activeBiz })
         viewModelScope.launch {
-            runCatching { repository.upsertSupplier(supplier) }
+            runCatching { repository.upsertSupplier(scoped) }
                 .onSuccess {
                     notifyDriveBackupDirty()
                     _statusMessage.value = s().msgSupplierSaved
@@ -1769,8 +1877,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveCustomer(customer: CustomerEntity) {
+        val activeBiz = accountingBusinessId()
+        val scoped = customer.copy(businessId = customer.businessId.ifBlank { activeBiz })
         viewModelScope.launch {
-            runCatching { repository.upsertCustomer(customer) }
+            runCatching { repository.upsertCustomer(scoped) }
                 .onSuccess {
                     notifyDriveBackupDirty()
                     _statusMessage.value = s().msgCustomerSaved
@@ -1803,6 +1913,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun addExpense(category: String, description: String, amountCents: Long, method: String, incurredAt: Long, notes: String) {
         if (!requirePermissionOrToast(AppPermission.FINANCIAL_RECORD_EXPENSES)) return
+        val activeBiz = accountingBusinessId()
+        val activeBranch = effectiveBranchKey(_activeBranchKey.value, branches.value)
         viewModelScope.launch {
             runCatching {
                 repository.addExpense(
@@ -1812,6 +1924,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         amountCents = amountCents,
                         paymentMethod = method,
                         notes = notes.trim(),
+                        businessId = activeBiz,
+                        branchId = activeBranch,
                         incurredAt = incurredAt
                     )
                 )
@@ -1850,10 +1964,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshReports(customStartMs: Long? = null, customEndMs: Long? = null) {
         refreshReportsJob?.cancel()
+        val bizId = _activeBusinessId.value.ifBlank { businesses.value.firstOrNull { it.isDefault }?.businessId.orEmpty() }
+        val isDefaultBiz = isDefaultActiveBusiness(bizId, businesses.value)
+        val branchList = branches.value
+        val branchId = effectiveBranchKey(_activeBranchKey.value, branchList)
+        val isMainBranch = isMainActiveBranch(branchId, branchList)
+        val multiBranch = effectiveMultiBranch()
         refreshReportsJob = viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val startOfToday = startOfDayMillis(now)
-            val today = repository.computeReportSnapshot(startOfToday, now)
+            val today = repository.computeReportSnapshot(
+                startMs = startOfToday,
+                endMs = now,
+                businessId = bizId,
+                isDefaultBusiness = isDefaultBiz,
+                branchId = branchId,
+                isMainBranch = isMainBranch,
+                multiBranchEnabled = multiBranch
+            )
 
             val period = _reportPeriod.value
             val effectiveCustomStart = customStartMs ?: lastCustomStartMs
@@ -1868,7 +1996,15 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     customStartMs = effectiveCustomStart,
                     customEndMs = effectiveCustomEnd
                 )
-                repository.computeReportSnapshot(start, end)
+                repository.computeReportSnapshot(
+                    startMs = start,
+                    endMs = end,
+                    businessId = bizId,
+                    isDefaultBusiness = isDefaultBiz,
+                    branchId = branchId,
+                    isMainBranch = isMainBranch,
+                    multiBranchEnabled = multiBranch
+                )
             }
             withContext(Dispatchers.Main) {
                 _todaySnapshot.value = today
@@ -3923,8 +4059,71 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun switchActiveBusiness(businessId: String) {
         _activeBusinessId.value = businessId
+        val updatedSettings = _shopSettings.value.copy(activeBusinessId = businessId)
+        securityService.saveShopSettings(updatedSettings)
+        _shopSettings.value = updatedSettings
         refreshOrganizationSummary(businessId)
-        _statusMessage.value = "Switched active business view."
+        refreshReports()
+        val bizName = businesses.value.firstOrNull { it.businessId == businessId }?.name ?: "business"
+        _statusMessage.value = "Switched to $bizName."
+    }
+
+    fun switchActiveBranch(branchKey: String) {
+        _activeBranchKey.value = branchKey
+        val updatedSettings = _shopSettings.value.copy(activeBranchKey = branchKey)
+        securityService.saveShopSettings(updatedSettings)
+        _shopSettings.value = updatedSettings
+        refreshOrganizationSummary(_activeBusinessId.value)
+        refreshReports()
+        val brName = branches.value.firstOrNull { it.branchKey == branchKey }?.name ?: "branch"
+        _statusMessage.value = "Switched to $brName."
+    }
+
+    fun requestBranchBorrow(
+        fromBranch: BranchEntity,
+        toBranch: BranchEntity,
+        items: List<TransferDraftLine>,
+        notes: String
+    ) {
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.createBorrowRequest(
+                    businessId = bid,
+                    fromBranchKey = fromBranch.branchKey,
+                    fromBranchName = fromBranch.name,
+                    toBranchKey = toBranch.branchKey,
+                    toBranchName = toBranch.name,
+                    items = items,
+                    notes = notes,
+                    requestedBy = currentActorRoleName()
+                )
+            }.onSuccess { tr ->
+                refreshOrganizationSummary(bid)
+                _statusMessage.value = "Borrow request ${tr.transferCode} sent for owner approval."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to submit borrow request."
+            }
+        }
+    }
+
+    fun approveBranchBorrow(transferId: Long) {
+        if (_currentRole.value != UserRole.OWNER) {
+            _statusMessage.value = "Only the owner can approve stock borrowing."
+            return
+        }
+        val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                organizationRepository.approveBorrowRequest(transferId, currentActorRoleName())
+            }.onSuccess { tr ->
+                refreshOrganizationSummary(bid)
+                refreshReports()
+                _statusMessage.value = "Approved ${tr.transferCode}. Stock transferred to ${tr.toBranchName}."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Unable to approve borrow request."
+            }
+        }
     }
 
     fun createBusiness(name: String, shopType: String, currency: String) {

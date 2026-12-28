@@ -26,7 +26,6 @@ sealed interface AppRoute {
     @Serializable data object BiometricSettings : AppRoute
     @Serializable data object SyncStatus : AppRoute
     @Serializable data object OrganizationHub : AppRoute
-    @Serializable data object AccountingHub : AppRoute
     @Serializable data object Subscription : AppRoute
     @Serializable data object OperationsHub : AppRoute
 }
@@ -38,7 +37,6 @@ fun AppRoute.requiresOwnerRole(): Boolean = when (this) {
     AppRoute.AdminConsole,
     AppRoute.BusinessModulesSettings,
     AppRoute.OrganizationHub,
-    AppRoute.AccountingHub,
     AppRoute.Subscription,
     AppRoute.OperationsHub -> true
     else -> false

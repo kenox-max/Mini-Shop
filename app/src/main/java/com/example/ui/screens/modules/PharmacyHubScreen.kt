@@ -1,5 +1,6 @@
 package com.example.ui.screens.modules
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.category.CategoryProfileRegistry
 import com.example.core.category.ModuleStrings
 import com.example.core.finance.UnitConversionCalculator
 import com.example.core.i18n.AppLanguage
@@ -174,25 +176,31 @@ fun PharmacyHubScreen(
                     } else {
                         items(batches, key = { it.id }) { batch ->
                             val isExpired = ModuleBusinessRules.isBatchExpired(batch.expiryDateMs, nowMs)
+                            val isUrgentExpiry = CategoryProfileRegistry.isWithinOneMonthOrExpired(batch.expiryDateMs, nowMs)
+                            val countdown = CategoryProfileRegistry.formatExpiryCountdown(batch.expiryDateMs, nowMs)
                             val isRecalled = batch.recallStatus != "ACTIVE"
+                            val alertCard = isExpired || isRecalled || isUrgentExpiry
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = when {
-                                        isExpired || isRecalled -> MaterialTheme.colorScheme.errorContainer
+                                        alertCard -> MaterialTheme.colorScheme.errorContainer
                                         else -> MaterialTheme.colorScheme.surface
                                     }
                                 ),
+                                border = if (alertCard) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error) else null,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                val textColor = if (alertCard) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(batch.productNameSnapshot, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                            Text("Batch: ${batch.batchNumber}", style = MaterialTheme.typography.bodySmall)
+                                            Text(batch.productNameSnapshot, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = textColor)
+                                            Text("Batch: ${batch.batchNumber}", style = MaterialTheme.typography.bodySmall, color = textColor)
                                         }
                                         val statusLabel = when {
                                             isRecalled -> batch.recallStatus
                                             isExpired -> ModuleStrings.batchExpired(language)
+                                            isUrgentExpiry -> countdown ?: "Expiring soon"
                                             else -> ModuleStrings.batchActive(language)
                                         }
                                         AssistChip(onClick = {}, label = { Text(statusLabel) })
@@ -201,10 +209,19 @@ fun PharmacyHubScreen(
                                     val mfgText = batch.mfgDateMs?.let { dateFmt.format(Date(it)) } ?: "-"
                                     Text(
                                         "Qty: ${UnitConversionCalculator.formatScaledMilli(batch.quantityMilli)} • Exp: $expText • Mfg: $mfgText",
-                                        style = MaterialTheme.typography.bodySmall
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = textColor
                                     )
+                                    if (countdown != null) {
+                                        Text(
+                                            text = countdown,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (alertCard) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
                                     if (batch.supplierNameSnapshot.isNotBlank()) {
-                                        Text("Supplier: ${batch.supplierNameSnapshot}", style = MaterialTheme.typography.labelSmall)
+                                        Text("Supplier: ${batch.supplierNameSnapshot}", style = MaterialTheme.typography.labelSmall, color = textColor)
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
@@ -524,7 +541,7 @@ private fun AddPrescriptionDialog(
                             value = selectedBatch?.let { "${it.batchNumber} (${it.productNameSnapshot})" } ?: "No batch selected",
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Batch (FEFO)") },
+                            label = { Text("Batch") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(batchExpanded) },
                             modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, true).fillMaxWidth()
                         )

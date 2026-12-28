@@ -79,8 +79,7 @@ import java.util.Locale
 private enum class OrgHubTab(val title: String) {
     BUSINESSES("Businesses"),
     BRANCHES("Branches"),
-    TRANSFERS("Transfers"),
-    DEPARTMENTS("Departments")
+    BORROW_REQUESTS("Borrow Requests")
 }
 
 private fun fmtMoney(cents: Long, currency: String): String =
@@ -91,6 +90,8 @@ private fun fmtMoney(cents: Long, currency: String): String =
 fun OrganizationHubScreen(
     currency: String,
     activeBusinessId: String,
+    activeBranchKey: String = "",
+    isOwner: Boolean = true,
     businesses: List<BusinessEntity>,
     branches: List<BranchEntity>,
     departments: List<DepartmentEntity>,
@@ -104,8 +105,11 @@ fun OrganizationHubScreen(
     shopTypes: List<ShopTypeEntity> = emptyList(),
     onCreateBusiness: (name: String, shopType: String, currency: String) -> Unit,
     onSwitchBusiness: (String) -> Unit,
+    onSwitchBranch: (String) -> Unit = {},
     onSetBranchStock: (branchKey: String, product: ProductEntity, qtyMilli: Long) -> Unit,
     onCreateTransfer: (fromBranch: BranchEntity, toBranch: BranchEntity, items: List<TransferDraftLine>, notes: String) -> Unit,
+    onRequestBorrow: (fromBranch: BranchEntity, toBranch: BranchEntity, items: List<TransferDraftLine>, notes: String) -> Unit = onCreateTransfer,
+    onApproveBorrow: (Long) -> Unit = {},
     onDispatchTransfer: (Long) -> Unit,
     onReceiveTransfer: (Long, Map<Long, Long>) -> Unit,
     onRejectTransfer: (Long, String) -> Unit,
@@ -116,9 +120,8 @@ fun OrganizationHubScreen(
             if (allowMultiBusiness) add(OrgHubTab.BUSINESSES)
             if (allowMultiBranch) {
                 add(OrgHubTab.BRANCHES)
-                add(OrgHubTab.TRANSFERS)
+                add(OrgHubTab.BORROW_REQUESTS)
             }
-            add(OrgHubTab.DEPARTMENTS)
         }
     }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -128,9 +131,9 @@ fun OrganizationHubScreen(
     val safeSelectedTab = selectedTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
     val activeTab = tabs.getOrNull(safeSelectedTab)
     val screenTitle = when {
-        allowMultiBusiness && allowMultiBranch -> "Organization & Branches"
+        allowMultiBusiness && allowMultiBranch -> "Businesses & Branches"
         allowMultiBusiness -> "My Businesses"
-        allowMultiBranch -> "Branches & Transfers"
+        allowMultiBranch -> "Branches & Borrow Requests"
         else -> "Organization"
     }
 
@@ -169,15 +172,15 @@ fun OrganizationHubScreen(
                         Icon(Icons.Default.Inventory2, contentDescription = "Set branch stock")
                     }
                 }
-                OrgHubTab.TRANSFERS -> if (allowMultiBranch && branches.size >= 2 && products.isNotEmpty()) {
+                OrgHubTab.BORROW_REQUESTS -> if (allowMultiBranch && branches.size >= 2 && products.isNotEmpty()) {
                     FloatingActionButton(
                         onClick = { showNewTransferDialog = true },
-                        modifier = Modifier.testTag("org_new_transfer_fab")
+                        modifier = Modifier.testTag("org_new_borrow_fab")
                     ) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = "New transfer")
+                        Icon(Icons.Default.SwapHoriz, contentDescription = "Request stock borrow")
                     }
                 }
-                OrgHubTab.DEPARTMENTS, null -> Unit
+                null -> Unit
             }
         }
     ) { innerPadding ->
@@ -303,11 +306,42 @@ fun OrganizationHubScreen(
                             }
                         } else {
                             items(rows, key = { it.branchKey }) { row ->
-                                Card(modifier = Modifier.fillMaxWidth()) {
+                                val isRealBranch = branches.any { it.branchKey == row.branchKey }
+                                val isActiveBranch = row.branchKey == activeBranchKey ||
+                                    (activeBranchKey.isBlank() && isRealBranch && branches.firstOrNull()?.branchKey == row.branchKey)
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().testTag("org_branch_${row.branchKey}"),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isActiveBranch) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerLow
+                                    )
+                                ) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Icon(Icons.Default.Store, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                            Text(row.branchName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(Icons.Default.Store, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                Text(row.branchName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            if (isRealBranch) {
+                                                if (isActiveBranch) {
+                                                    Icon(Icons.Default.CheckCircle, contentDescription = "Active branch", tint = MaterialTheme.colorScheme.primary)
+                                                } else {
+                                                    OutlinedButton(
+                                                        onClick = { onSwitchBranch(row.branchKey) },
+                                                        modifier = Modifier.testTag("switch_branch_${row.branchKey}")
+                                                    ) {
+                                                        Text("Switch")
+                                                    }
+                                                }
+                                            }
                                         }
                                         Text(
                                             "Sales: ${row.salesCount} (${fmtMoney(row.revenueCents, currency)}) • Expenses: ${fmtMoney(row.expensesCents, currency)} • Net: ${fmtMoney(row.netCents, currency)}",
@@ -347,19 +381,57 @@ fun OrganizationHubScreen(
                         }
                     }
 
-                    OrgHubTab.TRANSFERS -> {
+                    OrgHubTab.BORROW_REQUESTS -> {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
+                            ) {
+                                Text(
+                                    text = "Same-business branch borrowing only. Each branch keeps its own data — stock only moves after the owner approves the request.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
                         if (branches.size < 2) {
                             item {
                                 Text(
-                                    "Add at least 2 branches under Employees & Roles to create stock transfers.",
+                                    "Add at least 2 branches under Employees & Roles to apply for stock borrowing.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        } else if (products.isNotEmpty()) {
+                            item {
+                                Button(
+                                    onClick = { showNewTransferDialog = true },
+                                    modifier = Modifier.fillMaxWidth().testTag("apply_borrow_btn")
+                                ) {
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Apply to Borrow Stock")
+                                }
+                            }
                         }
                         items(transfers, key = { it.id }) { tr ->
                             val lines = transferItems.filter { it.transferId == tr.id }
-                            Card(modifier = Modifier.fillMaxWidth().testTag("org_transfer_${tr.id}")) {
+                            val statusLabel = when (tr.status) {
+                                TransferStatus.REQUESTED -> "Pending Owner Approval"
+                                TransferStatus.RECEIVED -> "Approved & Transferred"
+                                TransferStatus.REJECTED -> "Rejected"
+                                TransferStatus.DRAFT -> "Draft"
+                                else -> tr.status
+                            }
+                            Card(
+                                modifier = Modifier.fillMaxWidth().testTag("org_transfer_${tr.id}"),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (tr.status == TransferStatus.REQUESTED) {
+                                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
+                                    } else MaterialTheme.colorScheme.surfaceContainerLow
+                                )
+                            ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -370,20 +442,39 @@ fun OrganizationHubScreen(
                                             Icon(Icons.Default.LocalShipping, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                             Text(tr.transferCode, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                         }
-                                        Text(tr.status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (tr.status == TransferStatus.REJECTED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                        )
                                     }
-                                    Text("${tr.fromBranchName} → ${tr.toBranchName}", style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "${tr.toBranchName} borrows from ${tr.fromBranchName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                     lines.forEach { ln ->
                                         Text(
-                                            "• ${ln.productNameSnapshot}: req ${ln.requestedQtyMilli / 1000.0}, disp ${ln.dispatchedQtyMilli / 1000.0}, recv ${ln.receivedQtyMilli / 1000.0}",
+                                            "• ${ln.productNameSnapshot}: ${ln.requestedQtyMilli / 1000.0} ${ln.unitId}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    if (tr.notes.isNotBlank()) {
+                                        Text("Note: ${tr.notes}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     if (tr.rejectionReason.isNotBlank()) {
                                         Text("Rejected: ${tr.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (tr.status == TransferStatus.REQUESTED && isOwner) {
+                                            Button(
+                                                onClick = { onApproveBorrow(tr.id) },
+                                                modifier = Modifier.testTag("approve_borrow_${tr.id}")
+                                            ) { Text("Approve & Transfer") }
+                                            OutlinedButton(onClick = { rejectTarget = tr }) { Text("Reject") }
+                                        }
                                         if (tr.status == TransferStatus.DRAFT) {
                                             Button(onClick = { onDispatchTransfer(tr.id) }) { Text("Dispatch") }
                                             OutlinedButton(onClick = { rejectTarget = tr }) { Text("Reject") }
@@ -398,35 +489,7 @@ fun OrganizationHubScreen(
                         }
                     }
 
-                    OrgHubTab.DEPARTMENTS, null -> {
-                        val deptRows = summary?.departments.orEmpty()
-                        if (deptRows.isEmpty()) {
-                            item {
-                                Text(
-                                    "No department activity yet. Create departments under Employees & Roles to view performance breakdowns.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            items(deptRows, key = { it.departmentKey }) { dept ->
-                                Card(modifier = Modifier.fillMaxWidth()) {
-                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(dept.departmentName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            "Sales: ${dept.salesCount} (${fmtMoney(dept.revenueCents, currency)}) • Expenses: ${fmtMoney(dept.expensesCents, currency)}",
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                        Text(
-                                            String.format(Locale.US, "Revenue share: %.1f%%", dept.revenueSharePercent),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    null -> Unit
                 }
             }
         }
@@ -539,52 +602,104 @@ fun OrganizationHubScreen(
     }
 
     if (showNewTransferDialog && branches.size >= 2 && products.isNotEmpty()) {
-        var fromIdx by remember { mutableIntStateOf(0) }
-        var toIdx by remember { mutableIntStateOf(1) }
+        val defaultBorrowIdx = branches.indexOfFirst { it.branchKey == activeBranchKey }.takeIf { it >= 0 } ?: 1
+        var fromIdx by remember { mutableIntStateOf(if (defaultBorrowIdx == 0) 1 else 0) }
+        var toIdx by remember { mutableIntStateOf(defaultBorrowIdx) }
         var prodIdx by remember { mutableIntStateOf(0) }
         var qtyText by remember { mutableStateOf("1") }
         var notes by remember { mutableStateOf("") }
+        var fromMenu by remember { mutableStateOf(false) }
+        var toMenu by remember { mutableStateOf(false) }
+        var prodMenu by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showNewTransferDialog = false },
-            title = { Text("New Stock Transfer") },
+            title = { Text("Apply to Borrow Stock") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("From: ${branches[fromIdx].name}  →  To: ${branches[toIdx].name}", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { val t = fromIdx; fromIdx = toIdx; toIdx = t }) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Swap Branches")
+                    Text(
+                        "Request stock from another branch in this business. The owner must approve before stock moves.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ExposedDropdownMenuBox(expanded = fromMenu, onExpandedChange = { fromMenu = it }) {
+                        OutlinedTextField(
+                            value = branches[fromIdx].name,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Borrow from (lending branch)") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fromMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = fromMenu, onDismissRequest = { fromMenu = false }) {
+                            branches.forEachIndexed { idx, b ->
+                                DropdownMenuItem(text = { Text(b.name) }, onClick = { fromIdx = idx; fromMenu = false })
+                            }
+                        }
                     }
-                    Text("Product: ${products[prodIdx].name}", style = MaterialTheme.typography.bodySmall)
-                    if (products.size > 1) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { prodIdx = (prodIdx + 1) % products.size }) { Text("Next Product") }
+                    ExposedDropdownMenuBox(expanded = toMenu, onExpandedChange = { toMenu = it }) {
+                        OutlinedTextField(
+                            value = branches[toIdx].name,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Deliver to (borrowing branch)") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = toMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = toMenu, onDismissRequest = { toMenu = false }) {
+                            branches.forEachIndexed { idx, b ->
+                                DropdownMenuItem(text = { Text(b.name) }, onClick = { toIdx = idx; toMenu = false })
+                            }
+                        }
+                    }
+                    ExposedDropdownMenuBox(expanded = prodMenu, onExpandedChange = { prodMenu = it }) {
+                        OutlinedTextField(
+                            value = products[prodIdx].name,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Product") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = prodMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = prodMenu, onDismissRequest = { prodMenu = false }) {
+                            products.forEachIndexed { idx, p ->
+                                DropdownMenuItem(text = { Text(p.name) }, onClick = { prodIdx = idx; prodMenu = false })
+                            }
                         }
                     }
                     OutlinedTextField(
                         value = qtyText,
                         onValueChange = { qtyText = it },
-                        label = { Text("Quantity to transfer") },
+                        label = { Text("Quantity needed") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes (optional)") })
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("Reason / notes (optional)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val p = products[prodIdx]
-                    val qtyMilli = ((qtyText.toDoubleOrNull() ?: 0.0) * 1000.0).toLong()
-                    if (qtyMilli > 0L) {
-                        onCreateTransfer(
-                            branches[fromIdx],
-                            branches[toIdx],
-                            listOf(TransferDraftLine(p.id, p.name, qtyMilli, p.unit, p.costPriceCents)),
-                            notes
-                        )
-                    }
-                    showNewTransferDialog = false
-                }) { Text("Create Draft") }
+                Button(
+                    enabled = fromIdx != toIdx && (qtyText.toDoubleOrNull() ?: 0.0) > 0.0,
+                    onClick = {
+                        val p = products[prodIdx]
+                        val qtyMilli = ((qtyText.toDoubleOrNull() ?: 0.0) * 1000.0).toLong()
+                        if (qtyMilli > 0L) {
+                            onRequestBorrow(
+                                branches[fromIdx],
+                                branches[toIdx],
+                                listOf(TransferDraftLine(p.id, p.name, qtyMilli, p.unit, p.costPriceCents)),
+                                notes
+                            )
+                        }
+                        showNewTransferDialog = false
+                    },
+                    modifier = Modifier.testTag("submit_borrow_request_btn")
+                ) { Text("Submit Request") }
             },
             dismissButton = { TextButton(onClick = { showNewTransferDialog = false }) { Text("Cancel") } }
         )

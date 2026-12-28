@@ -30,16 +30,22 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Store
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +54,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +88,8 @@ import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.core.subscription.UserSubscription
 import com.example.core.update.AppUpdateUiState
+import com.example.data.local.BranchEntity
+import com.example.data.local.BusinessEntity
 import com.example.data.local.ModuleDashboardCounters
 import com.example.data.local.ReportSnapshot
 import com.example.data.local.SaleEntity
@@ -120,7 +131,14 @@ fun DashboardScreen(
     moduleCounters: ModuleDashboardCounters = ModuleDashboardCounters(),
     enabledModules: Set<BusinessModuleId> = LocalEnabledModules.current,
     subscription: UserSubscription? = null,
-    unreadSubNotifications: Int = 0
+    unreadSubNotifications: Int = 0,
+    businesses: List<BusinessEntity> = emptyList(),
+    branches: List<BranchEntity> = emptyList(),
+    activeBusinessId: String = "",
+    activeBranchKey: String = "",
+    pendingBorrowCount: Int = 0,
+    onSwitchBusiness: (String) -> Unit = {},
+    onSwitchBranch: (String) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
@@ -175,8 +193,7 @@ fun DashboardScreen(
                         if (permissionSession.accountType == AccountType.EMPLOYEE && permissionSession.roleId != "local_cashier") {
                             val scopeParts = listOf(
                                 permissionSession.roleName,
-                                permissionSession.branchName,
-                                permissionSession.departmentName
+                                permissionSession.branchName
                             ).filter { it.isNotBlank() }
                             Text(
                                 text = scopeParts.joinToString(" · "),
@@ -218,6 +235,74 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         RoleStatusChip(role = currentRole, onClick = onRoleChipClick)
+                    }
+                }
+                val showBizSwitcher = (settings.hasMultipleBusinesses || businesses.size > 1) && businesses.size > 1
+                val showBranchSwitcher = (settings.hasMultipleBranches || branches.size > 1) && branches.size > 1
+                if (showBizSwitcher || showBranchSwitcher || pendingBorrowCount > 0) {
+                    var bizMenuOpen by remember { mutableStateOf(false) }
+                    var branchMenuOpen by remember { mutableStateOf(false) }
+                    val activeBizName = businesses.firstOrNull { it.businessId == activeBusinessId }?.name
+                        ?: businesses.firstOrNull()?.name ?: settings.shopName
+                    val activeBranchName = branches.firstOrNull { it.branchKey == activeBranchKey }?.name
+                        ?: branches.firstOrNull()?.name ?: "Main Branch"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showBizSwitcher) {
+                            Box {
+                                AssistChip(
+                                    onClick = { bizMenuOpen = true },
+                                    leadingIcon = { Icon(Icons.Default.Business, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text(activeBizName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("dashboard_switch_business_chip")
+                                )
+                                DropdownMenu(expanded = bizMenuOpen, onDismissRequest = { bizMenuOpen = false }) {
+                                    businesses.forEach { biz ->
+                                        DropdownMenuItem(
+                                            text = { Text("${biz.name} (${biz.shopType})") },
+                                            onClick = {
+                                                bizMenuOpen = false
+                                                onSwitchBusiness(biz.businessId)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (showBranchSwitcher) {
+                            Box {
+                                AssistChip(
+                                    onClick = { branchMenuOpen = true },
+                                    leadingIcon = { Icon(Icons.Default.Store, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text(activeBranchName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("dashboard_switch_branch_chip")
+                                )
+                                DropdownMenu(expanded = branchMenuOpen, onDismissRequest = { branchMenuOpen = false }) {
+                                    branches.forEach { br ->
+                                        DropdownMenuItem(
+                                            text = { Text(br.name) },
+                                            onClick = {
+                                                branchMenuOpen = false
+                                                onSwitchBranch(br.branchKey)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (pendingBorrowCount > 0 && currentRole == UserRole.OWNER) {
+                            AssistChip(
+                                onClick = { onNavigate(AppRoute.OrganizationHub) },
+                                leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("$pendingBorrowCount Borrow Req") },
+                                modifier = Modifier.testTag("dashboard_pending_borrow_chip")
+                            )
+                        }
                     }
                 }
             }

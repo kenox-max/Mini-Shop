@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Badge
@@ -22,7 +21,6 @@ import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.ContactSupport
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.LocalShipping
@@ -83,7 +81,6 @@ fun ManageHubScreen(
         AppPermission.REPORTS_INVENTORY,
         AppPermission.REPORTS_FINANCIAL
     )
-    val canViewAccounting = session.isOwner || session.has(AppPermission.FINANCIAL_VIEW_PROFIT)
     val canViewStaff = session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)
     val canManageBusinessSettings = session.isOwner || session.has(AppPermission.SETTINGS_BUSINESS)
 
@@ -232,17 +229,6 @@ fun ManageHubScreen(
                 )
             }
         }
-        if (canViewAccounting || !isCloudEmployee) {
-            item {
-                ManageTile(
-                    title = "Accounting & Ledger",
-                    icon = Icons.Default.AccountBalance,
-                    locked = isCashier && !canViewAccounting,
-                    onClick = { onNavigate(AppRoute.AccountingHub) },
-                    modifier = Modifier.testTag("manage_accounting_hub")
-                )
-            }
-        }
         if (canManageBusinessSettings || !isCloudEmployee) {
             item {
                 ManageTile(
@@ -287,17 +273,6 @@ fun ManageHubScreen(
                     locked = isCashier && !canManageBusinessSettings,
                     onClick = { onNavigate(AppRoute.OrganizationHub) },
                     modifier = Modifier.testTag("manage_organization_hub")
-                )
-            }
-        }
-        if (canManageBusinessSettings || !isCloudEmployee) {
-            item {
-                ManageTile(
-                    title = ModuleStrings.configureModulesTitle(currentLanguage),
-                    icon = Icons.Default.Extension,
-                    locked = isCashier && !canManageBusinessSettings,
-                    onClick = { onNavigate(AppRoute.BusinessModulesSettings) },
-                    modifier = Modifier.testTag("manage_business_modules")
                 )
             }
         }

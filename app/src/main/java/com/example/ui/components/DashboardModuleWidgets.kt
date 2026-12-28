@@ -11,8 +11,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Construction
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Style
@@ -56,24 +54,6 @@ fun DashboardModuleWidgetsSection(
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         widgetIds.distinct().forEach { widgetId ->
             when (widgetId) {
-                DashboardWidgetId.PHARMACY_OPERATIONS_CARD -> {
-                    if (BusinessModuleId.BATCH_FEFO in enabledModules || BusinessModuleId.PHARMACY_RX in enabledModules) {
-                        ModuleSummaryCard(
-                            icon = Icons.Default.Medication,
-                            title = ModuleStrings.widgetPharmacyTitle(language),
-                            stats = listOf(
-                                "Expired: ${counters.batchExpiredCount}",
-                                "Near Expiry: ${counters.batchExpiringSoonCount}",
-                                "Recalled: ${counters.batchRecalledCount}",
-                                "Pending Rx: ${counters.pendingRxCount}",
-                                "Controlled: ${counters.controlledRxCount}"
-                            ),
-                            actionLabel = ModuleStrings.openWorkspace(language),
-                            testTag = "widget_pharmacy_card",
-                            onClick = onOpenPharmacy
-                        )
-                    }
-                }
                 DashboardWidgetId.ELECTRONICS_OPERATIONS_CARD -> {
                     if (BusinessModuleId.SERIAL_WARRANTY in enabledModules || BusinessModuleId.REPAIR_SERVICE in enabledModules) {
                         ModuleSummaryCard(
@@ -159,18 +139,6 @@ fun DashboardModuleWidgetsSection(
                         actionLabel = ModuleStrings.openWorkspace(language),
                         testTag = "widget_bookshop_card",
                         onClick = onOpenInventory
-                    )
-                }
-                DashboardWidgetId.OTHER_PROFILE_CARD -> {
-                    ModuleSummaryCard(
-                        icon = Icons.Default.Extension,
-                        title = ModuleStrings.widgetOtherTitle(language),
-                        stats = listOf(
-                            "${enabledModules.size} active modules"
-                        ),
-                        actionLabel = ModuleStrings.tr("Configure", "አስተካክል", "Qindeessi", language),
-                        testTag = "widget_other_card",
-                        onClick = onOpenModulesSettings
                     )
                 }
                 else -> Unit

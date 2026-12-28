@@ -61,7 +61,9 @@ data class ShopSettings(
     val hasMultipleBusinesses: Boolean = false,
     val selectedBusinessTypes: List<String> = emptyList(),
     val hasMultipleBranches: Boolean = false,
-    val branchCount: Int = 1
+    val branchCount: Int = 1,
+    val activeBusinessId: String = "",
+    val activeBranchKey: String = ""
 )
 
 data class PasswordStrengthResult(

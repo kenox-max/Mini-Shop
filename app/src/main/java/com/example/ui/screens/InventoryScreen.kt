@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -277,7 +278,23 @@ fun InventoryScreen(
                                 .filter { it.isNotBlank() && it != localizedName }
                                 .distinct()
                                 .joinToString(" • ")
-                            Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+                            val expStatus = CategoryProfileRegistry.expiryStatus(
+                                product.expiryDateMs,
+                                now,
+                                warnDays
+                            )
+                            val isUrgentExpiry = CategoryProfileRegistry.isWithinOneMonthOrExpired(product.expiryDateMs, now)
+                            val expiryCountdown = CategoryProfileRegistry.formatExpiryCountdown(product.expiryDateMs, now)
+                            val cardContentColor = if (isUrgentExpiry) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isUrgentExpiry) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = if (isUrgentExpiry) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error) else null
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -288,13 +305,14 @@ fun InventoryScreen(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
                                             text = localizedName + if (!product.isActive) " (${strings.staffDisabledLabel})" else "",
-                                            style = MaterialTheme.typography.titleMedium
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = cardContentColor
                                         )
                                         if (altNames.isNotBlank()) {
                                             Text(
                                                 text = altNames,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.secondary
+                                                color = if (isUrgentExpiry) MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.secondary
                                             )
                                         }
                                         val attrMap = remember(product.customAttributesJson) {
@@ -308,16 +326,11 @@ fun InventoryScreen(
                                                     .takeIf { it.isNotBlank() }
                                             }
                                             .joinToString(" • ")
-                                        val expStatus = CategoryProfileRegistry.expiryStatus(
-                                            product.expiryDateMs,
-                                            now,
-                                            warnDays
-                                        )
                                         if (cardAttrs.isNotBlank()) {
                                             Text(
                                                 text = cardAttrs,
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.tertiary
+                                                color = if (isUrgentExpiry) cardContentColor else MaterialTheme.colorScheme.tertiary
                                             )
                                         }
                                         val metaLine = buildList {
@@ -338,10 +351,17 @@ fun InventoryScreen(
                                         Text(
                                             text = metaLine,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (expStatus == ExpiryStatus.EXPIRED || expStatus == ExpiryStatus.EXPIRING_SOON)
+                                            color = if (isUrgentExpiry || expStatus == ExpiryStatus.EXPIRING_SOON)
                                                 MaterialTheme.colorScheme.error
                                             else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (expiryCountdown != null) {
+                                            Text(
+                                                text = expiryCountdown,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isUrgentExpiry) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                                            )
+                                        }
                                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             Text(
                                                 text = "${strings.sellPrice}: ${formatMoney(product.sellPriceCents, cur)}",

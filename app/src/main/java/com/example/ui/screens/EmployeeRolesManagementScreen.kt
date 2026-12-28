@@ -146,13 +146,11 @@ fun EmployeeRolesManagementScreen(
     var roleChangeTarget by remember { mutableStateOf<ShopUserEntity?>(null) }
     var activityTarget by remember { mutableStateOf<ShopUserEntity?>(null) }
     var showBranchDialog by remember { mutableStateOf(false) }
-    var showDeptDialog by remember { mutableStateOf(false) }
 
     val roleCountMap = remember(employees) {
         employees.groupingBy { it.roleId }.eachCount()
     }
     val branchMap = remember(branches) { branches.associateBy { it.branchKey } }
-    val deptMap = remember(departments) { departments.associateBy { it.departmentKey } }
 
     Scaffold(
         topBar = {
@@ -203,18 +201,20 @@ fun EmployeeRolesManagementScreen(
                     text = { Text(StaffStrings.tabRoles(language), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_roles")
                 )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = {
-                        Text(
-                            if (allowMultiBranch) StaffStrings.tabOrg(language) else StaffStrings.departmentsTitle(language),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    modifier = Modifier.testTag("tab_branches_depts")
-                )
+                if (allowMultiBranch) {
+                    Tab(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        text = {
+                            Text(
+                                StaffStrings.branchesTitle(language),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.testTag("tab_branches")
+                    )
+                }
             }
 
             when (selectedTab) {
@@ -241,7 +241,6 @@ fun EmployeeRolesManagementScreen(
                         items(employees, key = { it.id }) { emp ->
                             val status = EmployeeAccountStatus.fromRaw(emp.status)
                             val branchName = branchMap[emp.branchId]?.name.orEmpty()
-                            val deptName = deptMap[emp.departmentId]?.name.orEmpty()
                             val statusLabel = when (status) {
                                 EmployeeAccountStatus.ACTIVE -> StaffStrings.statusActive(language)
                                 EmployeeAccountStatus.INVITED -> StaffStrings.statusInvited(language)
@@ -271,9 +270,9 @@ fun EmployeeRolesManagementScreen(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
-                                                if (branchName.isNotBlank() || deptName.isNotBlank()) {
+                                                if (allowMultiBranch && branchName.isNotBlank()) {
                                                     Text(
-                                                        listOf(branchName, deptName).filter { it.isNotBlank() }.joinToString(" • "),
+                                                        branchName,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.primary
                                                     )
@@ -447,45 +446,7 @@ fun EmployeeRolesManagementScreen(
                                 }
                             }
                             item {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            }
-                        }
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(StaffStrings.departmentsTitle(language), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                if (session.isOwner || session.has(AppPermission.SETTINGS_DEPARTMENT)) {
-                                    OutlinedButton(onClick = { showDeptDialog = true }, modifier = Modifier.testTag("add_dept_btn")) {
-                                        Text(StaffStrings.addDepartment(language))
-                                    }
-                                }
-                            }
-                        }
-                        items(departments, key = { it.id }) { dep ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Icon(Icons.Default.Business, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Column {
-                                            Text(dep.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                            branchMap[dep.branchKey]?.let { b ->
-                                                Text(b.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        }
-                                    }
-                                    if (session.isOwner) {
-                                        IconButton(onClick = { onDeleteDepartment(dep) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = StaffStrings.deleteRole(language))
-                                        }
-                                    }
-                                }
+                                Spacer(Modifier.width(4.dp))
                             }
                         }
                     }
@@ -626,49 +587,6 @@ fun EmployeeRolesManagementScreen(
             dismissButton = { TextButton(onClick = { showBranchDialog = false }) { Text(StaffStrings.cancel(language)) } }
         )
     }
-
-    if (showDeptDialog) {
-        var name by remember { mutableStateOf("") }
-        var selectedBranch by remember { mutableStateOf<BranchEntity?>(null) }
-        var branchExp by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showDeptDialog = false },
-            title = { Text(StaffStrings.addDepartment(language)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Department Name") }, modifier = Modifier.fillMaxWidth())
-                    if (allowMultiBranch && branches.isNotEmpty()) {
-                        ExposedDropdownMenuBox(expanded = branchExp, onExpandedChange = { branchExp = !branchExp }) {
-                            OutlinedTextField(
-                                value = selectedBranch?.name ?: StaffStrings.noneOption(language),
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text(StaffStrings.branchOptionalLabel(language)) },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(branchExp) },
-                                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            )
-                            ExposedDropdownMenu(expanded = branchExp, onDismissRequest = { branchExp = false }) {
-                                DropdownMenuItem(text = { Text(StaffStrings.noneOption(language)) }, onClick = { selectedBranch = null; branchExp = false })
-                                branches.forEach { b ->
-                                    DropdownMenuItem(text = { Text(b.name) }, onClick = { selectedBranch = b; branchExp = false })
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = name.isNotBlank(),
-                    onClick = {
-                        onSaveDepartment(DepartmentEntity(departmentKey = "", name = name.trim(), branchKey = selectedBranch?.branchKey.orEmpty()))
-                        showDeptDialog = false
-                    }
-                ) { Text(StaffStrings.save(language)) }
-            },
-            dismissButton = { TextButton(onClick = { showDeptDialog = false }) { Text(StaffStrings.cancel(language)) } }
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -737,24 +655,6 @@ private fun InviteEmployeeDialog(
                             DropdownMenuItem(text = { Text(StaffStrings.noneOption(language)) }, onClick = { selectedBranch = null; branchExp = false })
                             branches.forEach { b ->
                                 DropdownMenuItem(text = { Text(b.name) }, onClick = { selectedBranch = b; branchExp = false })
-                            }
-                        }
-                    }
-                }
-                if (departments.isNotEmpty()) {
-                    ExposedDropdownMenuBox(expanded = deptExp, onExpandedChange = { deptExp = !deptExp }) {
-                        OutlinedTextField(
-                            value = selectedDept?.name ?: StaffStrings.noneOption(language),
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text(StaffStrings.deptOptionalLabel(language)) },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(deptExp) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        )
-                        ExposedDropdownMenu(expanded = deptExp, onDismissRequest = { deptExp = false }) {
-                            DropdownMenuItem(text = { Text(StaffStrings.noneOption(language)) }, onClick = { selectedDept = null; deptExp = false })
-                            departments.forEach { d ->
-                                DropdownMenuItem(text = { Text(d.name) }, onClick = { selectedDept = d; deptExp = false })
                             }
                         }
                     }
