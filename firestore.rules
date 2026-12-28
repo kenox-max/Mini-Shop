@@ -200,6 +200,8 @@ service cloud.firestore {
           'allowNegativeStock',
           'referredByAgentId', 'referredByAgentCode', 'referredByAgentName',
           'enabledModules', 'disabledModules',
+          'hasMultipleBusinesses', 'selectedBusinessTypes',
+          'hasMultipleBranches', 'branchCount',
           'createdAt', 'updatedAt'
         ]) &&
         request.resource.data.userId == shopId &&
@@ -219,6 +221,10 @@ service cloud.firestore {
         (!('referredByAgentName' in request.resource.data) || isOptStr(request.resource.data.referredByAgentName, 120)) &&
         (!('enabledModules' in request.resource.data) || request.resource.data.enabledModules is list) &&
         (!('disabledModules' in request.resource.data) || request.resource.data.disabledModules is list) &&
+        (!('hasMultipleBusinesses' in request.resource.data) || request.resource.data.hasMultipleBusinesses is bool) &&
+        (!('selectedBusinessTypes' in request.resource.data) || request.resource.data.selectedBusinessTypes is list) &&
+        (!('hasMultipleBranches' in request.resource.data) || request.resource.data.hasMultipleBranches is bool) &&
+        (!('branchCount' in request.resource.data) || (request.resource.data.branchCount is int && request.resource.data.branchCount >= 1 && request.resource.data.branchCount <= 50)) &&
         isSafeTimestamp(request.resource.data.createdAt) &&
         isSafeTimestamp(request.resource.data.updatedAt);
 
@@ -226,7 +232,10 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'shopName', 'ownerName', 'shopType', 'city',
           'phone', 'currency', 'taxRateBps', 'costingMethod',
-          'allowNegativeStock', 'enabledModules', 'disabledModules', 'updatedAt'
+          'allowNegativeStock', 'enabledModules', 'disabledModules',
+          'hasMultipleBusinesses', 'selectedBusinessTypes',
+          'hasMultipleBranches', 'branchCount',
+          'updatedAt'
         ]) &&
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.createdAt == resource.data.createdAt &&
@@ -236,6 +245,10 @@ service cloud.firestore {
         isNonEmptyStr(request.resource.data.city, 120) &&
         (!('enabledModules' in request.resource.data) || request.resource.data.enabledModules is list) &&
         (!('disabledModules' in request.resource.data) || request.resource.data.disabledModules is list) &&
+        (!('hasMultipleBusinesses' in request.resource.data) || request.resource.data.hasMultipleBusinesses is bool) &&
+        (!('selectedBusinessTypes' in request.resource.data) || request.resource.data.selectedBusinessTypes is list) &&
+        (!('hasMultipleBranches' in request.resource.data) || request.resource.data.hasMultipleBranches is bool) &&
+        (!('branchCount' in request.resource.data) || (request.resource.data.branchCount is int && request.resource.data.branchCount >= 1 && request.resource.data.branchCount <= 50)) &&
         isSafeTimestamp(request.resource.data.updatedAt);
 
       allow delete: if isAdmin();

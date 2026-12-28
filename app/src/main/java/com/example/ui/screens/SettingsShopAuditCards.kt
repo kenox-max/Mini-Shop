@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Store
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -25,6 +29,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -34,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,7 +64,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ShopProfileSettingsCard(
     settings: ShopSettings,
@@ -90,6 +96,12 @@ fun ShopProfileSettingsCard(
     var receiptFooter by remember(settings) { mutableStateOf(settings.receiptFooter) }
     var allowNegativeStock by remember(settings) { mutableStateOf(settings.allowNegativeStock) }
     var allowCashierFlexibleSelling by remember(settings) { mutableStateOf(settings.allowCashierFlexibleSelling) }
+    var hasMultipleBusinesses by remember(settings) { mutableStateOf(settings.hasMultipleBusinesses) }
+    var extraBusinessTypes by remember(settings) { mutableStateOf(settings.selectedBusinessTypes.toSet()) }
+    var hasMultipleBranches by remember(settings) { mutableStateOf(settings.hasMultipleBranches) }
+    var branchCount by remember(settings) {
+        mutableIntStateOf(if (settings.branchCount >= 2) settings.branchCount.coerceIn(2, 20) else 2)
+    }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -323,6 +335,117 @@ fun ShopProfileSettingsCard(
                     modifier = Modifier.testTag("allow_cashier_flexible_switch")
                 )
             }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                "Business Structure",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                "Keep the app simple by hiding multi-business or multi-branch screens you don't use. Switching back to Single hides extra menus without deleting your data.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text("Businesses", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !hasMultipleBusinesses,
+                    onClick = { hasMultipleBusinesses = false },
+                    label = { Text("Single business") },
+                    modifier = Modifier.testTag("settings_single_business_chip")
+                )
+                FilterChip(
+                    selected = hasMultipleBusinesses,
+                    onClick = { hasMultipleBusinesses = true },
+                    label = { Text("Multiple businesses") },
+                    modifier = Modifier.testTag("settings_multi_business_chip")
+                )
+            }
+            AnimatedVisibility(visible = hasMultipleBusinesses) {
+                val otherTypes = remember(availableTypes, shopType) {
+                    availableTypes.filter { it != shopType }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Additional business types (optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (otherTypes.isEmpty()) {
+                        Text(
+                            "More business types added from the admin site will appear here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            otherTypes.forEach { t ->
+                                val selected = t in extraBusinessTypes
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        extraBusinessTypes = if (selected) extraBusinessTypes - t else extraBusinessTypes + t
+                                    },
+                                    label = { Text(t) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Text("Branches / Locations", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !hasMultipleBranches,
+                    onClick = { hasMultipleBranches = false },
+                    label = { Text("Single branch") },
+                    modifier = Modifier.testTag("settings_single_branch_chip")
+                )
+                FilterChip(
+                    selected = hasMultipleBranches,
+                    onClick = { hasMultipleBranches = true },
+                    label = { Text("Multiple branches") },
+                    modifier = Modifier.testTag("settings_multi_branch_chip")
+                )
+            }
+            AnimatedVisibility(visible = hasMultipleBranches) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "Number of branches",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = { branchCount = (branchCount - 1).coerceAtLeast(2) },
+                            enabled = branchCount > 2,
+                            modifier = Modifier.testTag("settings_branch_minus_btn")
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Decrease branches")
+                        }
+                        Text(
+                            text = "$branchCount",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("settings_branch_count_text")
+                        )
+                        IconButton(
+                            onClick = { branchCount = (branchCount + 1).coerceAtMost(20) },
+                            enabled = branchCount < 20,
+                            modifier = Modifier.testTag("settings_branch_plus_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Increase branches")
+                        }
+                    }
+                }
+            }
             Button(
                 onClick = {
                     val bps = ((taxPercentText.toDoubleOrNull() ?: 0.0) * 100.0).roundToInt().coerceIn(0, 5000)
@@ -341,7 +464,15 @@ fun ShopProfileSettingsCard(
                             receiptFooter = receiptFooter.trim(),
                             allowNegativeStock = allowNegativeStock,
                             allowCashierFlexibleSelling = allowCashierFlexibleSelling,
-                            costingMethod = costingMethod
+                            costingMethod = costingMethod,
+                            hasMultipleBusinesses = hasMultipleBusinesses,
+                            selectedBusinessTypes = if (hasMultipleBusinesses) {
+                                extraBusinessTypes.filter { it != shopType }.sorted()
+                            } else {
+                                emptyList()
+                            },
+                            hasMultipleBranches = hasMultipleBranches,
+                            branchCount = if (hasMultipleBranches) branchCount.coerceIn(2, 20) else 1
                         )
                     )
                 },

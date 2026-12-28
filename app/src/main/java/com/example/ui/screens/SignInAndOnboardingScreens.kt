@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -193,7 +196,7 @@ fun GoogleSignInScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ShopOnboardingScreen(
     email: String,
@@ -212,7 +215,11 @@ fun ShopOnboardingScreen(
         city: String,
         phone: String,
         referredAgent: CloudAgent?,
-        manualAgentCode: String
+        manualAgentCode: String,
+        hasMultipleBusinesses: Boolean,
+        selectedBusinessTypes: List<String>,
+        hasMultipleBranches: Boolean,
+        branchCount: Int
     ) -> Unit,
     onSignOut: () -> Unit,
     onRestoreFromGoogleDrive: (() -> Unit)? = null
@@ -229,6 +236,11 @@ fun ShopOnboardingScreen(
     var city by remember { mutableStateOf(initialCity) }
     var phone by remember { mutableStateOf(initialPhone) }
     var typeExpanded by remember { mutableStateOf(false) }
+
+    var hasMultipleBusinesses by remember { mutableStateOf(false) }
+    var extraBusinessTypes by remember { mutableStateOf(setOf<String>()) }
+    var hasMultipleBranches by remember { mutableStateOf(false) }
+    var branchCount by remember { mutableIntStateOf(2) }
 
     var agentExpanded by remember { mutableStateOf(false) }
     var selectedAgent by remember { mutableStateOf<CloudAgent?>(null) }
@@ -345,6 +357,146 @@ fun ShopOnboardingScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                     Text(
+                        text = "How is your business set up?",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "We hide extra menus you don't need so the app stays simple. You can change this later in Settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        text = "Businesses",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = !hasMultipleBusinesses,
+                            onClick = { hasMultipleBusinesses = false },
+                            label = { Text("Single business") },
+                            modifier = Modifier.testTag("onboarding_single_business_chip")
+                        )
+                        FilterChip(
+                            selected = hasMultipleBusinesses,
+                            onClick = { hasMultipleBusinesses = true },
+                            label = { Text("Multiple businesses") },
+                            modifier = Modifier.testTag("onboarding_multi_business_chip")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = hasMultipleBusinesses) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Select the other business types you run (your primary type is already included):",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val otherTypes = remember(availableTypes, shopType) {
+                                availableTypes.filter { !it.equals(shopType, ignoreCase = true) }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                otherTypes.forEach { t ->
+                                    val chosen = t in extraBusinessTypes
+                                    FilterChip(
+                                        selected = chosen,
+                                        onClick = {
+                                            extraBusinessTypes = if (chosen) {
+                                                extraBusinessTypes - t
+                                            } else {
+                                                extraBusinessTypes + t
+                                            }
+                                        },
+                                        label = { Text(t) },
+                                        modifier = Modifier.testTag("onboarding_extra_biz_${t.lowercase().replace(" ", "_")}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Branches / Locations",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = !hasMultipleBranches,
+                            onClick = { hasMultipleBranches = false },
+                            label = { Text("Single branch") },
+                            modifier = Modifier.testTag("onboarding_single_branch_chip")
+                        )
+                        FilterChip(
+                            selected = hasMultipleBranches,
+                            onClick = { hasMultipleBranches = true },
+                            label = { Text("Multiple branches") },
+                            modifier = Modifier.testTag("onboarding_multi_branch_chip")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = hasMultipleBranches) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Number of branches",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = "Creates Main Branch + ${branchCount - 1} more (rename anytime).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { if (branchCount > 2) branchCount-- },
+                                        enabled = branchCount > 2,
+                                        modifier = Modifier.testTag("onboarding_branch_minus")
+                                    ) {
+                                        Icon(Icons.Default.Remove, contentDescription = "Decrease branches")
+                                    }
+                                    Text(
+                                        text = branchCount.toString(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp).testTag("onboarding_branch_count")
+                                    )
+                                    IconButton(
+                                        onClick = { if (branchCount < 20) branchCount++ },
+                                        enabled = branchCount < 20,
+                                        modifier = Modifier.testTag("onboarding_branch_plus")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "Increase branches")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    Text(
                         text = strings.agentReferralQuestion,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
@@ -419,7 +571,13 @@ fun ShopOnboardingScreen(
                                 city,
                                 phone,
                                 selectedAgent,
-                                manualAgentCode
+                                manualAgentCode,
+                                hasMultipleBusinesses,
+                                if (hasMultipleBusinesses) {
+                                    extraBusinessTypes.filter { !it.equals(shopType, ignoreCase = true) }
+                                } else emptyList(),
+                                hasMultipleBranches,
+                                if (hasMultipleBranches) branchCount.coerceIn(2, 20) else 1
                             )
                         },
                         enabled = shopName.isNotBlank() && ownerName.isNotBlank() && city.isNotBlank(),

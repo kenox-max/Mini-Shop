@@ -60,6 +60,10 @@ data class CloudShopProfile(
     val referredByAgentId: String = "",
     val referredByAgentCode: String = "",
     val referredByAgentName: String = "",
+    val hasMultipleBusinesses: Boolean = false,
+    val selectedBusinessTypes: List<String> = emptyList(),
+    val hasMultipleBranches: Boolean = false,
+    val branchCount: Int = 1,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

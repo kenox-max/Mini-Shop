@@ -106,6 +106,7 @@ fun EmployeeRolesManagementScreen(
     onDeleteBranch: (BranchEntity) -> Unit,
     onSaveDepartment: (DepartmentEntity) -> Unit,
     onDeleteDepartment: (DepartmentEntity) -> Unit,
+    allowMultiBranch: Boolean = true,
     onBack: () -> Unit
 ) {
     val canViewEmployees = session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)
@@ -205,7 +206,13 @@ fun EmployeeRolesManagementScreen(
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text(StaffStrings.tabOrg(language), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = {
+                        Text(
+                            if (allowMultiBranch) StaffStrings.tabOrg(language) else StaffStrings.departmentsTitle(language),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     modifier = Modifier.testTag("tab_branches_depts")
                 )
             }
@@ -391,55 +398,59 @@ fun EmployeeRolesManagementScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(StaffStrings.branchesTitle(language), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                if (session.isOwner) {
-                                    OutlinedButton(onClick = { showBranchDialog = true }, modifier = Modifier.testTag("add_branch_btn")) {
-                                        Text(StaffStrings.addBranch(language))
-                                    }
-                                }
-                            }
-                        }
-                        if (branches.isEmpty()) {
+                        if (allowMultiBranch) {
                             item {
-                                Text(
-                                    "Optional — single-location businesses can skip branches.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        items(branches, key = { it.id }) { br ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Icon(Icons.Default.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        Column {
-                                            Text(br.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                            if (br.city.isNotBlank() || br.phone.isNotBlank()) {
-                                                Text(listOf(br.city, br.phone).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
-                                            }
-                                        }
-                                    }
+                                    Text(StaffStrings.branchesTitle(language), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     if (session.isOwner) {
-                                        IconButton(onClick = { onDeleteBranch(br) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = StaffStrings.deleteRole(language))
+                                        OutlinedButton(onClick = { showBranchDialog = true }, modifier = Modifier.testTag("add_branch_btn")) {
+                                            Text(StaffStrings.addBranch(language))
                                         }
                                     }
                                 }
                             }
+                            if (branches.isEmpty()) {
+                                item {
+                                    Text(
+                                        "Optional — single-location businesses can skip branches.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            items(branches, key = { it.id }) { br ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Icon(Icons.Default.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Column {
+                                                Text(br.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                                if (br.city.isNotBlank() || br.phone.isNotBlank()) {
+                                                    Text(listOf(br.city, br.phone).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+                                                }
+                                            }
+                                        }
+                                        if (session.isOwner) {
+                                            IconButton(onClick = { onDeleteBranch(br) }) {
+                                                Icon(Icons.Default.Delete, contentDescription = StaffStrings.deleteRole(language))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            }
                         }
                         item {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -487,7 +498,7 @@ fun EmployeeRolesManagementScreen(
         InviteEmployeeDialog(
             language = language,
             roles = roles,
-            branches = branches,
+            branches = if (allowMultiBranch) branches else emptyList(),
             departments = departments,
             onDismiss = { showInviteDialog = false },
             onSave = {
@@ -626,7 +637,7 @@ fun EmployeeRolesManagementScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Department Name") }, modifier = Modifier.fillMaxWidth())
-                    if (branches.isNotEmpty()) {
+                    if (allowMultiBranch && branches.isNotEmpty()) {
                         ExposedDropdownMenuBox(expanded = branchExp, onExpandedChange = { branchExp = !branchExp }) {
                             OutlinedTextField(
                                 value = selectedBranch?.name ?: StaffStrings.noneOption(language),

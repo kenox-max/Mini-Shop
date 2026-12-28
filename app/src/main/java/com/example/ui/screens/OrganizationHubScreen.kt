@@ -2,17 +2,22 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -45,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,22 +62,31 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.i18n.MeasurementUnitsCatalog
 import com.example.data.local.BranchEntity
 import com.example.data.local.BranchInventoryEntity
 import com.example.data.local.BusinessEntity
 import com.example.data.local.ConsolidatedBusinessSummary
 import com.example.data.local.DepartmentEntity
 import com.example.data.local.ProductEntity
+import com.example.data.local.ShopTypeEntity
 import com.example.data.local.StockTransferEntity
 import com.example.data.local.StockTransferItemEntity
 import com.example.data.local.TransferDraftLine
 import com.example.data.local.TransferStatus
 import java.util.Locale
 
+private enum class OrgHubTab(val title: String) {
+    BUSINESSES("Businesses"),
+    BRANCHES("Branches"),
+    TRANSFERS("Transfers"),
+    DEPARTMENTS("Departments")
+}
+
 private fun fmtMoney(cents: Long, currency: String): String =
     String.format(Locale.US, "%s %.2f", currency.ifBlank { "ETB" }, cents / 100.0)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun OrganizationHubScreen(
     currency: String,
@@ -84,6 +99,9 @@ fun OrganizationHubScreen(
     transfers: List<StockTransferEntity>,
     transferItems: List<StockTransferItemEntity>,
     summary: ConsolidatedBusinessSummary?,
+    allowMultiBusiness: Boolean = true,
+    allowMultiBranch: Boolean = true,
+    shopTypes: List<ShopTypeEntity> = emptyList(),
     onCreateBusiness: (name: String, shopType: String, currency: String) -> Unit,
     onSwitchBusiness: (String) -> Unit,
     onSetBranchStock: (branchKey: String, product: ProductEntity, qtyMilli: Long) -> Unit,
@@ -93,8 +111,28 @@ fun OrganizationHubScreen(
     onRejectTransfer: (Long, String) -> Unit,
     onBack: () -> Unit
 ) {
+    val tabs = remember(allowMultiBusiness, allowMultiBranch) {
+        buildList {
+            if (allowMultiBusiness) add(OrgHubTab.BUSINESSES)
+            if (allowMultiBranch) {
+                add(OrgHubTab.BRANCHES)
+                add(OrgHubTab.TRANSFERS)
+            }
+            add(OrgHubTab.DEPARTMENTS)
+        }
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Businesses", "Branches", "Transfers", "Departments")
+    LaunchedEffect(tabs.size) {
+        if (selectedTab >= tabs.size) selectedTab = 0
+    }
+    val safeSelectedTab = selectedTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+    val activeTab = tabs.getOrNull(safeSelectedTab)
+    val screenTitle = when {
+        allowMultiBusiness && allowMultiBranch -> "Organization & Branches"
+        allowMultiBusiness -> "My Businesses"
+        allowMultiBranch -> "Branches & Transfers"
+        else -> "Organization"
+    }
 
     var showNewBusinessDialog by remember { mutableStateOf(false) }
     var showBranchStockDialog by remember { mutableStateOf(false) }
@@ -105,7 +143,7 @@ fun OrganizationHubScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Organization & Branches") },
+                title = { Text(screenTitle) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("org_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -114,14 +152,16 @@ fun OrganizationHubScreen(
             )
         },
         floatingActionButton = {
-            when (selectedTab) {
-                0 -> FloatingActionButton(
-                    onClick = { showNewBusinessDialog = true },
-                    modifier = Modifier.testTag("org_new_business_fab")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Add business")
+            when (activeTab) {
+                OrgHubTab.BUSINESSES -> if (allowMultiBusiness) {
+                    FloatingActionButton(
+                        onClick = { showNewBusinessDialog = true },
+                        modifier = Modifier.testTag("org_new_business_fab")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Add business")
+                    }
                 }
-                1 -> if (branches.isNotEmpty() && products.isNotEmpty()) {
+                OrgHubTab.BRANCHES -> if (allowMultiBranch && branches.isNotEmpty() && products.isNotEmpty()) {
                     FloatingActionButton(
                         onClick = { showBranchStockDialog = true },
                         modifier = Modifier.testTag("org_set_branch_stock_fab")
@@ -129,7 +169,7 @@ fun OrganizationHubScreen(
                         Icon(Icons.Default.Inventory2, contentDescription = "Set branch stock")
                     }
                 }
-                2 -> if (branches.size >= 2 && products.isNotEmpty()) {
+                OrgHubTab.TRANSFERS -> if (allowMultiBranch && branches.size >= 2 && products.isNotEmpty()) {
                     FloatingActionButton(
                         onClick = { showNewTransferDialog = true },
                         modifier = Modifier.testTag("org_new_transfer_fab")
@@ -137,18 +177,21 @@ fun OrganizationHubScreen(
                         Icon(Icons.Default.SwapHoriz, contentDescription = "New transfer")
                     }
                 }
+                OrgHubTab.DEPARTMENTS, null -> Unit
             }
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            PrimaryTabRow(selectedTabIndex = selectedTab) {
-                tabs.forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        text = { Text(title, maxLines = 1) },
-                        modifier = Modifier.testTag("org_tab_${title.lowercase()}")
-                    )
+            if (tabs.size > 1) {
+                PrimaryTabRow(selectedTabIndex = safeSelectedTab) {
+                    tabs.forEachIndexed { index, tab ->
+                        Tab(
+                            selected = safeSelectedTab == index,
+                            onClick = { selectedTab = index },
+                            text = { Text(tab.title, maxLines = 1) },
+                            modifier = Modifier.testTag("org_tab_${tab.title.lowercase()}")
+                        )
+                    }
                 }
             }
 
@@ -190,8 +233,24 @@ fun OrganizationHubScreen(
                     }
                 }
 
-                when (selectedTab) {
-                    0 -> {
+                if (!allowMultiBusiness && !allowMultiBranch) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "Your shop is set up as a single business with a single branch to keep things simple. To manage multiple businesses or branches, turn them on in Settings → Profile.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                when (activeTab) {
+                    OrgHubTab.BUSINESSES -> {
                         items(businesses, key = { it.businessId }) { biz ->
                             val isSelected = biz.businessId == activeBusinessId
                             Card(
@@ -232,7 +291,7 @@ fun OrganizationHubScreen(
                         }
                     }
 
-                    1 -> {
+                    OrgHubTab.BRANCHES -> {
                         val rows = summary?.branches.orEmpty()
                         if (rows.isEmpty()) {
                             item {
@@ -288,7 +347,7 @@ fun OrganizationHubScreen(
                         }
                     }
 
-                    2 -> {
+                    OrgHubTab.TRANSFERS -> {
                         if (branches.size < 2) {
                             item {
                                 Text(
@@ -339,7 +398,7 @@ fun OrganizationHubScreen(
                         }
                     }
 
-                    3 -> {
+                    OrgHubTab.DEPARTMENTS, null -> {
                         val deptRows = summary?.departments.orEmpty()
                         if (deptRows.isEmpty()) {
                             item {
@@ -373,22 +432,36 @@ fun OrganizationHubScreen(
         }
     }
 
-    if (showNewBusinessDialog) {
+    if (showNewBusinessDialog && allowMultiBusiness) {
+        val availableTypes = remember(shopTypes) {
+            if (shopTypes.isNotEmpty()) shopTypes.map { it.name } else MeasurementUnitsCatalog.defaultShopTypes
+        }
         var name by remember { mutableStateOf("") }
-        var shopType by remember { mutableStateOf("general") }
+        var shopType by remember(availableTypes) { mutableStateOf(availableTypes.firstOrNull() ?: "General Store") }
         var curr by remember { mutableStateOf(currency.ifBlank { "ETB" }) }
         AlertDialog(
             onDismissRequest = { showNewBusinessDialog = false },
             title = { Text("Create Business") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Business name") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("general", "pharmacy", "restaurant").forEach { t ->
-                            FilterChip(selected = shopType == t, onClick = { shopType = t }, label = { Text(t.replaceFirstChar { it.uppercase() }) })
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Business name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text("Business type", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        availableTypes.forEach { t ->
+                            FilterChip(
+                                selected = shopType == t,
+                                onClick = { shopType = t },
+                                label = { Text(t) }
+                            )
                         }
                     }
-                    OutlinedTextField(value = curr, onValueChange = { curr = it.uppercase().take(5) }, label = { Text("Currency") }, singleLine = true)
+                    OutlinedTextField(value = curr, onValueChange = { curr = it.uppercase().take(5) }, label = { Text("Currency") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {

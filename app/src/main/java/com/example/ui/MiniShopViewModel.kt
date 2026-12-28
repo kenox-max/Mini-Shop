@@ -1054,6 +1054,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 summary = "Updated shop settings (${settings.shopName}, ${settings.currency}, tax=${settings.taxRateBps}bps)",
                 actorRole = _currentRole.value.name
             )
+            seedBusinessStructureIfNeeded(saved)
             notifyDriveBackupDirty()
         }
     }
@@ -2633,7 +2634,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         city: String,
         phone: String,
         referredAgent: CloudAgent? = null,
-        manualAgentCode: String = ""
+        manualAgentCode: String = "",
+        hasMultipleBusinesses: Boolean = false,
+        selectedBusinessTypes: List<String> = emptyList(),
+        hasMultipleBranches: Boolean = false,
+        branchCount: Int = 1
     ) {
         val user = _firebaseUser.value
         val current = _shopSettings.value
@@ -2648,18 +2653,30 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val agentId = resolvedAgent?.id.orEmpty()
         val agentCode = resolvedAgent?.agentCode?.ifBlank { trimmedCode.uppercase() } ?: trimmedCode.uppercase()
         val agentName = resolvedAgent?.name.orEmpty().ifBlank { if (trimmedCode.isNotBlank()) trimmedCode else "" }
+        val cleanType = shopType.trim().ifBlank { "General Store" }
+        val cleanExtraTypes = if (hasMultipleBusinesses) {
+            selectedBusinessTypes
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals(cleanType, ignoreCase = true) }
+                .distinct()
+        } else emptyList()
+        val cleanBranchCount = if (hasMultipleBranches) branchCount.coerceIn(2, 20) else 1
 
         val updated = current.copy(
             shopName = shopName.trim().ifBlank { "Fen Shop" },
             ownerName = ownerName.trim(),
             ownerEmail = user?.email.orEmpty().ifBlank { current.ownerEmail },
-            shopType = shopType.trim().ifBlank { "General Store" },
+            shopType = cleanType,
             city = city.trim(),
             phone = phone.trim(),
             onboardingCompleted = true,
             referredByAgentId = if (current.onboardingCompleted) current.referredByAgentId else agentId,
             referredByAgentCode = if (current.onboardingCompleted) current.referredByAgentCode else agentCode,
-            referredByAgentName = if (current.onboardingCompleted) current.referredByAgentName else agentName
+            referredByAgentName = if (current.onboardingCompleted) current.referredByAgentName else agentName,
+            hasMultipleBusinesses = hasMultipleBusinesses,
+            selectedBusinessTypes = cleanExtraTypes,
+            hasMultipleBranches = hasMultipleBranches,
+            branchCount = cleanBranchCount
         )
         viewModelScope.launch(Dispatchers.IO) {
             lastSyncWasPermissionDenied = false
@@ -2669,6 +2686,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             withContext(Dispatchers.Main) {
                 _shopSettings.value = saved
             }
+            seedBusinessStructureIfNeeded(saved)
             if (user != null) {
                 performCloudProfileSync(
                     user = user,
@@ -2677,6 +2695,64 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     showSuccessToast = true,
                     completionMessage = s().msgShopSetupCompleted
                 )
+            }
+        }
+    }
+
+    private suspend fun seedBusinessStructureIfNeeded(settings: ShopSettings) {
+        val ownerUid = _firebaseUser.value?.uid.orEmpty()
+        if (settings.hasMultipleBusinesses) {
+            val bid = _activeBusinessId.value.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+            runCatching {
+                organizationRepository.ensureDefaultBusiness(
+                    businessId = bid,
+                    name = settings.shopName,
+                    shopType = settings.shopType,
+                    currency = settings.currency,
+                    ownerUid = ownerUid
+                )
+                val existingTypes = db.organizationDao().getAllBusinesses()
+                    .map { it.shopType.trim().lowercase() }
+                    .toMutableSet()
+                settings.selectedBusinessTypes.forEach { extraType ->
+                    val clean = extraType.trim()
+                    val key = clean.lowercase()
+                    if (clean.length >= 2 && key !in existingTypes) {
+                        organizationRepository.createBusiness(
+                            name = clean,
+                            shopType = clean,
+                            currency = settings.currency,
+                            ownerUid = ownerUid,
+                            actorRole = currentActorRoleName()
+                        )
+                        existingTypes.add(key)
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "seedBusinessStructureIfNeeded (businesses) skipped: ${err.message}")
+            }
+        }
+        if (settings.hasMultipleBranches && settings.branchCount >= 2) {
+            runCatching {
+                val existing = db.accessControlDao().getAllBranches()
+                val actor = _permissionSession.value
+                if (existing.size < settings.branchCount) {
+                    val startIdx = existing.size + 1
+                    for (i in startIdx..settings.branchCount) {
+                        val name = if (i == 1) "Main Branch" else "Branch $i"
+                        accessControlRepository.saveBranch(
+                            actor = actor,
+                            branch = BranchEntity(
+                                branchKey = "",
+                                name = name,
+                                city = settings.city,
+                                phone = if (i == 1) settings.phone else ""
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "seedBusinessStructureIfNeeded (branches) skipped: ${err.message}")
             }
         }
     }
@@ -2896,7 +2972,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     referredByAgentCode = state.account?.referredByAgentCode?.ifBlank { null }
                         ?: state.shopProfile?.referredByAgentCode?.ifBlank { null } ?: base.referredByAgentCode,
                     referredByAgentName = state.account?.referredByAgentName?.ifBlank { null }
-                        ?: state.shopProfile?.referredByAgentName?.ifBlank { null } ?: base.referredByAgentName
+                        ?: state.shopProfile?.referredByAgentName?.ifBlank { null } ?: base.referredByAgentName,
+                    hasMultipleBusinesses = state.shopProfile?.hasMultipleBusinesses ?: base.hasMultipleBusinesses,
+                    selectedBusinessTypes = state.shopProfile?.selectedBusinessTypes?.takeIf { it.isNotEmpty() } ?: base.selectedBusinessTypes,
+                    hasMultipleBranches = state.shopProfile?.hasMultipleBranches ?: base.hasMultipleBranches,
+                    branchCount = (state.shopProfile?.branchCount ?: base.branchCount).coerceAtLeast(1)
                 )
                 withContext(Dispatchers.IO) { securityService.saveShopSettings(merged) }
                 _shopSettings.value = merged

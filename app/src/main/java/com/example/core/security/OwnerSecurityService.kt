@@ -57,7 +57,11 @@ data class ShopSettings(
     val serviceChargeBps: Int = 0,
     val activeTerminalLabel: String = "Terminal 1",
     val customAttributesConfig: List<String> = emptyList(),
-    val regulatoryNotes: String = ""
+    val regulatoryNotes: String = "",
+    val hasMultipleBusinesses: Boolean = false,
+    val selectedBusinessTypes: List<String> = emptyList(),
+    val hasMultipleBranches: Boolean = false,
+    val branchCount: Int = 1
 )
 
 data class PasswordStrengthResult(

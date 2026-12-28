@@ -284,6 +284,13 @@ class FirestoreSyncRepository(private val context: Context) {
                 userRef.update(updateUserMap).await()
             }
 
+            val cleanBranchCount = if (settings.hasMultipleBranches) settings.branchCount.coerceIn(2, 50) else 1
+            val cleanExtraTypes = if (settings.hasMultipleBusinesses) {
+                settings.selectedBusinessTypes.map { it.trim().take(80) }.filter { it.isNotBlank() }.distinct().take(20)
+            } else {
+                emptyList()
+            }
+
             if (!shopExists) {
                 stage = "saveOnboardingAndShopProfile:shop_profiles.create"
                 val createShopMap = mutableMapOf<String, Any>(
@@ -297,6 +304,10 @@ class FirestoreSyncRepository(private val context: Context) {
                     "taxRateBps" to settings.taxRateBps.coerceIn(0, 5000),
                     "costingMethod" to (if (settings.costingMethod == "WEIGHTED_AVG") "WEIGHTED_AVG" else "FIFO"),
                     "allowNegativeStock" to settings.allowNegativeStock,
+                    "hasMultipleBusinesses" to settings.hasMultipleBusinesses,
+                    "selectedBusinessTypes" to cleanExtraTypes,
+                    "hasMultipleBranches" to settings.hasMultipleBranches,
+                    "branchCount" to cleanBranchCount,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -318,6 +329,10 @@ class FirestoreSyncRepository(private val context: Context) {
                     "taxRateBps" to settings.taxRateBps.coerceIn(0, 5000),
                     "costingMethod" to (if (settings.costingMethod == "WEIGHTED_AVG") "WEIGHTED_AVG" else "FIFO"),
                     "allowNegativeStock" to settings.allowNegativeStock,
+                    "hasMultipleBusinesses" to settings.hasMultipleBusinesses,
+                    "selectedBusinessTypes" to cleanExtraTypes,
+                    "hasMultipleBranches" to settings.hasMultipleBranches,
+                    "branchCount" to cleanBranchCount,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 shopRef.update(updateShopMap).await()

@@ -735,11 +735,17 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                 }
 
                                 composable<AppRoute.ManageHub> {
+                                    val businesses by vm.businesses.collectAsStateWithLifecycle()
+                                    val branches by vm.branches.collectAsStateWithLifecycle()
+                                    val allowMultiBusiness = shopSettings.hasMultipleBusinesses || businesses.size > 1
+                                    val allowMultiBranch = shopSettings.hasMultipleBranches || branches.size > 1
                                     ManageHubScreen(
                                         currentRole = currentRole,
                                         currentLanguage = language,
                                         unreadSupportCount = unreadSupportCount,
                                         isAdmin = accountBootstrapState?.isAdmin == true,
+                                        showMultiBusiness = allowMultiBusiness,
+                                        showMultiBranch = allowMultiBranch,
                                         onNavigate = ::navigateWithRbac,
                                         onOpenCalculator = { showCalculatorDialog = true }
                                     )
@@ -933,6 +939,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val transferItems by vm.stockTransferItems.collectAsStateWithLifecycle()
                                     val orgSummary by vm.organizationSummary.collectAsStateWithLifecycle()
                                     LaunchedEffect(Unit) { vm.ensureAndRefreshOrganization() }
+                                    val allowMultiBusiness = shopSettings.hasMultipleBusinesses || businesses.size > 1
+                                    val allowMultiBranch = shopSettings.hasMultipleBranches || branches.size > 1
                                     OrganizationHubScreen(
                                         currency = shopSettings.currency,
                                         activeBusinessId = activeBid,
@@ -944,6 +952,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         transfers = transfers,
                                         transferItems = transferItems,
                                         summary = orgSummary,
+                                        allowMultiBusiness = allowMultiBusiness,
+                                        allowMultiBranch = allowMultiBranch,
+                                        shopTypes = shopTypes,
                                         onCreateBusiness = vm::createBusiness,
                                         onSwitchBusiness = vm::switchActiveBusiness,
                                         onSetBranchStock = vm::setBranchStock,
@@ -1237,6 +1248,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val branches by vm.branches.collectAsStateWithLifecycle()
                                     val departments by vm.departments.collectAsStateWithLifecycle()
                                     val selectedActivity by vm.selectedEmployeeActivity.collectAsStateWithLifecycle()
+                                    val allowMultiBranch = shopSettings.hasMultipleBranches || branches.size > 1
                                     EmployeeRolesManagementScreen(
                                         language = language,
                                         currency = shopSettings.currency,
@@ -1258,6 +1270,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onDeleteBranch = vm::deleteBranch,
                                         onSaveDepartment = vm::saveDepartment,
                                         onDeleteDepartment = vm::deleteDepartment,
+                                        allowMultiBranch = allowMultiBranch,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }

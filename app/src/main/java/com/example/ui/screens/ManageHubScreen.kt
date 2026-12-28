@@ -65,6 +65,8 @@ fun ManageHubScreen(
     currentLanguage: AppLanguage = AppLanguage.ENGLISH,
     unreadSupportCount: Int = 0,
     isAdmin: Boolean = false,
+    showMultiBusiness: Boolean = false,
+    showMultiBranch: Boolean = false,
     onNavigate: (AppRoute) -> Unit,
     onOpenCalculator: () -> Unit = {}
 ) {
@@ -272,10 +274,15 @@ fun ManageHubScreen(
                 )
             }
         }
-        if (canManageBusinessSettings || !isCloudEmployee) {
+        if ((canManageBusinessSettings || !isCloudEmployee) && (showMultiBusiness || showMultiBranch)) {
+            val orgTitle = when {
+                showMultiBusiness && showMultiBranch -> "Organization & Branches"
+                showMultiBusiness -> "My Businesses"
+                else -> "Branches & Transfers"
+            }
             item {
                 ManageTile(
-                    title = "Organization & Branches",
+                    title = orgTitle,
                     icon = Icons.Default.Business,
                     locked = isCashier && !canManageBusinessSettings,
                     onClick = { onNavigate(AppRoute.OrganizationHub) },
