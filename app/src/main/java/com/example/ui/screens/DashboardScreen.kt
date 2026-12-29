@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Security
@@ -81,6 +82,7 @@ import com.example.core.i18n.AppThemeMode
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.localizePaymentMethod
 import com.example.core.security.AccountType
+import com.example.core.security.AppPermission
 import com.example.core.security.DriveBackupStatusSnapshot
 import com.example.core.security.DriveBackupSyncStatus
 import com.example.core.security.LocalPermissionSession
@@ -137,6 +139,7 @@ fun DashboardScreen(
     activeBusinessId: String = "",
     activeBranchKey: String = "",
     pendingBorrowCount: Int = 0,
+    unpaidScopeLabel: String? = null,
     onSwitchBusiness: (String) -> Unit = {},
     onSwitchBranch: (String) -> Unit = {}
 ) {
@@ -471,6 +474,48 @@ fun DashboardScreen(
             }
         }
 
+        if (!unpaidScopeLabel.isNullOrBlank() && permissionSession.isOwner) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("unpaid_scope_billing_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Subscription needed",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Plan needed for $unpaidScopeLabel",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Each business and branch requires its own subscription. Employee accounts stay free.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Button(
+                            onClick = { onNavigate(AppRoute.Subscription) },
+                            modifier = Modifier.testTag("activate_scope_plan_button")
+                        ) {
+                            Text("Activate")
+                        }
+                    }
+                }
+            }
+        }
+
         if (currentRole == UserRole.CASHIER) {
             item {
                 Surface(
@@ -596,17 +641,20 @@ fun DashboardScreen(
         }
 
         item {
+            val canViewProfit = permissionSession.has(AppPermission.FINANCIAL_VIEW_PROFIT)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 KpiCard(
-                    title = if (todaySnapshot?.hasUnresolvedProfit == true) "${strings.todayProfit}*" else strings.todayProfit,
-                    value = formatMoney(todaySnapshot?.netProfitCents ?: 0L, cur),
+                    title = if (canViewProfit && todaySnapshot?.hasUnresolvedProfit == true) "${strings.todayProfit}*" else strings.todayProfit,
+                    value = if (canViewProfit) formatMoney(todaySnapshot?.netProfitCents ?: 0L, cur) else "••••••",
                     icon = Icons.AutoMirrored.Filled.TrendingUp,
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.weight(1f)
+                    containerColor = if (canViewProfit) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (canViewProfit) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    isLocked = !canViewProfit,
+                    subtitle = if (!canViewProfit) "Hidden by owner" else null,
+                    modifier = Modifier.weight(1f).testTag("kpi_today_profit")
                 )
                 KpiCard(
                     title = profile.terms.activeItems.resolve(currentLanguage),

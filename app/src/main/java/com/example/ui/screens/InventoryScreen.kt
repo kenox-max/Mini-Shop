@@ -88,6 +88,8 @@ import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.LocalizedUnitSpec
 import com.example.core.i18n.MeasurementUnitsCatalog
 import com.example.core.i18n.localizeStockReason
+import com.example.core.security.AppPermission
+import com.example.core.security.LocalPermissionSession
 import com.example.core.security.ShopSettings
 import com.example.core.security.UserRole
 import com.example.data.local.CategoryEntity
@@ -130,6 +132,8 @@ fun InventoryScreen(
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
+    val permissionSession = LocalPermissionSession.current
+    val canViewCost = currentRole == UserRole.OWNER || permissionSession.has(AppPermission.FINANCIAL_VIEW_PURCHASE_COST) || permissionSession.has(AppPermission.FINANCIAL_VIEW_PROFIT)
     val cur = settings.currency
     val customUnitSpecs = remember(measurementUnits) {
         measurementUnits.map {
@@ -368,12 +372,12 @@ fun InventoryScreen(
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
-                                            if (currentRole == UserRole.OWNER) {
-                                                Text(
-                                                    text = "${strings.costPrice}: ${formatMoney(product.costPriceCents, cur)}",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
+                                            Text(
+                                                text = if (canViewCost) "${strings.costPrice}: ${formatMoney(product.costPriceCents, cur)}"
+                                                else "${strings.costPrice}: ••••",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (canViewCost) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                         val sellingSymbol = MeasurementUnitsCatalog.symbolFor(product.unit, customUnitSpecs)
                                         Text(

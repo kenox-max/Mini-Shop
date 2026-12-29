@@ -75,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.subscription.BillingScope
 import com.example.core.subscription.GiftRecord
 import com.example.core.subscription.PaymentMethodInfo
 import com.example.core.subscription.PaymentSubmissionRecord
@@ -110,7 +111,22 @@ fun SubscriptionScreen(
     onMarkNotificationRead: (String) -> Unit = {},
     onSubmitGift: (senderName: String, method: PaymentMethodInfo, amountEtb: Double, reference: String, message: String) -> Unit,
     onNotify: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isCloudEmployee: Boolean = false,
+    employeeEmail: String = "",
+    billingScopes: List<BillingScope> = emptyList(),
+    scopedSubscriptions: Map<String, UserSubscription> = emptyMap(),
+    initialScopeKey: String = BillingScope.PRIMARY_SCOPE_KEY,
+    onSubmitPaymentForScope: ((
+        scope: BillingScope,
+        plan: SubscriptionPlan,
+        method: PaymentMethodInfo,
+        payerPhone: String,
+        payerAccountName: String,
+        reference: String,
+        notes: String,
+        onResult: (Boolean) -> Unit
+    ) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -121,7 +137,7 @@ fun SubscriptionScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Subscription & Support") },
+                title = { Text(if (isCloudEmployee) "Account Access" else "Subscription & Support") },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("sub_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -130,6 +146,68 @@ fun SubscriptionScreen(
             )
         }
     ) { innerPadding ->
+        if (isCloudEmployee) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("employee_free_access_card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Verified,
+                                contentDescription = "Free employee access",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Free Employee Access",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Text(
+                            text = "You are signed into ${shopName.ifBlank { "your owner's shop" }} as a staff member. Your access is already paid and covered by the business owner.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        if (employeeEmail.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Text(
+                                    text = "Registered email: $employeeEmail",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "No separate subscription or payment is needed as long as you sign in with this owner-approved email. What you can view or do is controlled by the owner's permissions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -151,12 +229,21 @@ fun SubscriptionScreen(
                     context = context,
                     defaultOwnerName = ownerName,
                     subscription = subscription,
+                    billingScopes = billingScopes,
+                    scopedSubscriptions = scopedSubscriptions,
+                    initialScopeKey = initialScopeKey,
                     plans = plans,
                     paymentMethods = paymentMethods,
                     loadError = loadError,
                     isSubmitting = isSubmitting,
                     dateFmt = dateFmt,
-                    onSubmitPayment = onSubmitPayment,
+                    onSubmitPayment = { scope, plan, method, phone, acctName, ref, notes, cb ->
+                        if (onSubmitPaymentForScope != null && scope != null) {
+                            onSubmitPaymentForScope(scope, plan, method, phone, acctName, ref, notes, cb)
+                        } else {
+                            onSubmitPayment(plan, method, phone, acctName, ref, notes, cb)
+                        }
+                    },
                     onSubmittedSuccess = { selectedTab = 1 },
                     onNotify = onNotify
                 )
@@ -183,22 +270,36 @@ private fun PlansAndPayTab(
     context: Context,
     defaultOwnerName: String,
     subscription: UserSubscription?,
+    billingScopes: List<BillingScope>,
+    scopedSubscriptions: Map<String, UserSubscription>,
+    initialScopeKey: String,
     plans: List<SubscriptionPlan>,
     paymentMethods: List<PaymentMethodInfo>,
     loadError: String?,
     isSubmitting: Boolean,
     dateFmt: SimpleDateFormat,
-    onSubmitPayment: (SubscriptionPlan, PaymentMethodInfo, String, String, String, String, (Boolean) -> Unit) -> Unit,
+    onSubmitPayment: (BillingScope?, SubscriptionPlan, PaymentMethodInfo, String, String, String, String, (Boolean) -> Unit) -> Unit,
     onSubmittedSuccess: () -> Unit,
     onNotify: (String) -> Unit
 ) {
     var currentStep by rememberSaveable { mutableIntStateOf(1) }
+    var selectedScopeKey by rememberSaveable(initialScopeKey) { mutableStateOf(initialScopeKey) }
     var selectedPlanId by rememberSaveable { mutableStateOf("") }
     var selectedMethodId by rememberSaveable { mutableStateOf("") }
     var payerAccountNameText by rememberSaveable { mutableStateOf(defaultOwnerName) }
     var referenceText by rememberSaveable { mutableStateOf("") }
     var phoneText by rememberSaveable { mutableStateOf("") }
     var notesText by rememberSaveable { mutableStateOf("") }
+
+    val activeScope = remember(billingScopes, selectedScopeKey) {
+        billingScopes.firstOrNull { it.scopeKey == selectedScopeKey } ?: billingScopes.firstOrNull()
+    }
+    val effectiveSubscription = remember(activeScope, scopedSubscriptions, subscription) {
+        when {
+            activeScope == null || activeScope.isPrimary -> scopedSubscriptions[BillingScope.PRIMARY_SCOPE_KEY] ?: subscription
+            else -> scopedSubscriptions[activeScope.scopeKey]
+        }
+    }
 
     LaunchedEffect(defaultOwnerName) {
         if (payerAccountNameText.isBlank() && defaultOwnerName.isNotBlank()) {
@@ -224,7 +325,7 @@ private fun PlansAndPayTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CurrentStatusCard(subscription = subscription, dateFmt = dateFmt)
+        CurrentStatusCard(subscription = effectiveSubscription, dateFmt = dateFmt)
 
         PaymentStepProgressBar(
             currentStep = effectiveStep,
@@ -259,10 +360,79 @@ private fun PlansAndPayTab(
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (billingScopes.size > 1) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth().testTag("billing_scope_selector_card"),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "Choose Business or Branch to Pay",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        "Each business and branch has its own plan. Owner-invited employees join free.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    billingScopes.forEach { scope ->
+                                        val scopeSub = if (scope.isPrimary) {
+                                            scopedSubscriptions[BillingScope.PRIMARY_SCOPE_KEY] ?: subscription
+                                        } else {
+                                            scopedSubscriptions[scope.scopeKey]
+                                        }
+                                        val statusLabel = when {
+                                            scopeSub?.isActiveNow() == true && scopeSub.isRenewalDueSoon() -> "Due Soon"
+                                            scopeSub?.isActiveNow() == true -> "Active"
+                                            scopeSub?.isExpired() == true -> "Expired"
+                                            else -> "Plan Needed"
+                                        }
+                                        val selected = activeScope?.scopeKey == scope.scopeKey
+                                        Surface(
+                                            onClick = { selectedScopeKey = scope.scopeKey },
+                                            shape = MaterialTheme.shapes.small,
+                                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                            border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                            modifier = Modifier.fillMaxWidth().testTag("billing_scope_${scope.scopeKey}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = scope.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = statusLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = when (statusLabel) {
+                                                        "Active" -> MaterialTheme.colorScheme.primary
+                                                        "Due Soon" -> MaterialTheme.colorScheme.tertiary
+                                                        else -> MaterialTheme.colorScheme.error
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "Choose a Plan",
+                                if (activeScope != null && billingScopes.size > 1) "Choose a Plan for ${activeScope.label}" else "Choose a Plan",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -666,6 +836,7 @@ private fun PlansAndPayTab(
                                     Button(
                                         onClick = {
                                             onSubmitPayment(
+                                                activeScope,
                                                 selectedPlan,
                                                 selectedMethod,
                                                 phoneText,

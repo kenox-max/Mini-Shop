@@ -743,6 +743,12 @@ service cloud.firestore {
       allow get: if isAdmin() || isOwner(userId);
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin();
+
+      // Per-business and per-branch subscription coverage (owner reads own; only Admin writes)
+      match /scopes/{scopeKey} {
+        allow get, list: if isAdmin() || isOwner(userId);
+        allow create, update, delete: if isAdmin();
+      }
     }
 
     // Deduplicated renewal warning alerts for Monthly/Yearly subscribers approaching expiry
@@ -815,7 +821,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && (isAdmin() || isActiveAccount()) && isValidId(submissionId) &&
         request.resource.data.keys().hasOnly([
-          'userId', 'userEmail', 'businessId', 'shopName',
+          'userId', 'userEmail', 'businessId', 'branchId', 'scopeKey', 'scopeLabel', 'shopName',
           'planId', 'planName', 'durationDays', 'isLifetime',
           'methodId', 'methodName', 'amountEtb', 'currency',
           'transactionReference', 'payerPhone', 'payerAccountName', 'notes',
@@ -824,6 +830,9 @@ service cloud.firestore {
         request.resource.data.userId == request.auth.uid &&
         isOptStr(request.resource.data.userEmail, 200) &&
         (!('businessId' in request.resource.data) || isOptStr(request.resource.data.businessId, 128)) &&
+        (!('branchId' in request.resource.data) || isOptStr(request.resource.data.branchId, 128)) &&
+        (!('scopeKey' in request.resource.data) || isOptStr(request.resource.data.scopeKey, 128)) &&
+        (!('scopeLabel' in request.resource.data) || isOptStr(request.resource.data.scopeLabel, 120)) &&
         isNonEmptyStr(request.resource.data.shopName, 120) &&
         isNonEmptyStr(request.resource.data.planId, 128) &&
         isNonEmptyStr(request.resource.data.planName, 80) &&

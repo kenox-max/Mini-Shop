@@ -85,7 +85,9 @@ fun KpiCard(
     icon: ImageVector,
     containerColor: Color,
     contentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLocked: Boolean = false,
+    subtitle: String? = null
 ) {
     Card(
         modifier = modifier,
@@ -110,8 +112,8 @@ fun KpiCard(
                     modifier = Modifier.weight(1f)
                 )
                 Icon(
-                    imageVector = icon,
-                    contentDescription = null,
+                    imageVector = if (isLocked) Icons.Default.Lock else icon,
+                    contentDescription = if (isLocked) "Locked by owner" else null,
                     tint = contentColor,
                     modifier = Modifier.size(18.dp)
                 )
@@ -135,6 +137,15 @@ fun KpiCard(
                     color = contentColor,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.78f),
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -1991,7 +1991,11 @@ async function approvePaymentSubmission(submissionId, adminNote = "Approved by a
       const sub = subSnap.data();
       if (sub.status !== "PENDING") throw new Error(`Already processed (${sub.status}).`);
 
-      const userSubRef = doc(db, "subscriptions", sub.userId);
+      const scopeKey = String(sub.scopeKey || "primary").trim() || "primary";
+      const isPrimaryScope = scopeKey === "primary";
+      const userSubRef = isPrimaryScope
+        ? doc(db, "subscriptions", sub.userId)
+        : doc(db, "subscriptions", sub.userId, "scopes", scopeKey);
       const curSnap = await tx.get(userSubRef);
       const cur = curSnap.exists() ? curSnap.data() : null;
       const nowMs = Date.now();
@@ -2015,6 +2019,10 @@ async function approvePaymentSubmission(submissionId, adminNote = "Approved by a
         userId: sub.userId,
         userEmail: sub.userEmail || cur?.userEmail || "",
         shopName: sub.shopName || cur?.shopName || "",
+        businessId: sub.businessId || cur?.businessId || "",
+        branchId: sub.branchId || cur?.branchId || "",
+        scopeKey,
+        scopeLabel: sub.scopeLabel || cur?.scopeLabel || sub.shopName || "",
         planId: targetPlanId,
         planName: targetPlanName,
         isLifetime: newIsLifetime,

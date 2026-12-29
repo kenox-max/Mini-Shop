@@ -628,6 +628,10 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val dashActiveBid by vm.activeBusinessId.collectAsStateWithLifecycle()
                                     val dashActiveBranch by vm.activeBranchKey.collectAsStateWithLifecycle()
                                     val dashPendingBorrows by vm.pendingBorrowCount.collectAsStateWithLifecycle()
+                                    val dashScopedSubs by vm.scopedSubscriptions.collectAsStateWithLifecycle()
+                                    val dashUnpaidScope = if (dashScopedSubs.isNotEmpty() || dashBusinesses.size > 1 || dashBranches.size > 1) {
+                                        vm.unpaidActiveScopeLabel()
+                                    } else null
                                     LaunchedEffect(Unit) { vm.ensureAndRefreshOrganization() }
                                     DashboardScreen(
                                         settings = shopSettings,
@@ -677,6 +681,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         activeBusinessId = dashActiveBid,
                                         activeBranchKey = dashActiveBranch,
                                         pendingBorrowCount = dashPendingBorrows,
+                                        unpaidScopeLabel = dashUnpaidScope,
                                         onSwitchBusiness = vm::switchActiveBusiness,
                                         onSwitchBranch = vm::switchActiveBranch
                                     )
@@ -984,6 +989,9 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
 
                                 composable<AppRoute.Subscription> {
                                     val sub by vm.userSubscription.collectAsStateWithLifecycle()
+                                    val scopedSubs by vm.scopedSubscriptions.collectAsStateWithLifecycle()
+                                    val subBusinesses by vm.businesses.collectAsStateWithLifecycle()
+                                    val subBranches by vm.branches.collectAsStateWithLifecycle()
                                     val plans by vm.subscriptionPlans.collectAsStateWithLifecycle()
                                     val methods by vm.subscriptionMethods.collectAsStateWithLifecycle()
                                     val submissions by vm.paymentSubmissions.collectAsStateWithLifecycle()
@@ -991,7 +999,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val notifications by vm.subscriptionNotifications.collectAsStateWithLifecycle()
                                     val loadError by vm.subscriptionLoadError.collectAsStateWithLifecycle()
                                     val isSubmitting by vm.isSubmittingSubscription.collectAsStateWithLifecycle()
-                                    LaunchedEffect(firebaseUser?.uid) { vm.startSubscriptionListeners() }
+                                    val billingScopes = remember(subBusinesses, subBranches, shopSettings.shopName) { vm.billingScopes() }
+                                    val activeScopeKey = remember(billingScopes, subBusinesses, subBranches) { vm.activeBillingScope().scopeKey }
+                                    LaunchedEffect(firebaseUser?.uid, isCloudEmployee) {
+                                        if (!isCloudEmployee) vm.startSubscriptionListeners()
+                                    }
                                     SubscriptionScreen(
                                         shopName = shopSettings.shopName,
                                         ownerName = shopSettings.ownerName,
@@ -1009,7 +1021,15 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onMarkNotificationRead = vm::markSubscriptionNotificationRead,
                                         onSubmitGift = vm::submitSupportGift,
                                         onNotify = vm::postStatusMessage,
-                                        onBack = { navController.popBackStack() }
+                                        onBack = { navController.popBackStack() },
+                                        isCloudEmployee = isCloudEmployee,
+                                        employeeEmail = permissionSession.actorEmail.ifBlank { firebaseUser?.email.orEmpty() },
+                                        billingScopes = billingScopes,
+                                        scopedSubscriptions = scopedSubs,
+                                        initialScopeKey = activeScopeKey,
+                                        onSubmitPaymentForScope = { scope, plan, method, phone, accountName, ref, notes, onDone ->
+                                            vm.submitSubscriptionPayment(plan, method, phone, accountName, ref, notes, onDone, scope = scope)
+                                        }
                                     )
                                 }
 

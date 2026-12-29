@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.WarningAmber
@@ -69,6 +70,8 @@ import com.example.core.i18n.MeasurementUnitsCatalog
 import com.example.core.i18n.localizeExpenseCategory
 import com.example.core.i18n.localizePaymentMethod
 import com.example.core.i18n.localizeStockReason
+import com.example.core.security.AppPermission
+import com.example.core.security.LocalPermissionSession
 import com.example.core.security.ShopSettings
 import com.example.core.time.EthiopianCalendar
 import com.example.core.time.EthiopianDate
@@ -106,6 +109,9 @@ fun ReportsScreen(
 ) {
     val strings = LocalAppStrings.current
     val profile = LocalCategoryProfile.current
+    val permissionSession = LocalPermissionSession.current
+    val canViewProfit = permissionSession.has(AppPermission.FINANCIAL_VIEW_PROFIT)
+    val canViewCost = permissionSession.has(AppPermission.FINANCIAL_VIEW_PURCHASE_COST) || canViewProfit
     val cur = settings.currency
     val customUnitSpecs = remember(measurementUnits) {
         measurementUnits.map { LocalizedUnitSpec(it.unitId, it.nameEn, it.nameAm, it.nameOm, it.symbol, it.sortOrder) }
@@ -262,12 +268,31 @@ fun ReportsScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                "${strings.realizedProfitTitle} (${settings.costingMethod})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (snapshot.hasUnresolvedProfit) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "${strings.realizedProfitTitle} (${settings.costingMethod})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (!canViewProfit) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = "Profit hidden by owner",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (!canViewProfit) {
+                                Text(
+                                    text = "Profit & cost numbers are locked by the business owner.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (canViewProfit && snapshot.hasUnresolvedProfit) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
                                     shape = MaterialTheme.shapes.small,
@@ -302,11 +327,16 @@ fun ReportsScreen(
                             ReportRow(strings.discount, formatMoney(snapshot.totalDiscountsCents, cur))
                             ReportRow(strings.taxLabel, formatMoney(snapshot.taxCollectedCents, cur))
                             ReportRow(strings.netSales, formatMoney(snapshot.netSalesCents, cur), bold = true)
-                            ReportRow(strings.cogs, formatMoney(snapshot.cogsCents, cur))
-                            ReportRow(strings.grossProfit, formatMoney(snapshot.grossProfitCents, cur))
+                            ReportRow(strings.cogs, if (canViewCost) formatMoney(snapshot.cogsCents, cur) else "••••••")
+                            ReportRow(strings.grossProfit, if (canViewProfit) formatMoney(snapshot.grossProfitCents, cur) else "••••••")
                             ReportRow(strings.expenses, formatMoney(snapshot.expensesCents, cur))
                             HorizontalDivider()
-                            ReportRow(strings.netProfit, formatMoney(snapshot.netProfitCents, cur), bold = true, highlight = true)
+                            ReportRow(
+                                strings.netProfit,
+                                if (canViewProfit) formatMoney(snapshot.netProfitCents, cur) else "••••••",
+                                bold = true,
+                                highlight = canViewProfit
+                            )
                             ReportRow(
                                 if (period == ReportPeriod.TODAY) profile.terms.soldToday.resolve(currentLanguage)
                                 else strings.completedSales,
@@ -396,9 +426,9 @@ fun ReportsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(strings.expectedProfitTitle, style = MaterialTheme.typography.titleMedium)
-                            ReportRow(strings.inventoryCostValue, formatMoney(snapshot.inventoryCostValuationCents, cur))
+                            ReportRow(strings.inventoryCostValue, if (canViewCost) formatMoney(snapshot.inventoryCostValuationCents, cur) else "••••••")
                             ReportRow(strings.inventoryRetailValue, formatMoney(snapshot.inventoryRetailValuationCents, cur))
-                            ReportRow(strings.expectedTotalProfitLabel, formatMoney(snapshot.expectedInventoryProfitCents, cur), bold = true, highlight = true)
+                            ReportRow(strings.expectedTotalProfitLabel, if (canViewProfit) formatMoney(snapshot.expectedInventoryProfitCents, cur) else "••••••", bold = true, highlight = canViewProfit)
                             HorizontalDivider()
                             Text(strings.purchasesSummaryTitle, style = MaterialTheme.typography.titleMedium)
                             ReportRow(strings.ordersCountLabel, snapshot.purchasesCount.toString())
@@ -526,19 +556,22 @@ fun ReportsScreen(
                                     val unitLabel = MeasurementUnitsCatalog.localize(item.sellingUnitId, currentLanguage, customUnitSpecs)
                                     val soldStr = UnitConversionCalculator.formatScaledMilli(item.unitsSoldMilli)
                                     Text(
-                                        "$soldStr $unitLabel • ${formatMoney(item.revenueCents, cur)} • ${strings.cogs}: ${formatMoney(item.cogsCents, cur)}",
+                                        if (canViewCost) "$soldStr $unitLabel • ${formatMoney(item.revenueCents, cur)} • ${strings.cogs}: ${formatMoney(item.cogsCents, cur)}"
+                                        else "$soldStr $unitLabel • ${formatMoney(item.revenueCents, cur)} • ${strings.cogs}: ••••",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        formatMoney(item.profitCents, cur),
+                                        if (canViewProfit) formatMoney(item.profitCents, cur) else "••••••",
                                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold),
-                                        color = if (item.profitCents >= 0L) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
+                                        color = if (!canViewProfit) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else if (item.profitCents >= 0L) MaterialTheme.colorScheme.tertiary
+                                        else MaterialTheme.colorScheme.error
                                     )
                                     Text(
-                                        "${String.format(Locale.US, "%.1f", item.marginPercent)}%",
+                                        if (canViewProfit) "${String.format(Locale.US, "%.1f", item.marginPercent)}%" else "Locked",
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
@@ -612,8 +645,10 @@ fun ReportsScreen(
                             .toLong()
                         val estProfit = rec.lineTotalCents - estCogs
                         val remStock = prod.stockQtyMilli - parsedMilli
+                        val cogsText = if (canViewCost) formatMoney(estCogs, cur) else "••••••"
+                        val profitText = if (canViewProfit) formatMoney(estProfit, cur) else "••••••"
                         Text(
-                            text = "${strings.cogs}: ${formatMoney(estCogs, cur)} • ${strings.grossProfit}: ${formatMoney(estProfit, cur)} • ${UnitConversionCalculator.formatScaledMilli(remStock)} $unitSym",
+                            text = "${strings.cogs}: $cogsText • ${strings.grossProfit}: $profitText • ${UnitConversionCalculator.formatScaledMilli(remStock)} $unitSym",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (!stockOk) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         )

@@ -49,9 +49,31 @@ data class PaymentMethodInfo(
 )
 
 @Keep
+data class BillingScope(
+    val scopeKey: String = PRIMARY_SCOPE_KEY,
+    val businessId: String = "",
+    val branchId: String = "",
+    val label: String = "Main Business",
+    val isPrimary: Boolean = true
+) {
+    companion object {
+        const val PRIMARY_SCOPE_KEY = "primary"
+
+        fun makeKey(businessId: String, branchId: String, isPrimary: Boolean): String {
+            if (isPrimary) return PRIMARY_SCOPE_KEY
+            val safeBiz = businessId.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_").take(50)
+            val safeBr = branchId.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_").take(50)
+            return if (safeBr.isBlank()) "biz_$safeBiz" else "biz_${safeBiz}__br_$safeBr"
+        }
+    }
+}
+
+@Keep
 @IgnoreExtraProperties
 data class UserSubscription(
     val userId: String = "",
+    val scopeKey: String = BillingScope.PRIMARY_SCOPE_KEY,
+    val scopeLabel: String = "",
     val planId: String = "",
     val planName: String = "",
     val isLifetime: Boolean = false,
@@ -117,6 +139,9 @@ data class UserSubscription(
 data class PaymentSubmissionRecord(
     val id: String = "",
     val businessId: String = "",
+    val branchId: String = "",
+    val scopeKey: String = BillingScope.PRIMARY_SCOPE_KEY,
+    val scopeLabel: String = "",
     val planName: String = "",
     val methodName: String = "",
     val amountEtb: Double = 0.0,
@@ -280,6 +305,24 @@ class SubscriptionRepository(
             }
     }
 
+    fun observeMyScopedSubscriptions(userId: String): Flow<Map<String, UserSubscription>> {
+        if (userId.isBlank()) return flowOf(emptyMap())
+        return firestore.collection(COL_SUBS)
+            .document(userId)
+            .collection("scopes")
+            .snapshots()
+            .map { snap ->
+                snap.documents.associate { doc ->
+                    doc.id to doc.toSubscription(defaultScopeKey = doc.id)
+                }
+            }
+            .catch { err ->
+                if (err is CancellationException && err.cause !is FirebaseFirestoreException) throw err
+                Log.w(TAG, "observeMyScopedSubscriptions failed: ${err.message}")
+                emit(emptyMap())
+            }
+    }
+
     fun observeMySubmissions(
         userId: String,
         onError: ((String) -> Unit)? = null
@@ -364,7 +407,10 @@ class SubscriptionRepository(
         payerPhone: String,
         payerAccountName: String,
         transactionReference: String,
-        notes: String
+        notes: String,
+        branchId: String = "",
+        scopeKey: String = BillingScope.PRIMARY_SCOPE_KEY,
+        scopeLabel: String = ""
     ): Result<String> {
         return try {
             val uid = requireUserId()
@@ -374,6 +420,9 @@ class SubscriptionRepository(
             val cleanRef = transactionReference.trim()
             val cleanShop = shopName.trim().ifBlank { "My Shop" }
             val cleanBiz = businessId.trim().ifBlank { uid }
+            val cleanBranch = branchId.trim().take(128)
+            val cleanScopeKey = scopeKey.trim().ifBlank { BillingScope.PRIMARY_SCOPE_KEY }.take(128)
+            val cleanScopeLabel = scopeLabel.trim().ifBlank { cleanShop }.take(120)
             require(cleanPhone.isNotBlank()) { "Please enter the account or phone number used to pay." }
             require(cleanPhone.length <= 40) { "Account or phone number is too long." }
             require(cleanOwner.isNotBlank()) { "Please enter the account owner name used to pay." }
@@ -387,6 +436,9 @@ class SubscriptionRepository(
                 "userId" to uid,
                 "userEmail" to email.take(200),
                 "businessId" to cleanBiz.take(128),
+                "branchId" to cleanBranch,
+                "scopeKey" to cleanScopeKey,
+                "scopeLabel" to cleanScopeLabel,
                 "shopName" to cleanShop.take(120),
                 "planId" to plan.id.take(128),
                 "planName" to plan.name.trim().ifBlank { "Plan" }.take(80),
@@ -536,12 +588,14 @@ class SubscriptionRepository(
         )
     }
 
-    private fun DocumentSnapshot.toSubscription(): UserSubscription {
+    private fun DocumentSnapshot.toSubscription(defaultScopeKey: String = BillingScope.PRIMARY_SCOPE_KEY): UserSubscription {
         val startedTs = getTimestamp("startedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val expTs = getTimestamp("expiresAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         val updTs = getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         return UserSubscription(
             userId = getString("userId") ?: id,
+            scopeKey = getString("scopeKey").orEmpty().ifBlank { defaultScopeKey },
+            scopeLabel = getString("scopeLabel").orEmpty(),
             planId = getString("planId").orEmpty(),
             planName = getString("planName").orEmpty(),
             isLifetime = getBoolean("isLifetime") ?: false,
@@ -559,6 +613,9 @@ class SubscriptionRepository(
         return PaymentSubmissionRecord(
             id = id,
             businessId = getString("businessId").orEmpty(),
+            branchId = getString("branchId").orEmpty(),
+            scopeKey = getString("scopeKey").orEmpty().ifBlank { BillingScope.PRIMARY_SCOPE_KEY },
+            scopeLabel = getString("scopeLabel").orEmpty(),
             planName = getString("planName").orEmpty(),
             methodName = getString("methodName").orEmpty(),
             amountEtb = (get("amountEtb") as? Number)?.toDouble() ?: 0.0,

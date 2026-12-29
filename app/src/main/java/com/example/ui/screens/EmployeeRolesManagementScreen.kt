@@ -623,6 +623,12 @@ private fun InviteEmployeeDialog(
                     value = email,
                     onValueChange = { email = it },
                     label = { Text(StaffStrings.emailLabel(language)) },
+                    supportingText = {
+                        Text(
+                            "When they sign in with this email, they enter directly with this role's permissions — no setup or separate payment needed.",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("emp_email_input")
                 )

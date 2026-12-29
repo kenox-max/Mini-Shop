@@ -276,16 +276,15 @@ fun ManageHubScreen(
                 )
             }
         }
-        if (!isCloudEmployee) {
-            item {
-                ManageTile(
-                    title = "Subscription & Gifts",
-                    icon = Icons.Default.CardMembership,
-                    locked = isCashier,
-                    onClick = { onNavigate(AppRoute.Subscription) },
-                    modifier = Modifier.testTag("manage_subscription")
-                )
-            }
+        item {
+            ManageTile(
+                title = if (isCloudEmployee) "Plan (Covered by Owner)" else "Subscription & Gifts",
+                icon = Icons.Default.CardMembership,
+                locked = !isCloudEmployee && isCashier,
+                badgeText = if (isCloudEmployee) "FREE" else null,
+                onClick = { onNavigate(AppRoute.Subscription) },
+                modifier = Modifier.testTag("manage_subscription")
+            )
         }
         if (!isCloudEmployee) {
             item {

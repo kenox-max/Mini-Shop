@@ -8,8 +8,13 @@ import com.example.core.security.EmployeeAccountStatus
 import com.example.core.security.PermissionSession
 import com.example.core.security.SecurityEventLogger
 import com.example.data.local.BranchEntity
+import com.example.data.local.CategoryEntity
 import com.example.data.local.CustomRoleEntity
+import com.example.data.local.CustomerEntity
 import com.example.data.local.DepartmentEntity
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.MiniShopDatabase
+import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.ShopUserEntity
 import com.google.firebase.FirebaseApp
@@ -21,6 +26,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import java.util.Date
+
+data class CloudRoleSnapshot(
+    val roleKey: String = "",
+    val name: String = "",
+    val description: String = "",
+    val permissions: Set<AppPermission> = emptySet()
+)
 
 data class CloudEmployeeMembership(
     val uid: String = "",
@@ -40,7 +52,7 @@ data class CloudEmployeeMembership(
 
 /**
  * Cloud sync helper for independent multi-device employee sign-in, email invitations,
- * custom roles, real-time revocation, and authorized sales/audit synchronization.
+ * custom roles, real-time revocation, and two-way authorized shop data synchronization.
  */
 class EmployeeCloudSyncRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -211,6 +223,29 @@ class EmployeeCloudSyncRepository(context: Context) {
         awaitClose { reg.remove() }
     }
 
+    fun observeRole(businessId: String, roleId: String): Flow<CloudRoleSnapshot?> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank() || roleId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("roles").document(safeId(roleId))
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
+                val rawPerms = (snap.get("permissions") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                trySend(
+                    CloudRoleSnapshot(
+                        roleKey = snap.getString("roleKey").orEmpty().ifBlank { roleId },
+                        name = snap.getString("name").orEmpty(),
+                        description = snap.getString("description").orEmpty(),
+                        permissions = AppPermission.parseKeys(rawPerms)
+                    )
+                )
+            }
+        awaitClose { reg.remove() }
+    }
+
     suspend fun syncRole(businessId: String, role: CustomRoleEntity) {
         val db = firestoreOrNull() ?: return
         if (businessId.isBlank()) return
@@ -283,7 +318,7 @@ class EmployeeCloudSyncRepository(context: Context) {
                     )
                 ).await()
         } else if (employee.status == EmployeeAccountStatus.INVITED.name || employee.status == EmployeeAccountStatus.ACTIVE.name) {
-            val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 86_400_000L))
+            val expiresAt = Timestamp(Date(System.currentTimeMillis() + 30L * 86_400_000L))
             db.collection("employee_invites").document(empDocId)
                 .set(
                     mapOf(
@@ -368,27 +403,414 @@ class EmployeeCloudSyncRepository(context: Context) {
     suspend fun syncSale(businessId: String, actor: PermissionSession, sale: SaleEntity) {
         val db = firestoreOrNull() ?: return
         if (businessId.isBlank() || actor.actorUid.isBlank()) return
+        val idemKey = sale.idempotencyKey.ifBlank { "sale_${sale.id}_${sale.createdAt}" }
         runCatching {
             db.collection("shop_profiles").document(businessId)
-                .collection("sales").document(safeId(sale.idempotencyKey.ifBlank { "sale_${sale.id}" }))
+                .collection("sales").document(safeId(idemKey))
                 .set(
                     mapOf(
+                        "idempotencyKey" to idemKey,
                         "receiptNumber" to sale.receiptNumber,
                         "cashierName" to sale.cashierName,
+                        "customerNameSnapshot" to sale.customerNameSnapshot.orEmpty(),
                         "actorUid" to actor.actorUid,
+                        "businessId" to sale.businessId.ifBlank { businessId },
                         "branchId" to sale.branchId.ifBlank { actor.branchId },
                         "departmentId" to sale.departmentId.ifBlank { actor.departmentId },
                         "subtotalCents" to sale.subtotalCents,
                         "discountCents" to sale.discountCents,
                         "taxCents" to sale.taxCents,
                         "totalCents" to sale.totalCents,
+                        "totalCostCents" to sale.totalCostCents,
+                        "paidCents" to sale.paidCents,
                         "paymentMethod" to sale.paymentMethod,
+                        "notes" to sale.notes,
                         "status" to sale.status,
+                        "hasFlexibleItems" to sale.hasFlexibleItems,
+                        "profitCalculable" to sale.profitCalculable,
                         "createdAt" to sale.createdAt,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
         }.onFailure { Log.w(TAG, "syncSale skipped: ${it.message}") }
+    }
+
+    suspend fun syncProduct(businessId: String, product: ProductEntity) {
+        val db = firestoreOrNull() ?: return
+        if (businessId.isBlank()) return
+        val docKey = safeId(product.sku.ifBlank { product.barcode.ifBlank { "prod_${product.name}" } })
+        runCatching {
+            db.collection("shop_profiles").document(businessId)
+                .collection("products").document(docKey)
+                .set(
+                    mapOf(
+                        "name" to product.name,
+                        "nameEn" to product.nameEn,
+                        "nameAm" to product.nameAm,
+                        "nameOm" to product.nameOm,
+                        "sku" to product.sku,
+                        "barcode" to product.barcode,
+                        "costPriceCents" to product.costPriceCents,
+                        "sellPriceCents" to product.sellPriceCents,
+                        "stockQty" to product.stockQty,
+                        "stockQtyMilli" to product.stockQtyMilli,
+                        "lowStockThreshold" to product.lowStockThreshold,
+                        "unit" to product.unit,
+                        "purchaseUnitId" to product.purchaseUnitId,
+                        "piecesPerPackageScaled" to product.piecesPerPackageScaled,
+                        "expiryDateMs" to (product.expiryDateMs ?: 0L),
+                        "batchNumber" to product.batchNumber,
+                        "isActive" to product.isActive,
+                        "businessId" to product.businessId.ifBlank { businessId },
+                        "updatedAtMs" to product.updatedAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }.onFailure { Log.w(TAG, "syncProduct skipped: ${it.message}") }
+    }
+
+    suspend fun deleteRemoteProduct(businessId: String, product: ProductEntity) {
+        val db = firestoreOrNull() ?: return
+        if (businessId.isBlank()) return
+        val docKey = safeId(product.sku.ifBlank { product.barcode.ifBlank { "prod_${product.name}" } })
+        runCatching {
+            db.collection("shop_profiles").document(businessId)
+                .collection("products").document(docKey)
+                .delete().await()
+        }.onFailure { Log.w(TAG, "deleteRemoteProduct skipped: ${it.message}") }
+    }
+
+    suspend fun syncCategory(businessId: String, category: CategoryEntity) {
+        val db = firestoreOrNull() ?: return
+        if (businessId.isBlank() || category.name.isBlank()) return
+        val docKey = safeId("cat_${category.name}")
+        runCatching {
+            db.collection("shop_profiles").document(businessId)
+                .collection("categories").document(docKey)
+                .set(
+                    mapOf(
+                        "name" to category.name,
+                        "colorHex" to category.colorHex,
+                        "createdAt" to category.createdAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }.onFailure { Log.w(TAG, "syncCategory skipped: ${it.message}") }
+    }
+
+    suspend fun syncCustomer(businessId: String, customer: CustomerEntity) {
+        val db = firestoreOrNull() ?: return
+        if (businessId.isBlank() || customer.name.isBlank()) return
+        val docKey = safeId("cust_${customer.phone.ifBlank { customer.name }}")
+        runCatching {
+            db.collection("shop_profiles").document(businessId)
+                .collection("customers").document(docKey)
+                .set(
+                    mapOf(
+                        "name" to customer.name,
+                        "phone" to customer.phone,
+                        "address" to customer.address,
+                        "note" to customer.note,
+                        "creditBalanceCents" to customer.creditBalanceCents,
+                        "businessId" to customer.businessId.ifBlank { businessId },
+                        "createdAt" to customer.createdAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }.onFailure { Log.w(TAG, "syncCustomer skipped: ${it.message}") }
+    }
+
+    suspend fun syncExpense(businessId: String, expense: ExpenseEntity) {
+        val db = firestoreOrNull() ?: return
+        if (businessId.isBlank()) return
+        val docKey = safeId("exp_${expense.incurredAt}_${expense.amountCents}_${expense.description.take(24)}")
+        runCatching {
+            db.collection("shop_profiles").document(businessId)
+                .collection("expenses").document(docKey)
+                .set(
+                    mapOf(
+                        "category" to expense.category,
+                        "description" to expense.description,
+                        "amountCents" to expense.amountCents,
+                        "paymentMethod" to expense.paymentMethod,
+                        "notes" to expense.notes,
+                        "businessId" to expense.businessId.ifBlank { businessId },
+                        "branchId" to expense.branchId,
+                        "departmentId" to expense.departmentId,
+                        "incurredAt" to expense.incurredAt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }.onFailure { Log.w(TAG, "syncExpense skipped: ${it.message}") }
+    }
+
+    /**
+     * Pushes owner's existing local catalog & recent sales so newly signed-in employees
+     * receive up-to-date stock, prices, categories, customers, and history.
+     */
+    suspend fun pushOwnerCatalogSnapshot(businessId: String, actor: PermissionSession, localDb: MiniShopDatabase) {
+        if (businessId.isBlank() || firestoreOrNull() == null) return
+        runCatching {
+            localDb.categoryDao().getAll().forEach { syncCategory(businessId, it) }
+            localDb.productDao().getAll().forEach { syncProduct(businessId, it) }
+            localDb.customerDao().getAll().forEach { syncCustomer(businessId, it) }
+            localDb.expenseDao().getAll().take(100).forEach { syncExpense(businessId, it) }
+            localDb.saleDao().getAllSales().take(100).forEach { syncSale(businessId, actor, it) }
+        }.onFailure { Log.w(TAG, "pushOwnerCatalogSnapshot partial failure: ${it.message}") }
+    }
+
+    fun observeRemoteProducts(businessId: String): Flow<List<ProductEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("products")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val sku = doc.getString("sku").orEmpty()
+                    val stockQty = (doc.get("stockQty") as? Number)?.toInt() ?: 0
+                    val stockQtyMilli = (doc.get("stockQtyMilli") as? Number)?.toLong() ?: (stockQty.toLong() * 1000L)
+                    val expMs = (doc.get("expiryDateMs") as? Number)?.toLong()?.takeIf { it > 0L }
+                    ProductEntity(
+                        name = name,
+                        nameEn = doc.getString("nameEn").orEmpty(),
+                        nameAm = doc.getString("nameAm").orEmpty(),
+                        nameOm = doc.getString("nameOm").orEmpty(),
+                        sku = sku,
+                        barcode = doc.getString("barcode").orEmpty(),
+                        costPriceCents = (doc.get("costPriceCents") as? Number)?.toLong() ?: 0L,
+                        sellPriceCents = (doc.get("sellPriceCents") as? Number)?.toLong() ?: 0L,
+                        stockQty = stockQty,
+                        stockQtyMilli = stockQtyMilli,
+                        lowStockThreshold = (doc.get("lowStockThreshold") as? Number)?.toInt() ?: 5,
+                        unit = doc.getString("unit").orEmpty().ifBlank { "piece" },
+                        purchaseUnitId = doc.getString("purchaseUnitId").orEmpty().ifBlank { "package" },
+                        piecesPerPackageScaled = (doc.get("piecesPerPackageScaled") as? Number)?.toLong() ?: 1000L,
+                        expiryDateMs = expMs,
+                        batchNumber = doc.getString("batchNumber").orEmpty(),
+                        isActive = doc.getBoolean("isActive") ?: true,
+                        businessId = doc.getString("businessId").orEmpty().ifBlank { businessId },
+                        updatedAt = (doc.get("updatedAtMs") as? Number)?.toLong() ?: 0L
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeRemoteCategories(businessId: String): Flow<List<CategoryEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("categories")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    CategoryEntity(
+                        name = name,
+                        colorHex = doc.getString("colorHex").orEmpty().ifBlank { "#115E59" },
+                        createdAt = (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeRemoteCustomers(businessId: String): Flow<List<CustomerEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("customers")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    CustomerEntity(
+                        name = name,
+                        phone = doc.getString("phone").orEmpty(),
+                        address = doc.getString("address").orEmpty(),
+                        note = doc.getString("note").orEmpty(),
+                        creditBalanceCents = (doc.get("creditBalanceCents") as? Number)?.toLong() ?: 0L,
+                        businessId = doc.getString("businessId").orEmpty().ifBlank { businessId },
+                        createdAt = (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeRemoteSales(businessId: String): Flow<List<SaleEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("sales")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val receipt = doc.getString("receiptNumber").orEmpty()
+                    val idemKey = doc.getString("idempotencyKey").orEmpty().ifBlank { doc.id }
+                    if (idemKey.isBlank()) return@mapNotNull null
+                    val totalCents = (doc.get("totalCents") as? Number)?.toLong() ?: 0L
+                    SaleEntity(
+                        receiptNumber = receipt.ifBlank { idemKey.take(16) },
+                        idempotencyKey = idemKey,
+                        customerNameSnapshot = doc.getString("customerNameSnapshot")?.takeIf { it.isNotBlank() },
+                        cashierName = doc.getString("cashierName").orEmpty().ifBlank { "Staff" },
+                        subtotalCents = (doc.get("subtotalCents") as? Number)?.toLong() ?: totalCents,
+                        discountCents = (doc.get("discountCents") as? Number)?.toLong() ?: 0L,
+                        taxCents = (doc.get("taxCents") as? Number)?.toLong() ?: 0L,
+                        totalCents = totalCents,
+                        totalCostCents = (doc.get("totalCostCents") as? Number)?.toLong() ?: 0L,
+                        paymentMethod = doc.getString("paymentMethod").orEmpty().ifBlank { "CASH" },
+                        paidCents = (doc.get("paidCents") as? Number)?.toLong() ?: totalCents,
+                        status = doc.getString("status").orEmpty().ifBlank { "COMPLETED" },
+                        notes = doc.getString("notes").orEmpty(),
+                        hasFlexibleItems = doc.getBoolean("hasFlexibleItems") ?: false,
+                        profitCalculable = doc.getBoolean("profitCalculable") ?: true,
+                        actorUid = doc.getString("actorUid").orEmpty(),
+                        branchId = doc.getString("branchId").orEmpty(),
+                        departmentId = doc.getString("departmentId").orEmpty(),
+                        businessId = doc.getString("businessId").orEmpty().ifBlank { businessId },
+                        createdAt = (doc.get("createdAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeRemoteExpenses(businessId: String): Flow<List<ExpenseEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("expenses")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val amount = (doc.get("amountCents") as? Number)?.toLong() ?: return@mapNotNull null
+                    ExpenseEntity(
+                        category = doc.getString("category").orEmpty().ifBlank { "General" },
+                        description = doc.getString("description").orEmpty(),
+                        amountCents = amount,
+                        paymentMethod = doc.getString("paymentMethod").orEmpty().ifBlank { "CASH" },
+                        notes = doc.getString("notes").orEmpty(),
+                        businessId = doc.getString("businessId").orEmpty().ifBlank { businessId },
+                        branchId = doc.getString("branchId").orEmpty(),
+                        departmentId = doc.getString("departmentId").orEmpty(),
+                        incurredAt = (doc.get("incurredAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun applyRemoteProducts(localDb: MiniShopDatabase, remote: List<ProductEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.productDao()
+        val existing = dao.getAll()
+        val bySku = existing.filter { it.sku.isNotBlank() }.associateBy { it.sku.trim().lowercase() }.toMutableMap()
+        val byBarcode = existing.filter { it.barcode.isNotBlank() }.associateBy { it.barcode.trim().lowercase() }.toMutableMap()
+        val byName = existing.associateBy { it.name.trim().lowercase() }.toMutableMap()
+        var changed = false
+        for (item in remote) {
+            val match = bySku[item.sku.trim().lowercase()]
+                ?: (if (item.barcode.isNotBlank()) byBarcode[item.barcode.trim().lowercase()] else null)
+                ?: byName[item.name.trim().lowercase()]
+            if (match == null) {
+                dao.upsert(item)
+                changed = true
+            } else if (item.updatedAt > match.updatedAt) {
+                dao.upsert(item.copy(id = match.id, categoryId = match.categoryId))
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    suspend fun applyRemoteCategories(localDb: MiniShopDatabase, remote: List<CategoryEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.categoryDao()
+        val existingNames = dao.getAll().map { it.name.trim().lowercase() }.toSet()
+        var changed = false
+        for (cat in remote) {
+            if (cat.name.trim().lowercase() !in existingNames) {
+                dao.upsert(cat)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    suspend fun applyRemoteCustomers(localDb: MiniShopDatabase, remote: List<CustomerEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.customerDao()
+        val existing = dao.getAll()
+        val byPhone = existing.filter { it.phone.isNotBlank() }.associateBy { it.phone.trim().lowercase() }
+        val byName = existing.associateBy { it.name.trim().lowercase() }
+        var changed = false
+        for (cust in remote) {
+            val match = (if (cust.phone.isNotBlank()) byPhone[cust.phone.trim().lowercase()] else null)
+                ?: byName[cust.name.trim().lowercase()]
+            if (match == null) {
+                dao.upsert(cust)
+                changed = true
+            } else if (match.creditBalanceCents != cust.creditBalanceCents || match.address != cust.address) {
+                dao.upsert(cust.copy(id = match.id))
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    suspend fun applyRemoteSales(localDb: MiniShopDatabase, remote: List<SaleEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.saleDao()
+        var changed = false
+        for (sale in remote) {
+            val existing = dao.getByIdempotencyKey(sale.idempotencyKey)
+            if (existing == null) {
+                runCatching { dao.insertSale(sale) }.onSuccess { changed = true }
+            } else if (existing.status != sale.status) {
+                dao.updateSale(existing.copy(status = sale.status))
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    suspend fun applyRemoteExpenses(localDb: MiniShopDatabase, remote: List<ExpenseEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.expenseDao()
+        val existingKeys = dao.getAll().map { "${it.incurredAt}_${it.amountCents}_${it.description.trim().lowercase()}" }.toSet()
+        var changed = false
+        for (exp in remote) {
+            val key = "${exp.incurredAt}_${exp.amountCents}_${exp.description.trim().lowercase()}"
+            if (key !in existingKeys) {
+                dao.insert(exp)
+                changed = true
+            }
+        }
+        return changed
     }
 
     suspend fun syncAuditLog(businessId: String, actor: PermissionSession, action: String, summary: String) {

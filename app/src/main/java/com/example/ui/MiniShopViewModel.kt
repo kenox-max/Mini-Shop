@@ -90,6 +90,7 @@ import com.example.core.security.UserRole
 import com.example.core.security.VerifyPasswordResult
 import com.example.core.time.EthiopianCalendar
 import com.example.core.time.EthiopianDate
+import com.example.core.subscription.BillingScope
 import com.example.core.subscription.GiftRecord
 import com.example.core.subscription.PaymentMethodInfo
 import com.example.core.subscription.PaymentSubmissionRecord
@@ -280,6 +281,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val subscriptionMethods: StateFlow<List<PaymentMethodInfo>> = _subscriptionMethods.asStateFlow()
     private val _userSubscription = MutableStateFlow<UserSubscription?>(null)
     val userSubscription: StateFlow<UserSubscription?> = _userSubscription.asStateFlow()
+    private val _scopedSubscriptions = MutableStateFlow<Map<String, UserSubscription>>(emptyMap())
+    val scopedSubscriptions: StateFlow<Map<String, UserSubscription>> = _scopedSubscriptions.asStateFlow()
     private val _paymentSubmissions = MutableStateFlow<List<PaymentSubmissionRecord>>(emptyList())
     val paymentSubmissions: StateFlow<List<PaymentSubmissionRecord>> = _paymentSubmissions.asStateFlow()
     private val _giftRecords = MutableStateFlow<List<GiftRecord>>(emptyList())
@@ -291,6 +294,8 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private val _isSubmittingSubscription = MutableStateFlow(false)
     val isSubmittingSubscription: StateFlow<Boolean> = _isSubmittingSubscription.asStateFlow()
     private var subscriptionListenerJob: kotlinx.coroutines.Job? = null
+    private var liveRoleObserverJob: kotlinx.coroutines.Job? = null
+    private var twoWaySyncJobs: MutableList<kotlinx.coroutines.Job> = mutableListOf()
     val operationsRepository = OperationsRepository(db)
     val stockCounts: StateFlow<List<StockCountEntity>> = operationsRepository.stockCounts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1723,6 +1728,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     refreshReports()
                     notifyDriveBackupDirty()
                     _statusMessage.value = "${s().msgSavedProduct}: ${prepared.displayName(activeLang.code)}"
+                    if (_firebaseUser.value != null) {
+                        val biz = currentBusinessId()
+                        if (biz.isNotBlank()) {
+                            launch(Dispatchers.IO) {
+                                db.productDao().getById(savedId)?.let { employeeCloudSync.syncProduct(biz, it) }
+                            }
+                        }
+                    }
                     val needsAi = prepared.nameEn.isBlank() || prepared.nameAm.isBlank() || prepared.nameOm.isBlank()
                     if (needsAi) {
                         launch {
@@ -1746,6 +1759,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         if (!requirePermissionOrToast(AppPermission.PRODUCTS_EDIT)) return
         viewModelScope.launch {
             repository.setProductActive(product.id, !product.isActive, _currentRole.value.name)
+            if (_firebaseUser.value != null) {
+                val biz = currentBusinessId()
+                if (biz.isNotBlank()) {
+                    launch(Dispatchers.IO) {
+                        db.productDao().getById(product.id)?.let { employeeCloudSync.syncProduct(biz, it) }
+                    }
+                }
+            }
             refreshReports()
             notifyDriveBackupDirty()
         }
@@ -1757,6 +1778,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.deleteProduct(product.id, _currentRole.value.name) }
                 .onSuccess { deleted ->
                     if (deleted) {
+                        if (_firebaseUser.value != null) {
+                            val biz = currentBusinessId()
+                            if (biz.isNotBlank()) {
+                                launch(Dispatchers.IO) { employeeCloudSync.deleteRemoteProduct(biz, product) }
+                            }
+                        }
                         refreshReports()
                         notifyDriveBackupDirty()
                         _statusMessage.value = "Deleted item: ${product.displayName(language.value.code)}"
@@ -1770,7 +1797,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         if (name.isBlank()) return
         if (!requirePermissionOrToast(AppPermission.PRODUCTS_CREATE)) return
         viewModelScope.launch {
-            repository.upsertCategory(CategoryEntity(name = name.trim(), colorHex = colorHex))
+            val cat = CategoryEntity(name = name.trim(), colorHex = colorHex)
+            repository.upsertCategory(cat)
+            if (_firebaseUser.value != null) {
+                val biz = currentBusinessId()
+                if (biz.isNotBlank()) {
+                    launch(Dispatchers.IO) { employeeCloudSync.syncCategory(biz, cat) }
+                }
+            }
             notifyDriveBackupDirty()
         }
     }
@@ -1792,6 +1826,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     allowNegativeStock = canAllowNegativeStock()
                 )
             }.onSuccess {
+                if (_firebaseUser.value != null) {
+                    val biz = currentBusinessId()
+                    if (biz.isNotBlank()) {
+                        launch(Dispatchers.IO) {
+                            db.productDao().getById(productId)?.let { employeeCloudSync.syncProduct(biz, it) }
+                        }
+                    }
+                }
                 refreshReports()
                 notifyDriveBackupDirty()
                 _statusMessage.value = s().msgStockUpdated
@@ -1882,6 +1924,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             runCatching { repository.upsertCustomer(scoped) }
                 .onSuccess {
+                    if (_firebaseUser.value != null) {
+                        val biz = currentBusinessId()
+                        if (biz.isNotBlank()) {
+                            launch(Dispatchers.IO) { employeeCloudSync.syncCustomer(biz, scoped) }
+                        }
+                    }
                     notifyDriveBackupDirty()
                     _statusMessage.value = s().msgCustomerSaved
                 }
@@ -1916,20 +1964,25 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val activeBiz = accountingBusinessId()
         val activeBranch = effectiveBranchKey(_activeBranchKey.value, branches.value)
         viewModelScope.launch {
+            val expense = ExpenseEntity(
+                category = category.trim(),
+                description = description.trim(),
+                amountCents = amountCents,
+                paymentMethod = method,
+                notes = notes.trim(),
+                businessId = activeBiz,
+                branchId = activeBranch,
+                incurredAt = incurredAt
+            )
             runCatching {
-                repository.addExpense(
-                    ExpenseEntity(
-                        category = category.trim(),
-                        description = description.trim(),
-                        amountCents = amountCents,
-                        paymentMethod = method,
-                        notes = notes.trim(),
-                        businessId = activeBiz,
-                        branchId = activeBranch,
-                        incurredAt = incurredAt
-                    )
-                )
+                repository.addExpense(expense)
             }.onSuccess {
+                if (_firebaseUser.value != null) {
+                    val biz = currentBusinessId()
+                    if (biz.isNotBlank()) {
+                        launch(Dispatchers.IO) { employeeCloudSync.syncExpense(biz, expense) }
+                    }
+                }
                 refreshReports()
                 notifyDriveBackupDirty()
                 _statusMessage.value = s().msgExpenseRecorded
@@ -3027,26 +3080,27 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     } else "",
                     onboardingCompleted = true
                 )
+                attachLiveRoleObserver(employeeMembership.businessId, employeeMembership.roleId)
+                if (empStatus == EmployeeAccountStatus.ACTIVE) {
+                    startTwoWayBusinessSync(employeeMembership.businessId, session, pushOwnerSnapshot = false)
+                }
                 cloudSyncJobs += viewModelScope.launch {
                     employeeCloudSync.observeMembership(user.uid).collect { live ->
                         if (live != null) {
                             val liveStatus = EmployeeAccountStatus.fromRaw(live.status)
-                            val updatedPerms = if (liveStatus == EmployeeAccountStatus.ACTIVE && live.roleId.isNotBlank()) {
-                                accessControlRepository.resolvePermissionsForRoleKey(live.roleId)
-                                    .ifEmpty { _permissionSession.value.permissions }
-                            } else {
-                                emptySet()
-                            }
-                            _permissionSession.value = _permissionSession.value.copy(
-                                roleId = live.roleId.ifBlank { _permissionSession.value.roleId },
+                            val prevRoleId = _permissionSession.value.roleId
+                            val newRoleId = live.roleId.ifBlank { prevRoleId }
+                            val updatedSession = _permissionSession.value.copy(
+                                roleId = newRoleId,
                                 roleName = live.roleName.ifBlank { _permissionSession.value.roleName },
                                 status = liveStatus,
                                 branchId = live.branchId,
                                 branchName = live.branchName,
                                 departmentId = live.departmentId,
                                 departmentName = live.departmentName,
-                                permissions = updatedPerms
+                                permissions = if (liveStatus == EmployeeAccountStatus.ACTIVE) _permissionSession.value.permissions else emptySet()
                             )
+                            _permissionSession.value = updatedSession
                             _accountBootstrapState.value = _accountBootstrapState.value?.copy(
                                 accountStatus = liveStatus.name,
                                 isDeactivated = liveStatus == EmployeeAccountStatus.DEACTIVATED,
@@ -3055,6 +3109,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                                     "Your employee account is currently ${liveStatus.name.lowercase()}. Please contact your business owner."
                                 } else ""
                             )
+                            if (liveStatus == EmployeeAccountStatus.ACTIVE && newRoleId != prevRoleId) {
+                                attachLiveRoleObserver(live.businessId.ifBlank { employeeMembership.businessId }, newRoleId)
+                            } else if (liveStatus != EmployeeAccountStatus.ACTIVE) {
+                                cancelTwoWaySync()
+                            }
                         }
                     }
                 }
@@ -3147,6 +3206,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 }
                 refreshBiometricState(offerEnrollmentAfterLogin = isInteractive && !state.isRestricted)
                 startCloudListeners(user.uid, isAdmin = state.isAdmin)
+                startTwoWayBusinessSync(user.uid, _permissionSession.value, pushOwnerSnapshot = true)
                 maybeCheckDriveBackupForFreshInstall()
             }.onFailure { err ->
                 Log.w(TAG, "Account bootstrap fetch failed for ${user.uid}", err)
@@ -3253,9 +3313,91 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun attachLiveRoleObserver(businessId: String, roleId: String) {
+        liveRoleObserverJob?.cancel()
+        if (businessId.isBlank() || roleId.isBlank()) return
+        liveRoleObserverJob = viewModelScope.launch {
+            employeeCloudSync.observeRole(businessId, roleId).collect { roleSnap ->
+                if (roleSnap != null) {
+                    val cur = _permissionSession.value
+                    val updated = cur.copy(
+                        roleName = roleSnap.name.ifBlank { cur.roleName },
+                        permissions = if (cur.isActive) roleSnap.permissions else emptySet()
+                    )
+                    val permsChanged = updated.permissions != cur.permissions
+                    _permissionSession.value = updated
+                    if (permsChanged && updated.isActive) {
+                        startTwoWayBusinessSync(businessId, updated, pushOwnerSnapshot = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startTwoWayBusinessSync(
+        businessId: String,
+        session: PermissionSession,
+        pushOwnerSnapshot: Boolean
+    ) {
+        cancelTwoWaySync()
+        if (businessId.isBlank() || !session.isActive) return
+        if (pushOwnerSnapshot && session.isOwner) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.pushOwnerCatalogSnapshot(businessId, session, db)
+            }
+        }
+        twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+            employeeCloudSync.observeRemoteCategories(businessId).collect { items ->
+                employeeCloudSync.applyRemoteCategories(db, items)
+            }
+        }
+        if (session.hasAny(AppPermission.PRODUCTS_VIEW, AppPermission.INVENTORY_VIEW)) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeRemoteProducts(businessId).collect { items ->
+                    if (employeeCloudSync.applyRemoteProducts(db, items)) {
+                        refreshReports()
+                    }
+                }
+            }
+        }
+        if (session.has(AppPermission.CUSTOMERS_VIEW)) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeRemoteCustomers(businessId).collect { items ->
+                    employeeCloudSync.applyRemoteCustomers(db, items)
+                }
+            }
+        }
+        if (session.hasAny(AppPermission.SALES_VIEW_HISTORY, AppPermission.REPORTS_SALES)) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeRemoteSales(businessId).collect { items ->
+                    if (employeeCloudSync.applyRemoteSales(db, items)) {
+                        refreshReports()
+                    }
+                }
+            }
+        }
+        if (session.hasAny(AppPermission.FINANCIAL_VIEW_EXPENSES, AppPermission.REPORTS_FINANCIAL)) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeRemoteExpenses(businessId).collect { items ->
+                    if (employeeCloudSync.applyRemoteExpenses(db, items)) {
+                        refreshReports()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelTwoWaySync() {
+        twoWaySyncJobs.forEach { it.cancel() }
+        twoWaySyncJobs.clear()
+    }
+
     private fun cancelCloudListeners() {
         cloudSyncJobs.forEach { it.cancel() }
         cloudSyncJobs.clear()
+        liveRoleObserverJob?.cancel()
+        liveRoleObserverJob = null
+        cancelTwoWaySync()
         messageObserverJob?.cancel()
         messageObserverJob = null
         firestoreRepo.removeAllListeners()
@@ -3699,15 +3841,23 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { saved ->
                     val bid = currentBusinessId()
                     if (bid.isNotBlank() && _firebaseUser.value != null && saved.email.isNotBlank()) {
-                        val roleName = customRoles.value.firstOrNull { it.roleKey == saved.roleId }?.name ?: saved.role
+                        val roleObj = customRoles.value.firstOrNull { it.roleKey == saved.roleId }
+                        val roleName = roleObj?.name ?: saved.role
                         val branchName = branches.value.firstOrNull { it.branchKey == saved.branchId }?.name.orEmpty()
                         val deptName = departments.value.firstOrNull { it.departmentKey == saved.departmentId }?.name.orEmpty()
-                        launch(Dispatchers.IO) {
+                        val inviteResult = withContext(Dispatchers.IO) {
+                            if (roleObj != null) employeeCloudSync.syncRole(bid, roleObj)
                             employeeCloudSync.createOrUpdateEmployeeInvite(bid, saved, roleName, branchName, deptName)
                         }
+                        if (inviteResult.isSuccess) {
+                            _statusMessage.value = "Saved '${saved.name}'. They can sign in with ${saved.email} to enter directly (no setup or payment needed)."
+                        } else {
+                            _statusMessage.value = "Saved locally. Connect online to send ${saved.email}'s sign-in access."
+                        }
+                    } else {
+                        _statusMessage.value = "Saved employee '${saved.name}'."
                     }
                     notifyDriveBackupDirty()
-                    _statusMessage.value = "Saved employee '${saved.name}'."
                 }
                 .onFailure { _statusMessage.value = it.message ?: "Unable to save employee." }
         }
@@ -4353,9 +4503,82 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     // ─── Phase 4: Manual Subscriptions & Gifts ───
 
+    fun billingScopes(): List<BillingScope> {
+        val bizList = businesses.value
+        val branchList = branches.value.filter { it.isActive }
+        val defaultBiz = bizList.firstOrNull { it.isDefault } ?: bizList.firstOrNull()
+        val defaultBizId = defaultBiz?.businessId ?: currentBusinessId().ifBlank { "default" }
+        val defaultBizName = defaultBiz?.name ?: _shopSettings.value.shopName.ifBlank { "Main Business" }
+        val scopes = mutableListOf<BillingScope>()
+
+        if (bizList.size <= 1 && branchList.size <= 1) {
+            scopes += BillingScope(
+                scopeKey = BillingScope.PRIMARY_SCOPE_KEY,
+                businessId = defaultBizId,
+                branchId = branchList.firstOrNull()?.branchKey.orEmpty(),
+                label = defaultBizName,
+                isPrimary = true
+            )
+            return scopes
+        }
+
+        val orderedBusinesses = if (bizList.isEmpty()) {
+            listOf(BusinessEntity(businessId = defaultBizId, name = defaultBizName, isDefault = true))
+        } else bizList
+
+        orderedBusinesses.forEachIndexed { bIdx, biz ->
+            val isPrimaryBiz = bIdx == 0
+            if (isPrimaryBiz && branchList.size > 1) {
+                branchList.forEachIndexed { brIdx, br ->
+                    val isPrimary = brIdx == 0
+                    scopes += BillingScope(
+                        scopeKey = BillingScope.makeKey(biz.businessId, br.branchKey, isPrimary),
+                        businessId = biz.businessId,
+                        branchId = br.branchKey,
+                        label = "${biz.name} • ${br.name}",
+                        isPrimary = isPrimary
+                    )
+                }
+            } else {
+                val isPrimary = isPrimaryBiz
+                scopes += BillingScope(
+                    scopeKey = BillingScope.makeKey(biz.businessId, if (isPrimary) branchList.firstOrNull()?.branchKey.orEmpty() else "", isPrimary),
+                    businessId = biz.businessId,
+                    branchId = if (isPrimary) branchList.firstOrNull()?.branchKey.orEmpty() else "",
+                    label = biz.name,
+                    isPrimary = isPrimary
+                )
+            }
+        }
+        return scopes
+    }
+
+    fun activeBillingScope(): BillingScope {
+        val all = billingScopes()
+        val curBiz = _activeBusinessId.value
+        val curBr = _activeBranchKey.value
+        return all.firstOrNull { it.businessId == curBiz && (curBr.isBlank() || it.branchId == curBr) }
+            ?: all.firstOrNull { it.businessId == curBiz }
+            ?: all.firstOrNull()
+            ?: BillingScope(scopeKey = BillingScope.PRIMARY_SCOPE_KEY, businessId = currentBusinessId(), label = _shopSettings.value.shopName.ifBlank { "Main Business" }, isPrimary = true)
+    }
+
+    fun unpaidActiveScopeLabel(): String? {
+        if (!_permissionSession.value.isOwner) return null
+        val all = billingScopes()
+        if (all.size <= 1) return null
+        val active = activeBillingScope()
+        if (active.isPrimary) return null
+        val scoped = _scopedSubscriptions.value[active.scopeKey]
+        return if (scoped?.isActiveNow() == true) null else active.label
+    }
+
     fun startSubscriptionListeners() {
         val uid = _firebaseUser.value?.uid.orEmpty()
         if (uid.isBlank()) return
+        if (_permissionSession.value.accountType == AccountType.EMPLOYEE && _permissionSession.value.roleId != "local_cashier") {
+            return
+        }
         // Instant cached read before remote snapshots arrive
         subscriptionRepository.getCachedSubscription(uid)?.let { _userSubscription.value = it }
         _subscriptionLoadError.value = null
@@ -4385,6 +4608,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                             )
                         }
                     }
+                }
+            }
+            launch {
+                subscriptionRepository.observeMyScopedSubscriptions(uid).collect { map ->
+                    _scopedSubscriptions.value = map
                 }
             }
             launch {
@@ -4419,26 +4647,31 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         payerAccountName: String,
         transactionReference: String,
         notes: String,
-        onResult: (Boolean) -> Unit = {}
+        onResult: (Boolean) -> Unit = {},
+        scope: BillingScope? = null
     ) {
         if (_isSubmittingSubscription.value) return
+        val targetScope = scope ?: activeBillingScope()
         _isSubmittingSubscription.value = true
         viewModelScope.launch {
             var succeeded = false
             try {
                 val res = subscriptionRepository.submitPaymentRequest(
-                    businessId = accountingBusinessId(),
+                    businessId = targetScope.businessId.ifBlank { accountingBusinessId() },
                     shopName = _shopSettings.value.shopName,
                     plan = plan,
                     method = method,
                     payerPhone = payerPhone,
                     payerAccountName = payerAccountName,
                     transactionReference = transactionReference,
-                    notes = notes
+                    notes = notes,
+                    branchId = targetScope.branchId,
+                    scopeKey = targetScope.scopeKey,
+                    scopeLabel = targetScope.label
                 )
                 res.onSuccess {
                     succeeded = true
-                    _statusMessage.value = "Payment submitted! Admin will verify it shortly."
+                    _statusMessage.value = "Payment submitted for ${targetScope.label}! Admin will verify it shortly."
                 }.onFailure {
                     _statusMessage.value = it.message ?: "Unable to submit payment."
                 }
