@@ -212,6 +212,7 @@ class OwnerSecurityService(
         private const val KEY_PENDING_PROFILE_CLOUD_SYNC = "pending_profile_cloud_sync"
         private const val KEY_APP_LAUNCH_LOCK = "owner_app_launch_lock"
         private const val KEY_CACHED_EMPLOYEE_SESSION = "cached_cloud_employee_session_json"
+        private const val KEY_LAST_SIGNED_IN_UID = "last_signed_in_account_uid"
 
         // Google Drive auto-backup keys
         private const val KEY_DRIVE_AUTO_ENABLED = "drive_auto_backup_enabled"
@@ -314,6 +315,41 @@ class OwnerSecurityService(
 
     fun clearCachedEmployeeSession() {
         store.remove(KEY_CACHED_EMPLOYEE_SESSION)
+    }
+
+    fun getLastSignedInUid(): String = store.getString(KEY_LAST_SIGNED_IN_UID).orEmpty()
+
+    fun setLastSignedInUid(uid: String) {
+        if (uid.isBlank()) {
+            store.remove(KEY_LAST_SIGNED_IN_UID)
+        } else {
+            store.putString(KEY_LAST_SIGNED_IN_UID, uid.trim())
+        }
+    }
+
+    fun clearAccountScopedState(clearOwnerLock: Boolean = true) {
+        store.remove(KEY_SHOP_SETTINGS)
+        store.remove(KEY_ACTIVE_CASHIER_NAME)
+        store.remove(KEY_ROLE)
+        store.remove(KEY_PENDING_PROFILE_CLOUD_SYNC)
+        store.remove(KEY_CACHED_EMPLOYEE_SESSION)
+        store.remove(KEY_DRIVE_AUTO_ENABLED)
+        store.remove(KEY_DRIVE_PASSPHRASE)
+        store.remove(KEY_DRIVE_ACCOUNT_EMAIL)
+        store.remove(KEY_DRIVE_SYNC_STATUS)
+        store.remove(KEY_DRIVE_LAST_MS)
+        store.remove(KEY_DRIVE_LAST_RECORDS)
+        store.remove(KEY_DRIVE_LAST_BYTES)
+        store.remove(KEY_DRIVE_LAST_ERROR)
+        store.remove(KEY_DRIVE_LAST_FILE_ID)
+        if (clearOwnerLock) {
+            store.remove(KEY_HASH)
+            store.remove(KEY_SALT)
+            store.remove(KEY_CRED_TYPE)
+            store.remove(KEY_FAIL_COUNT)
+            store.remove(KEY_LOCKOUT_UNTIL)
+            store.remove(KEY_APP_LAUNCH_LOCK)
+        }
     }
 
     fun getShopName(): String = getShopSettings().shopName

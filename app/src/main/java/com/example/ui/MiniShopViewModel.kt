@@ -2766,6 +2766,61 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private suspend fun wipeLocalAccountData(newOwnerEmail: String = "") {
+        val freshSettings = ShopSettings(
+            ownerEmail = newOwnerEmail,
+            onboardingCompleted = false
+        )
+        withContext(Dispatchers.IO) {
+            runCatching { db.clearAllTables() }
+            securityService.clearAccountScopedState(clearOwnerLock = true)
+            if (newOwnerEmail.isNotBlank()) {
+                securityService.saveShopSettings(freshSettings)
+            }
+        }
+        _shopSettings.value = freshSettings
+        _activeBusinessId.value = ""
+        _activeBranchKey.value = ""
+        _businessSwitchNotice.value = null
+        _pendingNewBusinessScope.value = null
+        _branchInventory.value = emptyList()
+        _stockTransfers.value = emptyList()
+        _organizationSummary.value = null
+        _journalEntries.value = emptyList()
+        _accountingPeriods.value = emptyList()
+        _trialBalance.value = null
+        _balanceSheet.value = null
+        _cashFlowReport.value = null
+        _posReconciliation.value = null
+        _userSubscription.value = null
+        _scopedSubscriptions.value = emptyMap()
+        _paymentSubmissions.value = emptyList()
+        _giftRecords.value = emptyList()
+        _subscriptionNotifications.value = emptyList()
+        _subscriptionLoadError.value = null
+        _cashDrawerTotals.value = CashDrawerTotalsRow(0L, 0L)
+        _selectedEmployeeActivity.value = null
+        _cart.value = emptyList()
+        _lastReceipt.value = null
+        _selectedStatement.value = null
+        _todaySnapshot.value = null
+        _reportSnapshot.value = null
+        _pendingProfileCloudSync.value = false
+        _cloudSyncError.value = null
+        _freshInstallDrivePromptBackup.value = null
+        _driveBackupsList.value = emptyList()
+        _showDriveSetupPasswordDialog.value = false
+        _showDriveRestoreDialog.value = false
+        _driveBackupStatus.value = securityService.getDriveBackupStatus()
+        _currentRole.value = UserRole.OWNER
+        _activeCashierName.value = "Cashier"
+        _isOwnerPasswordSet.value = false
+        _isAppLaunchLockEnabled.value = false
+        _adminUsers.value = emptyList()
+        _adminComplaints.value = emptyList()
+        refreshReports()
+    }
+
     fun signOut(context: Context) {
         viewModelScope.launch {
             cancelCloudListeners()
@@ -2780,22 +2835,15 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             biometricManager.configStore.setLastBoundUid(null)
             _showBiometricEnrollPrompt.value = false
             _biometricStatusMessage.value = null
-            _cloudSyncError.value = null
-            _freshInstallDrivePromptBackup.value = null
-            _driveBackupsList.value = emptyList()
-            _showDriveSetupPasswordDialog.value = false
-            _showDriveRestoreDialog.value = false
             _firebaseUser.value = null
             _accountBootstrapState.value = null
-            securityService.clearCachedEmployeeSession()
-            _permissionSession.value = PermissionSession.owner(
-                name = _shopSettings.value.ownerName.ifBlank { "Owner" },
-                email = _shopSettings.value.ownerEmail
-            )
-            _selectedEmployeeActivity.value = null
-            _adminUsers.value = emptyList()
-            _adminComplaints.value = emptyList()
             _signInError.value = null
+            wipeLocalAccountData(newOwnerEmail = "")
+            securityService.setLastSignedInUid("")
+            _permissionSession.value = PermissionSession.owner(
+                name = "Owner",
+                email = ""
+            )
             refreshBiometricState(offerEnrollmentAfterLogin = false, keyInvalidatedNotice = null)
         }
     }
@@ -3038,14 +3086,26 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private fun onFirebaseAuthenticated(user: FirebaseUser) {
         _firebaseUser.value = user
-        securityService.getCachedEmployeeSession(user.uid)?.let { cachedEmp ->
-            _permissionSession.value = cachedEmp
-            _currentRole.value = UserRole.CASHIER
-        }
-        refreshBiometricState(offerEnrollmentAfterLogin = false)
         lastSyncWasPermissionDenied = false
         cancelCloudListeners()
         viewModelScope.launch {
+            val lastUid = securityService.getLastSignedInUid()
+            val prevOwnerEmail = securityService.getShopSettings().ownerEmail
+            val prevEmpUid = securityService.getCachedEmployeeSession()?.actorUid.orEmpty()
+            val isDifferentAccount = (lastUid.isNotBlank() && lastUid != user.uid) ||
+                (lastUid.isBlank() && prevEmpUid.isNotBlank() && prevEmpUid != user.uid) ||
+                (lastUid.isBlank() && prevEmpUid.isBlank() && prevOwnerEmail.isNotBlank() &&
+                    !prevOwnerEmail.equals(user.email.orEmpty(), ignoreCase = true))
+            if (isDifferentAccount) {
+                wipeLocalAccountData(newOwnerEmail = "")
+            } else {
+                securityService.getCachedEmployeeSession(user.uid)?.let { cachedEmp ->
+                    _permissionSession.value = cachedEmp
+                    _currentRole.value = UserRole.CASHIER
+                }
+            }
+            securityService.setLastSignedInUid(user.uid)
+            refreshBiometricState(offerEnrollmentAfterLogin = false)
             val employeeMembership = withContext(Dispatchers.IO) {
                 employeeCloudSync.resolveOrAcceptEmployeeMembership(
                     uid = user.uid,
@@ -3168,25 +3228,14 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     sameOwner &&
                     current.onboardingCompleted
                 if (accountWasDeletedByAdmin) {
-                    val freshSettings = ShopSettings(
-                        ownerEmail = user.email.orEmpty(),
-                        onboardingCompleted = false
-                    )
-                    withContext(Dispatchers.IO) {
-                        runCatching { db.clearAllTables() }
-                        securityService.clearCachedEmployeeSession()
-                        securityService.saveShopSettings(freshSettings)
-                    }
-                    _shopSettings.value = freshSettings
-                    _activeBusinessId.value = ""
-                    _activeBranchKey.value = ""
+                    wipeLocalAccountData(newOwnerEmail = user.email.orEmpty())
+                    securityService.setLastSignedInUid(user.uid)
                     _permissionSession.value = PermissionSession.owner(
                         businessId = user.uid,
                         uid = user.uid,
                         name = user.displayName.orEmpty().ifBlank { "Owner" },
                         email = user.email.orEmpty()
                     )
-                    refreshReports()
                     _statusMessage.value = "Your previous account was deleted. Set up a fresh new shop to continue."
                     refreshBiometricState(offerEnrollmentAfterLogin = false)
                     return@launch
