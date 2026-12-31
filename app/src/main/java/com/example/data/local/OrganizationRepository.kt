@@ -102,13 +102,14 @@ class OrganizationRepository(private val db: MiniShopDatabase) {
         shopType: String,
         currency: String,
         ownerUid: String,
-        actorRole: String = "OWNER"
+        actorRole: String = "OWNER",
+        forcedBusinessId: String? = null
     ): Result<BusinessEntity> = runCatching {
         val cleanName = name.trim()
         require(cleanName.length >= 2) { "Business name must be at least 2 characters." }
         val now = System.currentTimeMillis()
         val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(24).ifBlank { "biz" }
-        val id = "${slug}_${UUID.randomUUID().toString().take(8)}"
+        val id = forcedBusinessId?.trim()?.takeIf { it.isNotBlank() } ?: "${slug}_${UUID.randomUUID().toString().take(8)}"
         val entity = BusinessEntity(
             businessId = id,
             name = cleanName,

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,11 +68,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
@@ -154,6 +157,7 @@ fun InventoryScreen(
     var showProductDialog by remember { mutableStateOf(false) }
     var adjustingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var pendingDeleteProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var detailProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showCategoryDialog by remember { mutableStateOf(false) }
 
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
@@ -278,10 +282,6 @@ fun InventoryScreen(
                             val isLow = product.isLowStock()
                             val expiryText = product.expiryDateMs?.let { dateFormat.format(Date(it)) }
                             val localizedName = product.displayName(currentLanguage.code)
-                            val altNames = listOf(product.nameEn, product.nameAm, product.nameOm)
-                                .filter { it.isNotBlank() && it != localizedName }
-                                .distinct()
-                                .joinToString(" • ")
                             val expStatus = CategoryProfileRegistry.expiryStatus(
                                 product.expiryDateMs,
                                 now,
@@ -290,8 +290,13 @@ fun InventoryScreen(
                             val isUrgentExpiry = CategoryProfileRegistry.isWithinOneMonthOrExpired(product.expiryDateMs, now)
                             val expiryCountdown = CategoryProfileRegistry.formatExpiryCountdown(product.expiryDateMs, now)
                             val cardContentColor = if (isUrgentExpiry) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                            val sellingSymbol = MeasurementUnitsCatalog.symbolFor(product.unit, customUnitSpecs)
                             Card(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .clickable { detailProduct = product }
+                                    .testTag("inventory_product_card_${product.id}"),
                                 shape = MaterialTheme.shapes.medium,
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (isUrgentExpiry) MaterialTheme.colorScheme.errorContainer
@@ -299,144 +304,131 @@ fun InventoryScreen(
                                 ),
                                 border = if (isUrgentExpiry) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error) else null
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(
-                                            text = localizedName + if (!product.isActive) " (${strings.staffDisabledLabel})" else "",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = cardContentColor
-                                        )
-                                        if (altNames.isNotBlank()) {
-                                            Text(
-                                                text = altNames,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isUrgentExpiry) MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.secondary
-                                            )
-                                        }
-                                        val attrMap = remember(product.customAttributesJson) {
-                                            CategoryProfileRegistry.parseAttributes(product.customAttributesJson)
-                                        }
-                                        val cardAttrs = profile.fields
-                                            .filter { it.showInCard }
-                                            .mapNotNull { spec ->
-                                                val raw = attrMap[spec.key].orEmpty()
-                                                CategoryProfileRegistry.formatAttributeValue(spec, raw)
-                                                    .takeIf { it.isNotBlank() }
-                                            }
-                                            .joinToString(" • ")
-                                        if (cardAttrs.isNotBlank()) {
-                                            Text(
-                                                text = cardAttrs,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isUrgentExpiry) cardContentColor else MaterialTheme.colorScheme.tertiary
-                                            )
-                                        }
-                                        val metaLine = buildList {
-                                            add("SKU: ${product.sku}")
-                                            if (product.barcode.isNotBlank()) add(product.barcode)
-                                            if (product.batchNumber.isNotBlank()) {
-                                                add("${profile.terms.batchLabel.resolve(currentLanguage)}: ${product.batchNumber}")
-                                            }
-                                            if (expiryText != null) {
-                                                val prefix = if (expStatus == ExpiryStatus.EXPIRED) {
-                                                    profile.terms.expiredLabel.resolve(currentLanguage)
-                                                } else {
-                                                    profile.terms.expiryLabel.resolve(currentLanguage)
-                                                }
-                                                add("$prefix: $expiryText")
-                                            }
-                                        }.joinToString(" • ")
-                                        Text(
-                                            text = metaLine,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isUrgentExpiry || expStatus == ExpiryStatus.EXPIRING_SOON)
-                                                MaterialTheme.colorScheme.error
-                                            else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (expiryCountdown != null) {
-                                            Text(
-                                                text = expiryCountdown,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isUrgentExpiry) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
-                                            )
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            Text(
-                                                text = "${strings.sellPrice}: ${formatMoney(product.sellPriceCents, cur)}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            Text(
-                                                text = if (canViewCost) "${strings.costPrice}: ${formatMoney(product.costPriceCents, cur)}"
-                                                else "${strings.costPrice}: ••••",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (canViewCost) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        val sellingSymbol = MeasurementUnitsCatalog.symbolFor(product.unit, customUnitSpecs)
-                                        Text(
-                                            text = "${strings.stockQty}: ${UnitConversionCalculator.formatScaledMilli(product.stockQtyMilli)} ${MeasurementUnitsCatalog.localize(product.unit, currentLanguage, customUnitSpecs)}",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
-                                            color = if (isLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
-                                        )
-                                        if (!product.purchaseUnitId.equals(product.unit, ignoreCase = true) && product.piecesPerPackageScaled != 1000L) {
-                                            val purchaseLabel = MeasurementUnitsCatalog.localize(product.purchaseUnitId, currentLanguage, customUnitSpecs)
-                                            val factorStr = UnitConversionCalculator.formatScaledMilli(product.piecesPerPackageScaled)
-                                            Text(
-                                                text = "1 $purchaseLabel = $factorStr $sellingSymbol",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        if (product.defaultPortionLabel.isNotBlank() && product.defaultPortionQtyMilli > 0L) {
-                                            Text(
-                                                text = "1 ${product.defaultPortionLabel} = ${UnitConversionCalculator.formatScaledMilli(product.defaultPortionQtyMilli)} $sellingSymbol",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    Row {
-                                        IconButton(
-                                            onClick = { adjustingProduct = product },
-                                            modifier = Modifier.testTag("adjust_stock_${product.id}")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            Icon(Icons.Default.Exposure, contentDescription = strings.adjustStock)
+                                            Text(
+                                                text = localizedName + if (!product.isActive) " (${strings.staffDisabledLabel})" else "",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = cardContentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${product.sku} • ${UnitConversionCalculator.formatScaledMilli(product.stockQtyMilli)} $sellingSymbol",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                                    color = when {
+                                                        isLow || isUrgentExpiry -> MaterialTheme.colorScheme.error
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (expiryCountdown != null) {
+                                                    Text(
+                                                        text = "• $expiryCountdown",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isUrgentExpiry) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
-                                        if (currentRole == UserRole.OWNER) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = formatMoney(product.sellPriceCents, cur),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = JetBrainsMono,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (isUrgentExpiry) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isUrgentExpiry && expStatus == ExpiryStatus.EXPIRED) {
+                                                "Expired • Tap for details"
+                                            } else {
+                                                "Tap for details"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isUrgentExpiry) {
+                                                MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                            },
+                                            maxLines = 1
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             IconButton(
-                                                onClick = { onToggleActive(product) }
+                                                onClick = { adjustingProduct = product },
+                                                modifier = Modifier.testTag("adjust_stock_${product.id}")
                                             ) {
                                                 Icon(
-                                                    if (product.isActive) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                    contentDescription = strings.activeStatusLabel
+                                                    Icons.Default.Exposure,
+                                                    contentDescription = strings.adjustStock,
+                                                    modifier = Modifier.size(19.dp)
                                                 )
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    editingProduct = product
-                                                    onResetTranslationState()
-                                                    showProductDialog = true
-                                                },
-                                                modifier = Modifier.testTag("edit_product_${product.id}")
-                                            ) {
-                                                Icon(Icons.Default.Edit, contentDescription = strings.addProduct)
-                                            }
-                                            IconButton(
-                                                onClick = { pendingDeleteProduct = product },
-                                                modifier = Modifier.testTag("delete_product_${product.id}")
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Delete,
-                                                    contentDescription = "Delete item",
-                                                    tint = MaterialTheme.colorScheme.error
-                                                )
+                                            if (currentRole == UserRole.OWNER) {
+                                                IconButton(
+                                                    onClick = { onToggleActive(product) }
+                                                ) {
+                                                    Icon(
+                                                        if (product.isActive) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                        contentDescription = strings.activeStatusLabel,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        editingProduct = product
+                                                        onResetTranslationState()
+                                                        showProductDialog = true
+                                                    },
+                                                    modifier = Modifier.testTag("edit_product_${product.id}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Edit,
+                                                        contentDescription = strings.addProduct,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { pendingDeleteProduct = product },
+                                                    modifier = Modifier.testTag("delete_product_${product.id}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Delete item",
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -526,6 +518,128 @@ fun InventoryScreen(
                 adjustingProduct = null
             },
             onDismiss = { adjustingProduct = null }
+        )
+    }
+
+    detailProduct?.let { prod ->
+        val localizedName = prod.displayName(currentLanguage.code)
+        val altNames = listOf(prod.nameEn, prod.nameAm, prod.nameOm)
+            .filter { it.isNotBlank() && it != localizedName }
+            .distinct()
+            .joinToString(" • ")
+        val sellingUnitLabel = MeasurementUnitsCatalog.localize(prod.unit, currentLanguage, customUnitSpecs)
+        val sellingSymbol = MeasurementUnitsCatalog.symbolFor(prod.unit, customUnitSpecs)
+        val expDateStr = prod.expiryDateMs?.let { dateFormat.format(Date(it)) }
+        val expStatus = CategoryProfileRegistry.expiryStatus(prod.expiryDateMs, now, warnDays)
+        val isUrgent = CategoryProfileRegistry.isWithinOneMonthOrExpired(prod.expiryDateMs, now)
+        val expCountdown = CategoryProfileRegistry.formatExpiryCountdown(prod.expiryDateMs, now)
+        val attrMap = remember(prod.customAttributesJson) {
+            CategoryProfileRegistry.parseAttributes(prod.customAttributesJson)
+        }
+        AlertDialog(
+            onDismissRequest = { detailProduct = null },
+            title = {
+                Text(
+                    text = localizedName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (altNames.isNotBlank()) {
+                        Text(
+                            text = altNames,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    Surface(
+                        color = if (isUrgent) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(strings.sellPrice, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    formatMoney(prod.sellPriceCents, cur),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold),
+                                    color = if (isUrgent) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(strings.costPrice, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (canViewCost) formatMoney(prod.costPriceCents, cur) else "••••",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono)
+                                )
+                            }
+                        }
+                    }
+                    DetailInfoRow(strings.stockQty, "${UnitConversionCalculator.formatScaledMilli(prod.stockQtyMilli)} $sellingUnitLabel")
+                    DetailInfoRow("SKU", prod.sku)
+                    if (prod.barcode.isNotBlank()) DetailInfoRow("Barcode", prod.barcode)
+                    DetailInfoRow("Status", if (prod.isActive) "Active" else strings.staffDisabledLabel)
+                    if (prod.batchNumber.isNotBlank()) {
+                        DetailInfoRow(profile.terms.batchLabel.resolve(currentLanguage), prod.batchNumber)
+                    }
+                    if (expDateStr != null) {
+                        val label = if (expStatus == ExpiryStatus.EXPIRED) {
+                            profile.terms.expiredLabel.resolve(currentLanguage)
+                        } else {
+                            profile.terms.expiryLabel.resolve(currentLanguage)
+                        }
+                        DetailInfoRow(label, listOfNotNull(expDateStr, expCountdown).joinToString(" • "), highlightError = isUrgent)
+                    }
+                    if (!prod.purchaseUnitId.equals(prod.unit, ignoreCase = true) && prod.piecesPerPackageScaled != 1000L) {
+                        val purchaseLabel = MeasurementUnitsCatalog.localize(prod.purchaseUnitId, currentLanguage, customUnitSpecs)
+                        val factorStr = UnitConversionCalculator.formatScaledMilli(prod.piecesPerPackageScaled)
+                        DetailInfoRow("Unit Conversion", "1 $purchaseLabel = $factorStr $sellingSymbol")
+                    }
+                    if (prod.defaultPortionLabel.isNotBlank() && prod.defaultPortionQtyMilli > 0L) {
+                        DetailInfoRow("Portion Preset", "1 ${prod.defaultPortionLabel} = ${UnitConversionCalculator.formatScaledMilli(prod.defaultPortionQtyMilli)} $sellingSymbol")
+                    }
+                    profile.fields.forEach { spec ->
+                        val raw = attrMap[spec.key].orEmpty()
+                        val formatted = CategoryProfileRegistry.formatAttributeValue(spec, raw)
+                        if (formatted.isNotBlank()) {
+                            DetailInfoRow(spec.label.resolve(currentLanguage), formatted)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        detailProduct = null
+                        adjustingProduct = prod
+                    }) {
+                        Text(strings.adjustStock)
+                    }
+                    if (currentRole == UserRole.OWNER) {
+                        Button(onClick = {
+                            detailProduct = null
+                            editingProduct = prod
+                            onResetTranslationState()
+                            showProductDialog = true
+                        }) {
+                            Text("Edit")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { detailProduct = null }) {
+                    Text(strings.close)
+                }
+            }
         )
     }
 
@@ -1648,3 +1762,31 @@ private fun StockAdjustmentDialog(
         }
     }
 }
+
+@Composable
+private fun DetailInfoRow(
+    label: String,
+    value: String,
+    highlightError: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.42f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (highlightError) FontWeight.Bold else FontWeight.Medium,
+            color = if (highlightError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.58f)
+        )
+    }
+}
+

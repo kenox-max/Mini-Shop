@@ -165,7 +165,9 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupportTicketEntity
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.Dispatchers
+import com.example.ui.components.BusinessSwitchNotice
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -246,6 +248,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     val activeBranchKey: StateFlow<String> = _activeBranchKey.asStateFlow()
     val businesses: StateFlow<List<BusinessEntity>> = organizationRepository.activeBusinesses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _businessSwitchNotice = MutableStateFlow<BusinessSwitchNotice?>(null)
+    val businessSwitchNotice: StateFlow<BusinessSwitchNotice?> = _businessSwitchNotice.asStateFlow()
+    private var switchNoticeJob: Job? = null
+    private val _pendingNewBusinessScope = MutableStateFlow<BillingScope?>(null)
+    val pendingNewBusinessScope: StateFlow<BillingScope?> = _pendingNewBusinessScope.asStateFlow()
     private val _branchInventory = MutableStateFlow<List<BranchInventoryEntity>>(emptyList())
     val branchInventory: StateFlow<List<BranchInventoryEntity>> = _branchInventory.asStateFlow()
     private val _stockTransfers = MutableStateFlow<List<StockTransferEntity>>(emptyList())
@@ -4214,8 +4221,19 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         _shopSettings.value = updatedSettings
         refreshOrganizationSummary(businessId)
         refreshReports()
-        val bizName = businesses.value.firstOrNull { it.businessId == businessId }?.name ?: "business"
-        _statusMessage.value = "Switched to $bizName."
+        val biz = businesses.value.firstOrNull { it.businessId == businessId }
+        val bizName = biz?.name ?: "business"
+        val bizType = biz?.shopType?.ifBlank { "Workspace" } ?: "Workspace"
+        switchNoticeJob?.cancel()
+        _businessSwitchNotice.value = BusinessSwitchNotice(
+            businessId = businessId,
+            name = bizName,
+            shopType = bizType
+        )
+        switchNoticeJob = viewModelScope.launch {
+            delay(2800L)
+            _businessSwitchNotice.value = null
+        }
     }
 
     fun switchActiveBranch(branchKey: String) {
@@ -4276,15 +4294,99 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun createBusiness(name: String, shopType: String, currency: String) {
+    fun availablePaidBusinessScopes(): List<BillingScope> {
+        val existingKeys = businesses.value.mapIndexed { idx, biz ->
+            BillingScope.makeKey(biz.businessId, "", idx == 0 || biz.isDefault)
+        }.toSet()
+        return _scopedSubscriptions.value.entries
+            .filter { (key, sub) ->
+                key.startsWith("biz_") &&
+                    !key.contains("__br_") &&
+                    key !in existingKeys &&
+                    sub.isActiveNow()
+            }
+            .map { (key, sub) ->
+                BillingScope(
+                    scopeKey = key,
+                    businessId = key.removePrefix("biz_"),
+                    branchId = "",
+                    label = sub.scopeLabel.ifBlank { "Paid Business Account" },
+                    isPrimary = false
+                )
+            }
+    }
+
+    fun pendingNewBusinessPayments(): List<PaymentSubmissionRecord> {
+        val existingKeys = businesses.value.mapIndexed { idx, biz ->
+            BillingScope.makeKey(biz.businessId, "", idx == 0 || biz.isDefault)
+        }.toSet()
+        val activePaidKeys = _scopedSubscriptions.value.filterValues { it.isActiveNow() }.keys
+        return _paymentSubmissions.value.filter { sub ->
+            sub.status.equals("PENDING", ignoreCase = true) &&
+                sub.scopeKey.startsWith("biz_") &&
+                !sub.scopeKey.contains("__br_") &&
+                sub.scopeKey !in existingKeys &&
+                sub.scopeKey !in activePaidKeys
+        }
+    }
+
+    fun requestNewBusinessSubscription(desiredName: String = ""): BillingScope {
+        val newBizId = "slot_${UUID.randomUUID().toString().take(8)}"
+        val scopeKey = BillingScope.makeKey(newBizId, "", false)
+        val cleanLabel = desiredName.trim().ifBlank { "New Business #${businesses.value.size + 1}" }
+        val scope = BillingScope(
+            scopeKey = scopeKey,
+            businessId = newBizId,
+            branchId = "",
+            label = cleanLabel,
+            isPrimary = false
+        )
+        _pendingNewBusinessScope.value = scope
+        startSubscriptionListeners()
+        return scope
+    }
+
+    fun clearPendingNewBusinessScope() {
+        _pendingNewBusinessScope.value = null
+    }
+
+    fun createBusiness(
+        name: String,
+        shopType: String,
+        currency: String,
+        paidSlotScopeKey: String? = null,
+        onRequireSubscription: () -> Unit = {}
+    ) {
         viewModelScope.launch {
+            val isAdditional = businesses.value.isNotEmpty()
+            val paidSlot = if (isAdditional) {
+                val slots = availablePaidBusinessScopes()
+                slots.firstOrNull { it.scopeKey == paidSlotScopeKey } ?: slots.firstOrNull()
+            } else {
+                null
+            }
+            if (isAdditional && paidSlot == null) {
+                _statusMessage.value = "Subscription & admin approval required before adding another business account."
+                requestNewBusinessSubscription(name)
+                onRequireSubscription()
+                return@launch
+            }
             val ownerUid = _firebaseUser.value?.uid.orEmpty()
             withContext(Dispatchers.IO) {
-                organizationRepository.createBusiness(name, shopType, currency, ownerUid, currentActorRoleName())
+                organizationRepository.createBusiness(
+                    name = name,
+                    shopType = shopType,
+                    currency = currency,
+                    ownerUid = ownerUid,
+                    actorRole = currentActorRoleName(),
+                    forcedBusinessId = paidSlot?.businessId
+                )
             }.onSuccess { created ->
-                _activeBusinessId.value = created.businessId
-                refreshOrganizationSummary(created.businessId)
-                _statusMessage.value = "Created business '${created.name}'."
+                if (_pendingNewBusinessScope.value?.scopeKey == paidSlot?.scopeKey) {
+                    _pendingNewBusinessScope.value = null
+                }
+                switchActiveBusiness(created.businessId)
+                _statusMessage.value = "Created & switched to '${created.name}'."
             }.onFailure {
                 _statusMessage.value = it.message ?: "Unable to create business."
             }
@@ -4549,6 +4651,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     isPrimary = isPrimary
                 )
             }
+        }
+        val pendingScope = _pendingNewBusinessScope.value
+        if (pendingScope != null && scopes.none { it.scopeKey == pendingScope.scopeKey }) {
+            scopes += pendingScope
         }
         return scopes
     }

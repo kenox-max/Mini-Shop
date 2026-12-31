@@ -18,13 +18,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -63,6 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.i18n.MeasurementUnitsCatalog
+import com.example.core.subscription.BillingScope
+import com.example.core.subscription.PaymentSubmissionRecord
+import com.example.core.subscription.UserSubscription
 import com.example.data.local.BranchEntity
 import com.example.data.local.BranchInventoryEntity
 import com.example.data.local.BusinessEntity
@@ -74,6 +80,8 @@ import com.example.data.local.StockTransferEntity
 import com.example.data.local.StockTransferItemEntity
 import com.example.data.local.TransferDraftLine
 import com.example.data.local.TransferStatus
+import com.example.ui.components.BusinessAvatar
+import com.example.ui.components.businessAccentColor
 import java.util.Locale
 
 private enum class OrgHubTab(val title: String) {
@@ -103,7 +111,12 @@ fun OrganizationHubScreen(
     allowMultiBusiness: Boolean = true,
     allowMultiBranch: Boolean = true,
     shopTypes: List<ShopTypeEntity> = emptyList(),
-    onCreateBusiness: (name: String, shopType: String, currency: String) -> Unit,
+    scopedSubscriptions: Map<String, UserSubscription> = emptyMap(),
+    availablePaidSlots: List<BillingScope> = emptyList(),
+    pendingBusinessPayments: List<PaymentSubmissionRecord> = emptyList(),
+    onRequireSubscriptionForNewBusiness: (desiredName: String) -> Unit = {},
+    onOpenSubscription: () -> Unit = {},
+    onCreateBusiness: (name: String, shopType: String, currency: String, paidSlotScopeKey: String?) -> Unit,
     onSwitchBusiness: (String) -> Unit,
     onSwitchBranch: (String) -> Unit = {},
     onSetBranchStock: (branchKey: String, product: ProductEntity, qtyMilli: Long) -> Unit,
@@ -138,6 +151,8 @@ fun OrganizationHubScreen(
     }
 
     var showNewBusinessDialog by remember { mutableStateOf(false) }
+    var showSubscriptionGateDialog by remember { mutableStateOf(false) }
+    var selectedPaidSlotKey by remember { mutableStateOf<String?>(null) }
     var showBranchStockDialog by remember { mutableStateOf(false) }
     var showNewTransferDialog by remember { mutableStateOf(false) }
     var receiveTarget by remember { mutableStateOf<StockTransferEntity?>(null) }
@@ -156,12 +171,23 @@ fun OrganizationHubScreen(
         },
         floatingActionButton = {
             when (activeTab) {
-                OrgHubTab.BUSINESSES -> if (allowMultiBusiness) {
+                OrgHubTab.BUSINESSES -> if (allowMultiBusiness && isOwner) {
+                    val hasSlot = businesses.isEmpty() || availablePaidSlots.isNotEmpty()
                     FloatingActionButton(
-                        onClick = { showNewBusinessDialog = true },
+                        onClick = {
+                            if (hasSlot) {
+                                selectedPaidSlotKey = availablePaidSlots.firstOrNull()?.scopeKey
+                                showNewBusinessDialog = true
+                            } else {
+                                showSubscriptionGateDialog = true
+                            }
+                        },
                         modifier = Modifier.testTag("org_new_business_fab")
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add business")
+                        Icon(
+                            if (hasSlot) Icons.Default.Add else Icons.Default.Lock,
+                            contentDescription = "Add business account"
+                        )
                     }
                 }
                 OrgHubTab.BRANCHES -> if (allowMultiBranch && branches.isNotEmpty() && products.isNotEmpty()) {
@@ -254,13 +280,126 @@ fun OrganizationHubScreen(
 
                 when (activeTab) {
                     OrgHubTab.BUSINESSES -> {
+                        if (isOwner && availablePaidSlots.isNotEmpty()) {
+                            items(availablePaidSlots, key = { "slot_${it.scopeKey}" }) { slot ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().testTag("org_paid_slot_${slot.scopeKey}"),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Paid Slot Ready!",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                            Text(
+                                                text = "Approved for \"${slot.label}\". Create your new independent business account.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Button(
+                                            onClick = {
+                                                selectedPaidSlotKey = slot.scopeKey
+                                                showNewBusinessDialog = true
+                                            },
+                                            modifier = Modifier.testTag("org_create_from_slot_btn")
+                                        ) {
+                                            Text("Create")
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (isOwner && pendingBusinessPayments.isNotEmpty()) {
+                            item(key = "pending_biz_payments_card") {
+                                val firstPending = pendingBusinessPayments.first()
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().testTag("org_pending_payment_card"),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.HourglassTop, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            Column {
+                                                Text(
+                                                    text = "Approval Pending",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "Payment submitted for ${firstPending.scopeLabel.ifBlank { "new business" }}. Once admin approves, you can create it here.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                )
+                                            }
+                                        }
+                                        TextButton(onClick = onOpenSubscription) {
+                                            Text("View")
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (isOwner && businesses.isNotEmpty()) {
+                            item(key = "add_business_subscription_info") {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = "Extra business accounts require a paid, admin-approved subscription first.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { showSubscriptionGateDialog = true },
+                                            modifier = Modifier.testTag("org_pay_for_new_business_btn")
+                                        ) {
+                                            Text("Add")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         items(businesses, key = { it.businessId }) { biz ->
                             val isSelected = biz.businessId == activeBusinessId
+                            val bizIndex = businesses.indexOf(biz)
+                            val isPrimary = bizIndex == 0 || biz.isDefault
+                            val scopeKey = BillingScope.makeKey(biz.businessId, "", isPrimary)
+                            val isPaid = isPrimary || scopedSubscriptions[scopeKey]?.isActiveNow() == true
+                            val accent = businessAccentColor(biz.businessId, MaterialTheme.colorScheme.primary)
                             Card(
                                 modifier = Modifier.fillMaxWidth().testTag("org_biz_${biz.businessId}"),
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
-                                )
+                                    containerColor = if (isSelected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = if (isSelected) BorderStroke(1.5.dp, accent.copy(alpha = 0.65f)) else null
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -268,22 +407,30 @@ fun OrganizationHubScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Default.Business, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        BusinessAvatar(
+                                            businessId = biz.businessId,
+                                            name = biz.name,
+                                            size = 44.dp,
+                                            isActive = isSelected,
+                                            showActiveBadge = true
+                                        )
                                         Column {
-                                            Text(biz.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(biz.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                             Text(
-                                                "${biz.shopType} • ${biz.currency}" + if (biz.isDefault) " • Default" else "",
+                                                "${biz.shopType} • ${biz.currency}" +
+                                                    (if (isSelected) " • Active" else "") +
+                                                    (if (!isPaid) " • Unpaid" else ""),
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (!isPaid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
                                     if (isSelected) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = accent)
                                     } else {
                                         OutlinedButton(onClick = { onSwitchBusiness(biz.businessId) }) {
                                             Text("Switch")
@@ -495,11 +642,51 @@ fun OrganizationHubScreen(
         }
     }
 
+    if (showSubscriptionGateDialog && allowMultiBusiness) {
+        var desiredName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSubscriptionGateDialog = false },
+            icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Subscription Required") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "To create another independent business account, subscribe for that account first. Once the admin approves your payment, you can create and switch into it immediately.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = desiredName,
+                        onValueChange = { desiredName = it },
+                        label = { Text("New business name (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("org_gate_business_name_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSubscriptionGateDialog = false
+                        onRequireSubscriptionForNewBusiness(desiredName.trim())
+                    },
+                    modifier = Modifier.testTag("org_go_to_subscription_btn")
+                ) { Text("Go to Subscription") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSubscriptionGateDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showNewBusinessDialog && allowMultiBusiness) {
         val availableTypes = remember(shopTypes) {
             if (shopTypes.isNotEmpty()) shopTypes.map { it.name } else MeasurementUnitsCatalog.defaultShopTypes
         }
-        var name by remember { mutableStateOf("") }
+        val activeSlot = availablePaidSlots.firstOrNull { it.scopeKey == selectedPaidSlotKey } ?: availablePaidSlots.firstOrNull()
+        var name by remember(activeSlot?.scopeKey) {
+            val suggested = activeSlot?.label?.takeIf { !it.startsWith("New Business #") && it != "Paid Business Account" }.orEmpty()
+            mutableStateOf(suggested)
+        }
         var shopType by remember(availableTypes) { mutableStateOf(availableTypes.firstOrNull() ?: "General Store") }
         var curr by remember { mutableStateOf(currency.ifBlank { "ETB" }) }
         AlertDialog(
@@ -510,6 +697,13 @@ fun OrganizationHubScreen(
                     modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (activeSlot != null) {
+                        Text(
+                            text = "Using approved paid slot: ${activeSlot.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Business name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("Business type", style = MaterialTheme.typography.labelLarge)
                     FlowRow(
@@ -530,7 +724,7 @@ fun OrganizationHubScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onCreateBusiness(name, shopType, curr)
+                        onCreateBusiness(name, shopType, curr, activeSlot?.scopeKey)
                         showNewBusinessDialog = false
                     },
                     enabled = name.trim().length >= 2

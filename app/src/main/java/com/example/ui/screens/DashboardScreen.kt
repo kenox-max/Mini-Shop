@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.People
@@ -95,13 +97,16 @@ import com.example.data.local.BusinessEntity
 import com.example.data.local.ModuleDashboardCounters
 import com.example.data.local.ReportSnapshot
 import com.example.data.local.SaleEntity
+import com.example.ui.components.BusinessAvatar
 import com.example.ui.components.DashboardAppUpdateBanner
 import com.example.ui.components.DashboardDriveBackupBanner
 import com.example.ui.components.DashboardModuleWidgetsSection
 import com.example.ui.components.KpiCard
 import com.example.ui.components.LanguageSelectorPill
 import com.example.ui.components.RoleStatusChip
+import com.example.ui.components.TelegramAccountSwitcherSheet
 import com.example.ui.components.ThemeToggleButton
+import com.example.ui.components.businessAccentColor
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.JetBrainsMono
 import java.text.SimpleDateFormat
@@ -140,6 +145,9 @@ fun DashboardScreen(
     activeBranchKey: String = "",
     pendingBorrowCount: Int = 0,
     unpaidScopeLabel: String? = null,
+    scopedSubscriptions: Map<String, UserSubscription> = emptyMap(),
+    availablePaidSlotsCount: Int = 0,
+    onAddBusinessRequest: () -> Unit = {},
     onSwitchBusiness: (String) -> Unit = {},
     onSwitchBranch: (String) -> Unit = {}
 ) {
@@ -166,30 +174,77 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
+            val isMultiBizHeader = businesses.size > 1 && (settings.hasMultipleBusinesses || businesses.size > 1)
+            val activeBiz = businesses.firstOrNull { it.businessId == activeBusinessId } ?: businesses.firstOrNull()
+            val headerTitle = if (isMultiBizHeader && activeBiz != null) activeBiz.name else settings.shopName
+            val headerSubtitle = if (isMultiBizHeader && activeBiz != null) {
+                listOf(activeBiz.shopType, activeBiz.currency).joinToString(" • ")
+            } else {
+                listOf(profile.displayName.resolve(currentLanguage), settings.currency).joinToString(" • ")
+            }
+            var showTelegramSwitcher by remember { mutableStateOf(false) }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.fen_shop_icon_1796753084439),
-                        contentDescription = strings.appName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = settings.shopName,
-                            style = MaterialTheme.typography.headlineMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (isMultiBizHeader && activeBiz != null) {
+                        BusinessAvatar(
+                            businessId = activeBiz.businessId,
+                            name = activeBiz.name,
+                            size = 44.dp,
+                            isActive = true,
+                            showActiveBadge = true,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable { showTelegramSwitcher = true }
+                                .testTag("dashboard_business_avatar")
                         )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.fen_shop_icon_1796753084439),
+                            contentDescription = strings.appName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (isMultiBizHeader) {
+                                    Modifier.clickable { showTelegramSwitcher = true }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = headerTitle,
+                                style = MaterialTheme.typography.headlineMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isMultiBizHeader) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Switch business",
+                                    tint = businessAccentColor(activeBiz?.businessId.orEmpty(), MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         Text(
-                            text = listOf(profile.displayName.resolve(currentLanguage), settings.currency).joinToString(" • "),
+                            text = headerSubtitle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -243,10 +298,9 @@ fun DashboardScreen(
                 val showBizSwitcher = (settings.hasMultipleBusinesses || businesses.size > 1) && businesses.size > 1
                 val showBranchSwitcher = (settings.hasMultipleBranches || branches.size > 1) && branches.size > 1
                 if (showBizSwitcher || showBranchSwitcher || pendingBorrowCount > 0) {
-                    var bizMenuOpen by remember { mutableStateOf(false) }
                     var branchMenuOpen by remember { mutableStateOf(false) }
-                    val activeBizName = businesses.firstOrNull { it.businessId == activeBusinessId }?.name
-                        ?: businesses.firstOrNull()?.name ?: settings.shopName
+                    val activeBizName = activeBiz?.name ?: settings.shopName
+                    val activeBizColor = businessAccentColor(activeBiz?.businessId.orEmpty(), MaterialTheme.colorScheme.primary)
                     val activeBranchName = branches.firstOrNull { it.branchKey == activeBranchKey }?.name
                         ?: branches.firstOrNull()?.name ?: "Main Branch"
                     Row(
@@ -257,23 +311,39 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (showBizSwitcher) {
-                            Box {
-                                AssistChip(
-                                    onClick = { bizMenuOpen = true },
-                                    leadingIcon = { Icon(Icons.Default.Business, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text(activeBizName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    modifier = Modifier.testTag("dashboard_switch_business_chip")
-                                )
-                                DropdownMenu(expanded = bizMenuOpen, onDismissRequest = { bizMenuOpen = false }) {
-                                    businesses.forEach { biz ->
-                                        DropdownMenuItem(
-                                            text = { Text("${biz.name} (${biz.shopType})") },
-                                            onClick = {
-                                                bizMenuOpen = false
-                                                onSwitchBusiness(biz.businessId)
-                                            }
-                                        )
-                                    }
+                            Surface(
+                                onClick = { showTelegramSwitcher = true },
+                                shape = RoundedCornerShape(18.dp),
+                                color = activeBizColor.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, activeBizColor.copy(alpha = 0.4f)),
+                                modifier = Modifier.testTag("dashboard_switch_business_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    BusinessAvatar(
+                                        businessId = activeBiz?.businessId.orEmpty(),
+                                        name = activeBizName,
+                                        size = 24.dp,
+                                        isActive = false,
+                                        showActiveBadge = false
+                                    )
+                                    Text(
+                                        text = activeBizName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        Icons.Default.SwapHoriz,
+                                        contentDescription = "Switch business account",
+                                        tint = activeBizColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                             }
                         }
@@ -307,6 +377,24 @@ fun DashboardScreen(
                             )
                         }
                     }
+                }
+                if (showTelegramSwitcher) {
+                    TelegramAccountSwitcherSheet(
+                        businesses = businesses,
+                        activeBusinessId = activeBusinessId,
+                        scopedSubscriptions = scopedSubscriptions,
+                        availablePaidSlotsCount = availablePaidSlotsCount,
+                        onSwitchBusiness = onSwitchBusiness,
+                        onAddBusiness = {
+                            if (availablePaidSlotsCount > 0) {
+                                onNavigate(AppRoute.OrganizationHub)
+                            } else {
+                                onAddBusinessRequest()
+                            }
+                        },
+                        onManageBusinesses = { onNavigate(AppRoute.OrganizationHub) },
+                        onDismiss = { showTelegramSwitcher = false }
+                    )
                 }
             }
         }

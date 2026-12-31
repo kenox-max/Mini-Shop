@@ -52,7 +52,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.example.ui.components.BusinessSwitchBanner
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -682,6 +685,12 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         activeBranchKey = dashActiveBranch,
                                         pendingBorrowCount = dashPendingBorrows,
                                         unpaidScopeLabel = dashUnpaidScope,
+                                        scopedSubscriptions = dashScopedSubs,
+                                        availablePaidSlotsCount = remember(dashScopedSubs, dashBusinesses) { vm.availablePaidBusinessScopes().size },
+                                        onAddBusinessRequest = {
+                                            vm.requestNewBusinessSubscription("")
+                                            navController.navigate(AppRoute.Subscription) { launchSingleTop = true }
+                                        },
                                         onSwitchBusiness = vm::switchActiveBusiness,
                                         onSwitchBranch = vm::switchActiveBranch
                                     )
@@ -957,6 +966,10 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val allowMultiBusiness = shopSettings.hasMultipleBusinesses || businesses.size > 1
                                     val allowMultiBranch = shopSettings.hasMultipleBranches || branches.size > 1
                                     val activeBranchKey by vm.activeBranchKey.collectAsStateWithLifecycle()
+                                    val orgScopedSubs by vm.scopedSubscriptions.collectAsStateWithLifecycle()
+                                    val orgPaymentSubs by vm.paymentSubmissions.collectAsStateWithLifecycle()
+                                    val availablePaidSlots = remember(orgScopedSubs, businesses) { vm.availablePaidBusinessScopes() }
+                                    val pendingBizPayments = remember(orgPaymentSubs, orgScopedSubs, businesses) { vm.pendingNewBusinessPayments() }
                                     OrganizationHubScreen(
                                         currency = shopSettings.currency,
                                         activeBusinessId = activeBid,
@@ -973,7 +986,27 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         allowMultiBusiness = allowMultiBusiness,
                                         allowMultiBranch = allowMultiBranch,
                                         shopTypes = shopTypes,
-                                        onCreateBusiness = vm::createBusiness,
+                                        scopedSubscriptions = orgScopedSubs,
+                                        availablePaidSlots = availablePaidSlots,
+                                        pendingBusinessPayments = pendingBizPayments,
+                                        onRequireSubscriptionForNewBusiness = { desiredName ->
+                                            vm.requestNewBusinessSubscription(desiredName)
+                                            navController.navigate(AppRoute.Subscription) { launchSingleTop = true }
+                                        },
+                                        onOpenSubscription = {
+                                            navController.navigate(AppRoute.Subscription) { launchSingleTop = true }
+                                        },
+                                        onCreateBusiness = { name, type, curr, paidSlotKey ->
+                                            vm.createBusiness(
+                                                name = name,
+                                                shopType = type,
+                                                currency = curr,
+                                                paidSlotScopeKey = paidSlotKey,
+                                                onRequireSubscription = {
+                                                    navController.navigate(AppRoute.Subscription) { launchSingleTop = true }
+                                                }
+                                            )
+                                        },
                                         onSwitchBusiness = vm::switchActiveBusiness,
                                         onSwitchBranch = vm::switchActiveBranch,
                                         onSetBranchStock = vm::setBranchStock,
@@ -999,8 +1032,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val notifications by vm.subscriptionNotifications.collectAsStateWithLifecycle()
                                     val loadError by vm.subscriptionLoadError.collectAsStateWithLifecycle()
                                     val isSubmitting by vm.isSubmittingSubscription.collectAsStateWithLifecycle()
-                                    val billingScopes = remember(subBusinesses, subBranches, shopSettings.shopName) { vm.billingScopes() }
-                                    val activeScopeKey = remember(billingScopes, subBusinesses, subBranches) { vm.activeBillingScope().scopeKey }
+                                    val pendingNewBizScope by vm.pendingNewBusinessScope.collectAsStateWithLifecycle()
+                                    val billingScopes = remember(subBusinesses, subBranches, shopSettings.shopName, pendingNewBizScope) { vm.billingScopes() }
+                                    val activeScopeKey = remember(billingScopes, subBusinesses, subBranches, pendingNewBizScope) {
+                                        pendingNewBizScope?.scopeKey ?: vm.activeBillingScope().scopeKey
+                                    }
                                     LaunchedEffect(firebaseUser?.uid, isCloudEmployee) {
                                         if (!isCloudEmployee) vm.startSubscriptionListeners()
                                     }
@@ -1320,6 +1356,15 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         onDismiss = { showCalculatorDialog = false }
                     )
                 }
+
+                val businessSwitchNotice by vm.businessSwitchNotice.collectAsStateWithLifecycle()
+                BusinessSwitchBanner(
+                    notice = businessSwitchNotice,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 10.dp)
+                )
 
                 lastReceipt?.let { receipt ->
                     val allProductsForReceipt by vm.allProducts.collectAsStateWithLifecycle()

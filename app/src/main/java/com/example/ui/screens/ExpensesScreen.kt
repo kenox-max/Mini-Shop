@@ -146,6 +146,8 @@ fun ExpensesScreen(
         )
         val methods = listOf("CASH" to strings.methodCash, "TELEBIRR" to strings.methodTelebirr, "BANK_TRANSFER" to strings.methodBank)
         var category by remember { mutableStateOf(presets.first().first) }
+        var isCustomCategory by remember { mutableStateOf(false) }
+        var customCategoryText by remember { mutableStateOf("") }
         var method by remember { mutableStateOf("CASH") }
         var description by remember { mutableStateOf("") }
         var notes by remember { mutableStateOf("") }
@@ -156,6 +158,8 @@ fun ExpensesScreen(
         val dateFmt = remember(incurredAt) {
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(incurredAt))
         }
+        val finalCategory = if (isCustomCategory) customCategoryText.trim() else category
+        val canSave = (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && finalCategory.isNotBlank()
 
         Dialog(onDismissRequest = { showAdd = false }) {
             Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
@@ -164,11 +168,32 @@ fun ExpensesScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(presets) { (code, label) ->
                             FilterChip(
-                                selected = category == code,
-                                onClick = { category = code },
+                                selected = !isCustomCategory && category == code,
+                                onClick = {
+                                    isCustomCategory = false
+                                    category = code
+                                },
                                 label = { Text(label) }
                             )
                         }
+                        item(key = "custom_expense_category_chip") {
+                            FilterChip(
+                                selected = isCustomCategory,
+                                onClick = { isCustomCategory = true },
+                                label = { Text("Custom") },
+                                modifier = Modifier.testTag("expense_custom_category_chip")
+                            )
+                        }
+                    }
+                    if (isCustomCategory) {
+                        OutlinedTextField(
+                            value = customCategoryText,
+                            onValueChange = { customCategoryText = it },
+                            label = { Text("Custom expense type") },
+                            placeholder = { Text("e.g., Internet, Packaging, Security") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("expense_custom_category_input")
+                        )
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(methods) { (code, label) ->
@@ -215,12 +240,12 @@ fun ExpensesScreen(
                         Button(
                             onClick = {
                                 val cents = ((amountText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
-                                if (cents > 0) {
-                                    onAddExpense(category, description, cents, method, incurredAt, notes)
+                                if (cents > 0 && finalCategory.isNotBlank()) {
+                                    onAddExpense(finalCategory, description, cents, method, incurredAt, notes)
                                     showAdd = false
                                 }
                             },
-                            enabled = (amountText.toDoubleOrNull() ?: 0.0) > 0.0,
+                            enabled = canSave,
                             modifier = Modifier.testTag("save_expense_button")
                         ) { Text(strings.save) }
                     }
