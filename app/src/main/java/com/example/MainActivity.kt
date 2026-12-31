@@ -121,13 +121,10 @@ import com.example.ui.screens.SuppliersPurchasesScreen
 import com.example.ui.screens.SupportScreen
 import com.example.ui.screens.SyncStatusScreen
 import com.example.ui.screens.OrganizationHubScreen
-import com.example.ui.screens.OperationsHubScreen
 import com.example.ui.screens.SubscriptionScreen
 import com.example.ui.screens.modules.BusinessModulesSettingsScreen
 import com.example.ui.screens.modules.ElectronicsHubScreen
-import com.example.ui.screens.modules.PharmacyHubScreen
 import com.example.ui.screens.modules.RestaurantHubScreen
-import com.example.ui.screens.modules.ShiftsPromosHubScreen
 import com.example.ui.screens.modules.VariantsHubScreen
 import com.example.ui.theme.MiniShopTheme
 
@@ -496,18 +493,15 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         dest.hasRoute<AppRoute.DeveloperSupport>() -> AppRoute.DeveloperSupport
                         dest.hasRoute<AppRoute.ContactUs>() -> AppRoute.ContactUs
                         dest.hasRoute<AppRoute.AdminConsole>() -> AppRoute.AdminConsole
-                        dest.hasRoute<AppRoute.PharmacyHub>() -> AppRoute.PharmacyHub
                         dest.hasRoute<AppRoute.ElectronicsHub>() -> AppRoute.ElectronicsHub
                         dest.hasRoute<AppRoute.VariantsHub>() -> AppRoute.VariantsHub
                         dest.hasRoute<AppRoute.RestaurantHub>() -> AppRoute.RestaurantHub
-                        dest.hasRoute<AppRoute.ShiftsPromosHub>() -> AppRoute.ShiftsPromosHub
                         dest.hasRoute<AppRoute.BusinessModulesSettings>() -> AppRoute.BusinessModulesSettings
                         dest.hasRoute<AppRoute.EmployeesRoles>() -> AppRoute.EmployeesRoles
                         dest.hasRoute<AppRoute.BiometricSettings>() -> AppRoute.BiometricSettings
                         dest.hasRoute<AppRoute.SyncStatus>() -> AppRoute.SyncStatus
                         dest.hasRoute<AppRoute.OrganizationHub>() -> AppRoute.OrganizationHub
                         dest.hasRoute<AppRoute.Subscription>() -> AppRoute.Subscription
-                        dest.hasRoute<AppRoute.OperationsHub>() -> AppRoute.OperationsHub
                         else -> AppRoute.Dashboard
                     }
                 }
@@ -1117,35 +1111,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     )
                                 }
 
-                                composable<AppRoute.OperationsHub> {
-                                    val products by vm.allProducts.collectAsStateWithLifecycle()
-                                    val counts by vm.stockCounts.collectAsStateWithLifecycle()
-                                    val writeOffs by vm.stockWriteOffs.collectAsStateWithLifecycle()
-                                    val returns by vm.purchaseReturns.collectAsStateWithLifecycle()
-                                    val movements by vm.cashDrawerMovements.collectAsStateWithLifecycle()
-                                    val totals by vm.cashDrawerTotals.collectAsStateWithLifecycle()
-                                    val recurring by vm.recurringExpenses.collectAsStateWithLifecycle()
-                                    LaunchedEffect(Unit) { vm.refreshCashDrawerTotals() }
-                                    OperationsHubScreen(
-                                        currency = shopSettings.currency,
-                                        products = products,
-                                        stockCounts = counts,
-                                        writeOffs = writeOffs,
-                                        purchaseReturns = returns,
-                                        cashDrawerMovements = movements,
-                                        cashDrawerTotals = totals,
-                                        recurringExpenses = recurring,
-                                        onCreateStockCount = vm::recordStockCount,
-                                        onCreateWriteOff = vm::recordStockWriteOff,
-                                        onCreatePurchaseReturn = vm::recordPurchaseReturn,
-                                        onRecordCashMovement = vm::recordCashDrawerMovement,
-                                        onCreateRecurringExpense = vm::createRecurringExpense,
-                                        onToggleRecurringExpense = vm::toggleRecurringExpense,
-                                        onRunDueRecurring = vm::runDueRecurringExpenses,
-                                        onBack = { navController.popBackStack() }
-                                    )
-                                }
-
                                 composable<AppRoute.BiometricSettings> {
                                     LaunchedEffect(firebaseUser?.uid) {
                                         vm.refreshBiometricState(offerEnrollmentAfterLogin = false)
@@ -1221,29 +1186,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     )
                                 }
 
-                                composable<AppRoute.PharmacyHub> {
-                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
-                                    val batches by vm.batches.collectAsStateWithLifecycle()
-                                    val prescriptions by vm.prescriptions.collectAsStateWithLifecycle()
-                                    val patients by vm.patients.collectAsStateWithLifecycle()
-                                    PharmacyHubScreen(
-                                        language = language,
-                                        currentRole = currentRole,
-                                        products = allProducts,
-                                        batches = batches,
-                                        prescriptions = prescriptions,
-                                        patients = patients,
-                                        regulatoryNotes = shopSettings.regulatoryNotes,
-                                        onSaveBatch = vm::saveBatch,
-                                        onDeleteBatch = vm::deleteBatch,
-                                        onSavePatient = vm::savePatient,
-                                        onDeletePatient = vm::deletePatient,
-                                        onSavePrescription = vm::savePrescription,
-                                        onTransitionRx = vm::transitionPrescriptionStatus,
-                                        onBack = { navController.popBackStack() }
-                                    )
-                                }
-
                                 composable<AppRoute.ElectronicsHub> {
                                     val allProducts by vm.allProducts.collectAsStateWithLifecycle()
                                     val serialUnits by vm.serialUnits.collectAsStateWithLifecycle()
@@ -1301,22 +1243,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onConsumeRecipe = vm::consumeIngredientsForDish,
                                         onRecordWaste = vm::recordFoodWaste,
                                         onDeleteWaste = vm::deleteFoodWaste,
-                                        onBack = { navController.popBackStack() }
-                                    )
-                                }
-
-                                composable<AppRoute.ShiftsPromosHub> {
-                                    val shifts by vm.shifts.collectAsStateWithLifecycle()
-                                    val promotions by vm.promotions.collectAsStateWithLifecycle()
-                                    ShiftsPromosHubScreen(
-                                        language = language,
-                                        currency = shopSettings.currency,
-                                        defaultTerminalLabel = shopSettings.activeTerminalLabel,
-                                        shifts = shifts,
-                                        promotions = promotions,
-                                        onSaveShift = vm::saveShift,
-                                        onSavePromotion = vm::savePromotion,
-                                        onDeletePromotion = vm::deletePromotion,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }

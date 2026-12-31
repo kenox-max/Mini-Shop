@@ -775,11 +775,9 @@ fun DashboardScreen(
                 counters = moduleCounters,
                 currency = cur,
                 language = currentLanguage,
-                onOpenPharmacy = { onNavigate(AppRoute.PharmacyHub) },
                 onOpenElectronics = { onNavigate(AppRoute.ElectronicsHub) },
                 onOpenVariants = { onNavigate(AppRoute.VariantsHub) },
                 onOpenRestaurant = { onNavigate(AppRoute.RestaurantHub) },
-                onOpenShiftsPromos = { onNavigate(AppRoute.ShiftsPromosHub) },
                 onOpenInventory = { onNavigate(AppRoute.Inventory) },
                 onOpenModulesSettings = { onNavigate(AppRoute.BusinessModulesSettings) }
             )

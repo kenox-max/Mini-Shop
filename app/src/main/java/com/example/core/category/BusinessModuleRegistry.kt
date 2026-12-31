@@ -52,11 +52,9 @@ enum class DashboardWidgetId {
     LOW_STOCK_KPI,
     RECEIVABLES_KPI,
     EXPIRY_ALERT_BANNER,
-    PHARMACY_OPERATIONS_CARD,
     ELECTRONICS_OPERATIONS_CARD,
     VARIANTS_OVERVIEW_CARD,
     RESTAURANT_OPERATIONS_CARD,
-    SHIFTS_PROMOS_CARD,
     HARDWARE_PROJECTS_CARD,
     BOOKSHOP_CATALOG_CARD,
     OTHER_PROFILE_CARD
@@ -191,26 +189,6 @@ object BusinessModuleRegistry {
 
         // Industry-specific & optional modules
         BusinessModuleSpec(
-            id = BusinessModuleId.BATCH_FEFO,
-            group = ModuleGroup.CATEGORY_SPECIFIC,
-            title = LocalizedLabel("Batches & FEFO", "ባች እና FEFO", "Baachii fi FEFO"),
-            description = LocalizedLabel(
-                "Batch/lot tracking, manufacturing/expiry dates, FEFO rotation, and recalls.",
-                "ባች፣ የማምረቻ/ማብቂያ ቀን፣ FEFO ሽክርክሪት እና ሪኮል መከታተል።",
-                "Hordoffii baachii, guyyaa oomishaa/dhumaa, FEFO fi deebisuu."
-            )
-        ),
-        BusinessModuleSpec(
-            id = BusinessModuleId.PHARMACY_RX,
-            group = ModuleGroup.CATEGORY_SPECIFIC,
-            title = LocalizedLabel("Pharmacy & Rx", "ፋርማሲ እና ትዕዛዝ (Rx)", "Faarmaasii fi Rx"),
-            description = LocalizedLabel(
-                "Prescriptions, patient profiles with privacy lock, dispensing log, controlled ledger.",
-                "የዶክተር ትዕዛዝ፣ የታካሚ መረጃ፣ መድሃኒት መስጫ መዝገብ።",
-                "Ajaja hakiimaa, iccitii dhukkubsataa, galmee kenniinsa qorichaa."
-            )
-        ),
-        BusinessModuleSpec(
             id = BusinessModuleId.PRODUCT_VARIANTS,
             group = ModuleGroup.CATEGORY_SPECIFIC,
             title = LocalizedLabel("Variants & SKUs", "ዓይነቶች እና SKU", "Gosaalee fi SKU"),
@@ -261,26 +239,6 @@ object BusinessModuleRegistry {
             )
         ),
         BusinessModuleSpec(
-            id = BusinessModuleId.CASHIER_SHIFTS,
-            group = ModuleGroup.OPTIONAL,
-            title = LocalizedLabel("Shifts & Terminals", "ሺፍት እና ካሸር", "Shiftii fi Teerminaalii"),
-            description = LocalizedLabel(
-                "Multi-terminal cashier shifts, opening cash, and daily reconciliation.",
-                "የካሸር ሺፍት፣ መነሻ ገንዘብ እና የቀን ማስታረቂያ።",
-                "Shiftii kashiyaraa, maallaqa jalqabaa fi walqixxee guyyaa."
-            )
-        ),
-        BusinessModuleSpec(
-            id = BusinessModuleId.PROMOTIONS,
-            group = ModuleGroup.OPTIONAL,
-            title = LocalizedLabel("Promotions", "ቅናሽ እና ማስተዋወቂያ", "Beeksisa fi Hir'ina"),
-            description = LocalizedLabel(
-                "Active promotional discount rules and seasonal offers.",
-                "የቅናሽ ህጎች እና ወቅታዊ ቅናሾች።",
-                "Seera hir'ina gatii fi beeksisa waqtii."
-            )
-        ),
-        BusinessModuleSpec(
             id = BusinessModuleId.PROJECT_SALES,
             group = ModuleGroup.OPTIONAL,
             title = LocalizedLabel("Project Sales", "የፕሮጀክት ሽያጭ", "Gurgurtaa Piroojektii"),
@@ -310,6 +268,13 @@ object BusinessModuleRegistry {
     fun coreModuleIds(): Set<BusinessModuleId> =
         allModules.filter { it.group == ModuleGroup.UNIVERSAL_CORE }.map { it.id }.toSet()
 
+    private val removedModuleIds = setOf(
+        BusinessModuleId.BATCH_FEFO,
+        BusinessModuleId.PHARMACY_RX,
+        BusinessModuleId.CASHIER_SHIFTS,
+        BusinessModuleId.PROMOTIONS
+    )
+
     fun resolveEnabledModules(
         profile: BusinessCategoryProfile,
         enabledOverrides: Collection<String> = emptyList(),
@@ -321,8 +286,8 @@ object BusinessModuleRegistry {
         profile.defaultEnabledModules.mapNotNullTo(enabled) { BusinessModuleId.fromKey(it) }
         enabledOverrides.mapNotNullTo(enabled) { BusinessModuleId.fromKey(it) }
         val disabled = disabledOverrides.mapNotNull { BusinessModuleId.fromKey(it) }.toSet()
-        // Core modules cannot be disabled; pharmacy safety Rx module stays enabled for Pharmacy unless explicitly disabled by owner override
-        enabled.removeAll { it in disabled && it !in core }
+        // Core modules cannot be disabled; removed legacy modules stay disabled everywhere.
+        enabled.removeAll { (it in disabled && it !in core) || it in removedModuleIds }
         return enabled
     }
 
@@ -339,6 +304,7 @@ object BusinessModuleRegistry {
             .toSet()
         return allModules.filter { spec ->
             spec.group != ModuleGroup.UNIVERSAL_CORE &&
+                spec.id !in removedModuleIds &&
                 (profile.profileId == "other" || spec.id in allowed)
         }
     }

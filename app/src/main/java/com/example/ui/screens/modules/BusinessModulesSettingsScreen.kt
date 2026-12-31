@@ -58,7 +58,13 @@ fun BusinessModulesSettingsScreen(
     onBack: () -> Unit
 ) {
     val toggleableModules = remember(profile) {
-        BusinessModuleRegistry.toggleableModulesFor(profile).filter { it.id != BusinessModuleId.BATCH_FEFO }
+        val removed = setOf(
+            BusinessModuleId.BATCH_FEFO,
+            BusinessModuleId.PHARMACY_RX,
+            BusinessModuleId.CASHIER_SHIFTS,
+            BusinessModuleId.PROMOTIONS
+        )
+        BusinessModuleRegistry.toggleableModulesFor(profile).filter { it.id !in removed }
     }
     var serviceChargeText by remember(settings.serviceChargeBps) {
         val bps = if (settings.serviceChargeBps > 0) settings.serviceChargeBps else profile.rules.defaultServiceChargeBps
@@ -168,14 +174,6 @@ fun BusinessModulesSettingsScreen(
                                 onValueChange = { serviceChargeText = it },
                                 label = { Text(ModuleStrings.serviceChargeLabel(language)) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (BusinessModuleId.CASHIER_SHIFTS in enabledModules) {
-                            OutlinedTextField(
-                                value = terminalText,
-                                onValueChange = { terminalText = it },
-                                label = { Text(ModuleStrings.terminalLabel(language)) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

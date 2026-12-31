@@ -23,12 +23,9 @@ import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.ContactSupport
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Style
@@ -95,12 +92,10 @@ fun ManageHubScreen(
     val canViewStaff = session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)
     val canManageBusinessSettings = session.isOwner || session.has(AppPermission.SETTINGS_BUSINESS)
 
-    val showPharmacy = BusinessModuleId.BATCH_FEFO in enabledModules || BusinessModuleId.PHARMACY_RX in enabledModules
     val showElectronics = BusinessModuleId.SERIAL_WARRANTY in enabledModules || BusinessModuleId.REPAIR_SERVICE in enabledModules
     val showVariants = BusinessModuleId.PRODUCT_VARIANTS in enabledModules
     val showRestaurant = BusinessModuleId.RESTAURANT_TABLES_ORDERS in enabledModules || BusinessModuleId.RECIPES_WASTE in enabledModules
-    val showShiftsPromos = BusinessModuleId.CASHIER_SHIFTS in enabledModules || BusinessModuleId.PROMOTIONS in enabledModules
-    val hasIndustryModules = showPharmacy || showElectronics || showVariants || showRestaurant || showShiftsPromos
+    val hasIndustryModules = showElectronics || showVariants || showRestaurant
 
     LazyColumn(
         modifier = Modifier
@@ -121,17 +116,6 @@ fun ManageHubScreen(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
-            }
-            if (showPharmacy) {
-                item {
-                    ManageTile(
-                        title = ModuleStrings.pharmacyTitle(currentLanguage),
-                        icon = Icons.Default.Medication,
-                        locked = false,
-                        onClick = { onNavigate(AppRoute.PharmacyHub) },
-                        modifier = Modifier.testTag("manage_pharmacy_hub")
-                    )
-                }
             }
             if (showElectronics) {
                 item {
@@ -163,17 +147,6 @@ fun ManageHubScreen(
                         locked = false,
                         onClick = { onNavigate(AppRoute.RestaurantHub) },
                         modifier = Modifier.testTag("manage_restaurant_hub")
-                    )
-                }
-            }
-            if (showShiftsPromos) {
-                item {
-                    ManageTile(
-                        title = ModuleStrings.shiftsTitle(currentLanguage),
-                        icon = Icons.Default.PointOfSale,
-                        locked = false,
-                        onClick = { onNavigate(AppRoute.ShiftsPromosHub) },
-                        modifier = Modifier.testTag("manage_shifts_hub")
                     )
                 }
             }
@@ -237,17 +210,6 @@ fun ManageHubScreen(
                     locked = isCashier && !canViewReports,
                     onClick = { onNavigate(AppRoute.Reports) },
                     modifier = Modifier.testTag("manage_reports")
-                )
-            }
-        }
-        if (canManageBusinessSettings || !isCloudEmployee) {
-            item {
-                ManageTile(
-                    title = "Daily Operations",
-                    icon = Icons.Default.Inventory,
-                    locked = isCashier && !canManageBusinessSettings,
-                    onClick = { onNavigate(AppRoute.OperationsHub) },
-                    modifier = Modifier.testTag("manage_operations_hub")
                 )
             }
         }

@@ -46,8 +46,8 @@ class CategoryModulesTest {
         assertTrue(BusinessModuleId.INVENTORY in grocery)
 
         val pharmacy = BusinessModuleRegistry.resolveEnabledModules(CategoryProfileRegistry.resolve("Pharmacy"))
-        assertTrue(BusinessModuleId.PHARMACY_RX in pharmacy)
-        assertTrue(BusinessModuleId.BATCH_FEFO in pharmacy)
+        assertFalse(BusinessModuleId.PHARMACY_RX in pharmacy)
+        assertFalse(BusinessModuleId.BATCH_FEFO in pharmacy)
         assertFalse(BusinessModuleId.RESTAURANT_TABLES_ORDERS in pharmacy)
 
         val electronics = BusinessModuleRegistry.resolveEnabledModules(CategoryProfileRegistry.resolve("Electronics"))
@@ -61,8 +61,8 @@ class CategoryModulesTest {
         assertFalse(BusinessModuleId.PHARMACY_RX in restaurant)
 
         val supermarket = BusinessModuleRegistry.resolveEnabledModules(CategoryProfileRegistry.resolve("Supermarket"))
-        assertTrue(BusinessModuleId.CASHIER_SHIFTS in supermarket)
-        assertTrue(BusinessModuleId.PROMOTIONS in supermarket)
+        assertFalse(BusinessModuleId.CASHIER_SHIFTS in supermarket)
+        assertFalse(BusinessModuleId.PROMOTIONS in supermarket)
     }
 
     @Test

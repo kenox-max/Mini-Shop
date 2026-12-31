@@ -230,9 +230,9 @@ object CategoryProfileRegistry {
                 showInPos = true
             )
         ),
-        sampleHighlights = listOf("FEFO Batches", "Rx & Dispensing", "Blocks Expired Sales"),
-        defaultEnabledModules = listOf("batch_fefo", "pharmacy_rx"),
-        availableOptionalModules = listOf("cashier_shifts"),
+        sampleHighlights = listOf("Expiry Alerts", "Barcode & Stock Control", "Blocks Expired Sales"),
+        defaultEnabledModules = emptyList(),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
     )
 
@@ -304,8 +304,8 @@ object CategoryProfileRegistry {
             )
         ),
         sampleHighlights = listOf("Kg / Gram / Liter", "Flexible Weights", "Expiry Reminders"),
-        defaultEnabledModules = listOf("batch_fefo"),
-        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        defaultEnabledModules = emptyList(),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
     )
 
@@ -386,7 +386,7 @@ object CategoryProfileRegistry {
         ),
         sampleHighlights = listOf("Serial / IMEI Tracking", "Warranty Dates", "Repairs & Service"),
         defaultEnabledModules = listOf("serial_warranty", "repair_service", "product_variants"),
-        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("ELECTRONICS_OPERATIONS_CARD")
     )
 
@@ -483,7 +483,7 @@ object CategoryProfileRegistry {
         ),
         sampleHighlights = listOf("Size & Color Variants", "SKU & Barcode", "Seasonal Collections"),
         defaultEnabledModules = listOf("product_variants"),
-        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("VARIANTS_OVERVIEW_CARD")
     )
 
@@ -558,7 +558,7 @@ object CategoryProfileRegistry {
         ),
         sampleHighlights = listOf("Tables & Kitchen Board", "Recipes & Waste", "Dine-in & Takeaway"),
         defaultEnabledModules = listOf("restaurant_tables_orders", "recipes_waste"),
-        availableOptionalModules = listOf("cashier_shifts", "promotions"),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("RESTAURANT_OPERATIONS_CARD", "EXPIRY_ALERT_BANNER")
     )
 
@@ -630,8 +630,8 @@ object CategoryProfileRegistry {
             )
         ),
         sampleHighlights = listOf("Shade & Skin Type", "Batch & Expiry", "Variant Tracking"),
-        defaultEnabledModules = listOf("product_variants", "batch_fefo"),
-        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        defaultEnabledModules = listOf("product_variants"),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("VARIANTS_OVERVIEW_CARD", "EXPIRY_ALERT_BANNER")
     )
 
@@ -704,7 +704,7 @@ object CategoryProfileRegistry {
         ),
         sampleHighlights = listOf("Meter / Kg / Roll", "Bulk & Partial Sales", "Project Sales"),
         defaultEnabledModules = listOf("project_sales"),
-        availableOptionalModules = listOf("product_variants", "cashier_shifts"),
+        availableOptionalModules = listOf("product_variants"),
         dashboardWidgets = listOf("HARDWARE_PROJECTS_CARD")
     )
 
@@ -729,9 +729,9 @@ object CategoryProfileRegistry {
             posTitle = LocalizedLabel("Express Checkout", "ፈጣን ካሸር", "Gurgurtaa Saffisaa"),
             emptyCatalogTitle = LocalizedLabel("No supermarket items yet", "ምንም እቃ አልተመዘገበም", "Meeshaan hin galmoofne"),
             emptyCatalogSubtitle = LocalizedLabel(
-                "Register barcoded products by department with batch expiry and cashier shift reconciliation.",
-                "ባርኮድ ያላቸው እቃዎችን በክፍል፣ ባች እና ሺፍት ማስታረቂያ ያስተዳድሩ።",
-                "Meeshaalee baarkoodii qaban kutaa, baachii fi shiftii waliin bulchi."
+                "Register barcoded products with expiry alerts and fast checkout.",
+                "ባርኮድ ያላቸው እቃዎችን በማብቂያ ቀን ማስጠንቀቂያ እና ፈጣን ካሸር ያስተዳድሩ።",
+                "Meeshaalee baarkoodii qaban akeekkachiisa yeroo dhumaa waliin bulchi."
             ),
             expiryLabel = LocalizedLabel("Expiry Date", "የአገልግሎት ጊዜ", "Guyyaa Dhumaa"),
             batchLabel = LocalizedLabel("Batch / Lot", "ባች ቁጥር", "Lakkoofsa Baachii"),
@@ -767,10 +767,10 @@ object CategoryProfileRegistry {
                 showInPos = false
             )
         ),
-        sampleHighlights = listOf("Multi-Terminal Shifts", "Promotions & Discounts", "Batch & FEFO"),
-        defaultEnabledModules = listOf("batch_fefo", "cashier_shifts", "promotions"),
+        sampleHighlights = listOf("Fast Checkout", "Barcode & Stock Alerts", "Expiry Tracking"),
+        defaultEnabledModules = emptyList(),
         availableOptionalModules = listOf("product_variants"),
-        dashboardWidgets = listOf("SHIFTS_PROMOS_CARD", "EXPIRY_ALERT_BANNER")
+        dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
     )
 
     val bookshopProfile = BusinessCategoryProfile(
@@ -862,7 +862,7 @@ object CategoryProfileRegistry {
         ),
         sampleHighlights = listOf("ISBN & Author", "Academic Levels", "School Bundles"),
         defaultEnabledModules = listOf("bookshop_bundles"),
-        availableOptionalModules = listOf("promotions", "cashier_shifts"),
+        availableOptionalModules = emptyList(),
         dashboardWidgets = listOf("BOOKSHOP_CATALOG_CARD")
     )
 
@@ -919,7 +919,7 @@ object CategoryProfileRegistry {
         ),
         sampleHighlights = listOf("Flexible Retail Units", "Barcode & Stock Alerts", "Optional Expiry Dates"),
         defaultEnabledModules = emptyList(),
-        availableOptionalModules = listOf("batch_fefo", "product_variants", "promotions", "cashier_shifts"),
+        availableOptionalModules = listOf("product_variants"),
         dashboardWidgets = listOf("EXPIRY_ALERT_BANNER")
     )
 
@@ -977,12 +977,9 @@ object CategoryProfileRegistry {
         sampleHighlights = listOf("Configurable Modules", "Custom Attributes", "No Forced Workflows"),
         defaultEnabledModules = emptyList(),
         availableOptionalModules = listOf(
-            "batch_fefo",
             "product_variants",
             "serial_warranty",
             "repair_service",
-            "cashier_shifts",
-            "promotions",
             "project_sales",
             "bookshop_bundles"
         ),

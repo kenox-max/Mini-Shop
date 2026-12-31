@@ -11,7 +11,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Construction
-import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material3.AssistChip
@@ -42,11 +41,9 @@ fun DashboardModuleWidgetsSection(
     counters: ModuleDashboardCounters,
     currency: String,
     language: AppLanguage,
-    onOpenPharmacy: () -> Unit,
     onOpenElectronics: () -> Unit,
     onOpenVariants: () -> Unit,
     onOpenRestaurant: () -> Unit,
-    onOpenShiftsPromos: () -> Unit,
     onOpenInventory: () -> Unit,
     onOpenModulesSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -99,21 +96,6 @@ fun DashboardModuleWidgetsSection(
                             actionLabel = ModuleStrings.openWorkspace(language),
                             testTag = "widget_restaurant_card",
                             onClick = onOpenRestaurant
-                        )
-                    }
-                }
-                DashboardWidgetId.SHIFTS_PROMOS_CARD -> {
-                    if (BusinessModuleId.CASHIER_SHIFTS in enabledModules || BusinessModuleId.PROMOTIONS in enabledModules) {
-                        ModuleSummaryCard(
-                            icon = Icons.Default.PointOfSale,
-                            title = ModuleStrings.widgetShiftsTitle(language),
-                            stats = listOf(
-                                "Open Shifts: ${counters.openShiftCount}",
-                                "Active Promos: ${counters.activePromoCount}"
-                            ),
-                            actionLabel = ModuleStrings.openWorkspace(language),
-                            testTag = "widget_shifts_card",
-                            onClick = onOpenShiftsPromos
                         )
                     }
                 }
