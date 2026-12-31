@@ -461,6 +461,16 @@ fun ReceiptPreviewDialog(
                         text = "#${receipt.sale.receiptNumber}  •  $dateStr • $saleStatusLabel",
                         style = MaterialTheme.typography.labelSmall
                     )
+                    val sellerLabel = when {
+                        receipt.sale.cashierName.isBlank() -> "Owner"
+                        receipt.sale.cashierName.equals("OWNER", ignoreCase = true) -> "Owner"
+                        else -> receipt.sale.cashierName
+                    }
+                    Text(
+                        text = "Sold by: $sellerLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     receipt.sale.customerNameSnapshot?.let {
                         Text(
                             text = "${strings.selectCustomer}: $it",

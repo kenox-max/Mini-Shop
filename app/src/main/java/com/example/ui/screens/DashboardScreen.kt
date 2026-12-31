@@ -924,6 +924,16 @@ fun DashboardScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            val sellerLabel = when {
+                                sale.cashierName.isBlank() -> "Owner"
+                                sale.cashierName.equals("OWNER", ignoreCase = true) -> "Owner"
+                                else -> sale.cashierName
+                            }
+                            Text(
+                                text = "Sold by: $sellerLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(

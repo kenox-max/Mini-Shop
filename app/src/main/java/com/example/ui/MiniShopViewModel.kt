@@ -605,7 +605,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         list.filter { emp ->
             scope.bizId.isBlank() ||
                 emp.businessId == scope.bizId ||
-                (scope.isDefaultBiz && (emp.businessId.isBlank() || (ownerUid.isNotBlank() && emp.businessId == ownerUid)))
+                (scope.isDefaultBiz && (emp.businessId.isBlank() || emp.businessId == "default_business" || (ownerUid.isNotBlank() && emp.businessId == ownerUid)))
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -1659,11 +1659,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val settings = _shopSettings.value
         val actor = _permissionSession.value
         val cashier = if (actor.accountType == AccountType.EMPLOYEE && actor.roleId != "local_cashier") {
-            actor.actorName
+            actor.actorName.ifBlank { actor.actorEmail.ifBlank { actor.roleName } }
         } else if (_currentRole.value == UserRole.OWNER) {
-            "OWNER"
+            settings.ownerName.ifBlank { "Owner" }
         } else {
-            _activeCashierName.value
+            _activeCashierName.value.ifBlank { "Cashier" }
         }
         val allowFlex = canUseFlexibleSelling()
         _isCheckingOut.value = true
@@ -3606,6 +3606,16 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             }
         }
         if (session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeRemoteRoles(businessId).collect { roles ->
+                    employeeCloudSync.applyRemoteRoles(db, roles)
+                }
+            }
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeRemoteEmployees(businessId).collect { emps ->
+                    employeeCloudSync.applyRemoteEmployees(db, emps)
+                }
+            }
             twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
                 employeeCloudSync.observeEmployeePresence(businessId).collect { map ->
                     _employeePresenceMap.value = map

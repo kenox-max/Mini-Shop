@@ -458,6 +458,153 @@ class EmployeeCloudSyncRepository(context: Context) {
         awaitClose { reg.remove() }
     }
 
+    fun observeRemoteEmployees(businessId: String): Flow<List<ShopUserEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("employees")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val email = doc.getString("email").orEmpty().trim().lowercase()
+                    val name = doc.getString("fullName").orEmpty().trim()
+                    if (email.isBlank() && name.isBlank()) return@mapNotNull null
+                    val rawStatus = doc.getString("status").orEmpty().ifBlank { EmployeeAccountStatus.ACTIVE.name }
+                    val parsedStatus = EmployeeAccountStatus.fromRaw(rawStatus)
+                    val roleName = doc.getString("roleName").orEmpty().ifBlank { "CASHIER" }
+                    val roleId = doc.getString("roleId").orEmpty().ifBlank { "cashier" }
+                    val workspaceBizId = doc.getString("workspaceBusinessId").orEmpty().ifBlank { businessId }
+                    ShopUserEntity(
+                        name = name.ifBlank { email.substringBefore("@").ifBlank { "Employee" } },
+                        email = email,
+                        firebaseUid = doc.getString("firebaseUid").orEmpty(),
+                        role = roleName,
+                        roleId = roleId,
+                        status = parsedStatus.name,
+                        branchId = doc.getString("branchId").orEmpty(),
+                        departmentId = doc.getString("departmentId").orEmpty(),
+                        businessId = workspaceBizId,
+                        isActive = parsedStatus == EmployeeAccountStatus.ACTIVE || parsedStatus == EmployeeAccountStatus.INVITED
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeRemoteRoles(businessId: String): Flow<List<CustomRoleEntity>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || businessId.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(businessId)
+            .collection("roles")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val items = snap.documents.mapNotNull { doc ->
+                    val roleKey = doc.getString("roleKey").orEmpty().ifBlank { doc.id }
+                    val name = doc.getString("name").orEmpty().trim()
+                    if (roleKey.isBlank() || name.isBlank()) return@mapNotNull null
+                    val perms = (doc.get("permissions") as? List<*>)
+                        ?.mapNotNull { it?.toString()?.trim()?.takeIf { p -> p.isNotBlank() } }
+                        ?: emptyList()
+                    CustomRoleEntity(
+                        roleKey = roleKey,
+                        name = name,
+                        description = doc.getString("description").orEmpty(),
+                        permissionsCsv = perms.joinToString(","),
+                        isTemplate = doc.getBoolean("isTemplate") ?: false
+                    )
+                }
+                trySend(items)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun applyRemoteRoles(localDb: MiniShopDatabase, remote: List<CustomRoleEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.accessControlDao()
+        val existingByKey = dao.getAllRoles().associateBy { it.roleKey }
+        var changed = false
+        for (role in remote) {
+            val match = existingByKey[role.roleKey]
+            if (match == null) {
+                dao.upsertRole(role)
+                changed = true
+            } else if (match.name != role.name ||
+                match.description != role.description ||
+                match.permissionsCsv != role.permissionsCsv
+            ) {
+                dao.upsertRole(
+                    match.copy(
+                        name = role.name,
+                        description = role.description,
+                        permissionsCsv = role.permissionsCsv,
+                        isTemplate = role.isTemplate
+                    )
+                )
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    suspend fun applyRemoteEmployees(localDb: MiniShopDatabase, remote: List<ShopUserEntity>): Boolean {
+        if (remote.isEmpty()) return false
+        val dao = localDb.shopUserDao()
+        val existing = dao.getAll()
+        val byEmail = existing.filter { it.email.isNotBlank() }.associateBy { it.email.trim().lowercase() }.toMutableMap()
+        val byUid = existing.filter { it.firebaseUid.isNotBlank() }.associateBy { it.firebaseUid }.toMutableMap()
+        var changed = false
+        for (emp in remote) {
+            val cleanEmail = emp.email.trim().lowercase()
+            val match = (if (cleanEmail.isNotBlank()) byEmail[cleanEmail] else null)
+                ?: (if (emp.firebaseUid.isNotBlank()) byUid[emp.firebaseUid] else null)
+            if (match == null) {
+                val insertedId = dao.upsert(emp)
+                val saved = emp.copy(id = insertedId)
+                if (cleanEmail.isNotBlank()) byEmail[cleanEmail] = saved
+                if (saved.firebaseUid.isNotBlank()) byUid[saved.firebaseUid] = saved
+                changed = true
+            } else {
+                val nextUid = emp.firebaseUid.ifBlank { match.firebaseUid }
+                val nextBizId = emp.businessId.ifBlank { match.businessId }
+                val nextName = emp.name.ifBlank { match.name }
+                if (match.name != nextName ||
+                    match.firebaseUid != nextUid ||
+                    match.role != emp.role ||
+                    match.roleId != emp.roleId ||
+                    match.status != emp.status ||
+                    match.isActive != emp.isActive ||
+                    match.branchId != emp.branchId ||
+                    match.departmentId != emp.departmentId ||
+                    match.businessId != nextBizId
+                ) {
+                    val updated = match.copy(
+                        name = nextName,
+                        firebaseUid = nextUid,
+                        role = emp.role,
+                        roleId = emp.roleId,
+                        status = emp.status,
+                        isActive = emp.isActive,
+                        branchId = emp.branchId,
+                        departmentId = emp.departmentId,
+                        businessId = nextBizId
+                    )
+                    dao.upsert(updated)
+                    if (cleanEmail.isNotBlank()) byEmail[cleanEmail] = updated
+                    if (updated.firebaseUid.isNotBlank()) byUid[updated.firebaseUid] = updated
+                    changed = true
+                }
+            }
+        }
+        return changed
+    }
+
     suspend fun deleteRemoteEmployee(businessId: String, employee: ShopUserEntity): Result<Unit> = runCatching {
         val db = firestoreOrNull() ?: return@runCatching
         val cleanEmail = employee.email.trim().lowercase()
@@ -533,7 +680,7 @@ class EmployeeCloudSyncRepository(context: Context) {
                         "receiptNumber" to sale.receiptNumber,
                         "cashierName" to sale.cashierName,
                         "customerNameSnapshot" to sale.customerNameSnapshot.orEmpty(),
-                        "actorUid" to actor.actorUid,
+                        "actorUid" to sale.actorUid.ifBlank { actor.actorUid },
                         "businessId" to sale.businessId.ifBlank { businessId },
                         "branchId" to sale.branchId.ifBlank { actor.branchId },
                         "departmentId" to sale.departmentId.ifBlank { actor.departmentId },
@@ -911,9 +1058,21 @@ class EmployeeCloudSyncRepository(context: Context) {
             val existing = dao.getByIdempotencyKey(sale.idempotencyKey)
             if (existing == null) {
                 runCatching { dao.insertSale(sale) }.onSuccess { changed = true }
-            } else if (existing.status != sale.status) {
-                dao.updateSale(existing.copy(status = sale.status))
-                changed = true
+            } else {
+                val nextCashier = if (existing.cashierName.isBlank() || existing.cashierName.equals("Staff", ignoreCase = true)) {
+                    sale.cashierName.ifBlank { existing.cashierName }
+                } else existing.cashierName
+                val nextActorUid = existing.actorUid.ifBlank { sale.actorUid }
+                if (existing.status != sale.status || existing.cashierName != nextCashier || existing.actorUid != nextActorUid) {
+                    dao.updateSale(
+                        existing.copy(
+                            status = sale.status,
+                            cashierName = nextCashier,
+                            actorUid = nextActorUid
+                        )
+                    )
+                    changed = true
+                }
             }
         }
         return changed

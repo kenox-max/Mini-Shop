@@ -409,8 +409,13 @@ fun ReportsScreen(
                                     val dateStr = formatDateEpoch(mv.createdAt, calendarMode, currentLanguage)
                                     val mvProductName = productsById[mv.productId]?.displayName(currentLanguage.code) ?: mv.productNameSnapshot
                                     val localizedReason = strings.localizeStockReason(mv.reason)
+                                    val actorLabel = when {
+                                        mv.actorRole.isBlank() -> ""
+                                        mv.actorRole.equals("OWNER", ignoreCase = true) -> " • Owner"
+                                        else -> " • ${mv.actorRole}"
+                                    }
                                     ReportRow(
-                                        "$mvProductName • $localizedReason ($dateStr)",
+                                        "$mvProductName • $localizedReason$actorLabel ($dateStr)",
                                         "$prefix${UnitConversionCalculator.formatScaledMilli(mv.deltaQtyMilli)}"
                                     )
                                 }
