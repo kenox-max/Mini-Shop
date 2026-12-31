@@ -379,22 +379,26 @@ class OwnerSecurityService(
 
     // Uses salted PBKDF2-HMAC-SHA-256 (120,000 iterations) because Android's built-in JCA
     // SecretKeyFactory natively supports PBKDF2WithHmacSHA256 without native Argon2id JNI binaries.
-    fun setOwnerPassword(newPassword: String) {
+    fun setOwnerPassword(newPassword: String, keepEmployeeRole: Boolean = false) {
         val strength = validatePasswordStrength(newPassword)
         require(strength.isValid) {
             "Password must be at least 8 characters with uppercase, lowercase, and a digit"
         }
-        storeCredential(newPassword, OwnerCredentialType.PASSWORD)
+        storeCredential(newPassword, OwnerCredentialType.PASSWORD, keepEmployeeRole)
     }
 
-    fun setOwnerPin(newPin: String) {
+    fun setOwnerPin(newPin: String, keepEmployeeRole: Boolean = false) {
         require(validatePinFormat(newPin)) {
             "PIN must be 4 to 8 numeric digits"
         }
-        storeCredential(newPin, OwnerCredentialType.PIN)
+        storeCredential(newPin, OwnerCredentialType.PIN, keepEmployeeRole)
     }
 
-    private fun storeCredential(secret: String, type: OwnerCredentialType) {
+    private fun storeCredential(
+        secret: String,
+        type: OwnerCredentialType,
+        keepEmployeeRole: Boolean = false
+    ) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val derived = derivePbkdf2(secret, salt)
         store.putString(KEY_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
@@ -402,7 +406,9 @@ class OwnerSecurityService(
         store.putString(KEY_CRED_TYPE, type.name)
         store.putInt(KEY_FAIL_COUNT, 0)
         store.putLong(KEY_LOCKOUT_UNTIL, 0L)
-        store.putString(KEY_ROLE, UserRole.OWNER.name)
+        if (!keepEmployeeRole) {
+            store.putString(KEY_ROLE, UserRole.OWNER.name)
+        }
     }
 
     fun getRemainingLockoutSeconds(): Long {

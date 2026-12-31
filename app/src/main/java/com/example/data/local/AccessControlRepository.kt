@@ -128,7 +128,10 @@ class AccessControlRepository(private val db: MiniShopDatabase) {
 
     suspend fun saveEmployee(
         actor: PermissionSession,
-        employee: ShopUserEntity
+        employee: ShopUserEntity,
+        activeBusinessId: String = "",
+        defaultBusinessId: String = "",
+        businessNameLookup: (String) -> String = { "another business account" }
     ): Result<ShopUserEntity> = runCatching {
         if (employee.id == 0L) {
             actor.require(AppPermission.EMPLOYEES_CREATE)
@@ -147,17 +150,50 @@ class AccessControlRepository(private val db: MiniShopDatabase) {
         val cleanName = employee.name.trim()
         require(cleanName.isNotBlank()) { "Employee name is required." }
 
+        val targetBusinessId = employee.businessId.ifBlank {
+            activeBusinessId.ifBlank { actor.businessId }
+        }
+        val cleanEmail = employee.email.trim().lowercase()
+        val normDefault = defaultBusinessId.ifBlank { actor.businessId }
+        fun normalizeBiz(raw: String): String =
+            if (raw.isBlank() || (normDefault.isNotBlank() && raw == normDefault)) normDefault else raw
+
+        val targetNorm = normalizeBiz(targetBusinessId)
+        val existingEmployees = shopUserDao.getAll()
+        if (employee.id != 0L) {
+            val existing = existingEmployees.firstOrNull { it.id == employee.id }
+            if (existing != null && activeBusinessId.isNotBlank()) {
+                val existingNorm = normalizeBiz(existing.businessId)
+                val activeNorm = normalizeBiz(activeBusinessId)
+                if (existingNorm != activeNorm) {
+                    throw IllegalStateException("This employee belongs to '${businessNameLookup(existing.businessId)}' and cannot be moved between accounts.")
+                }
+            }
+        }
+        if (cleanEmail.isNotBlank()) {
+            val duplicate = existingEmployees.firstOrNull {
+                it.id != employee.id && it.email.trim().equals(cleanEmail, ignoreCase = true)
+            }
+            if (duplicate != null) {
+                val dupNorm = normalizeBiz(duplicate.businessId)
+                if (dupNorm != targetNorm) {
+                    val otherName = businessNameLookup(duplicate.businessId)
+                    throw IllegalStateException("'$cleanEmail' is already assigned to '$otherName'. Employees are unique per business account — use a different email.")
+                }
+            }
+        }
+
         val assignedRole = if (employee.roleId.isNotBlank()) dao.getRoleByKey(employee.roleId) else null
         val roleSnapshot = assignedRole?.name ?: employee.role.ifBlank { "Employee" }
         val normStatus = EmployeeAccountStatus.fromRaw(employee.status).name
         val now = System.currentTimeMillis()
         val toSave = employee.copy(
             name = cleanName,
-            email = employee.email.trim().lowercase(),
+            email = cleanEmail,
             role = roleSnapshot,
             status = normStatus,
             isActive = normStatus == EmployeeAccountStatus.ACTIVE.name || normStatus == EmployeeAccountStatus.INVITED.name,
-            businessId = employee.businessId.ifBlank { actor.businessId },
+            businessId = targetBusinessId,
             updatedAt = now
         )
         db.withTransaction {
@@ -167,7 +203,7 @@ class AccessControlRepository(private val db: MiniShopDatabase) {
                 action = if (employee.id == 0L) "EMPLOYEE_CREATED" else "EMPLOYEE_UPDATED",
                 entityType = "EMPLOYEE",
                 entityId = id.toString(),
-                summary = "Employee '${toSave.name}' role=$roleSnapshot status=$normStatus"
+                summary = "Employee '${toSave.name}' role=$roleSnapshot status=$normStatus biz=$targetBusinessId"
             )
             toSave.copy(id = id)
         }
@@ -226,6 +262,26 @@ class AccessControlRepository(private val db: MiniShopDatabase) {
         }
     }
 
+    suspend fun deleteEmployee(
+        actor: PermissionSession,
+        employee: ShopUserEntity
+    ): Result<Unit> = runCatching {
+        actor.requireOwner("Removing employees")
+        if (employee.roleId.equals("OWNER", ignoreCase = true) || employee.role.equals("OWNER", ignoreCase = true)) {
+            throw IllegalStateException("Cannot remove the owner account.")
+        }
+        db.withTransaction {
+            shopUserDao.deleteById(employee.id)
+            logAudit(
+                actor = actor,
+                action = "EMPLOYEE_DELETED",
+                entityType = "EMPLOYEE",
+                entityId = employee.id.toString(),
+                summary = "Removed employee '${employee.name}' (${employee.email.ifBlank { employee.role }})"
+            )
+        }
+    }
+
     suspend fun saveBranch(actor: PermissionSession, branch: BranchEntity): Result<BranchEntity> = runCatching {
         actor.requireOwner("Managing branches")
         val cleanName = branch.name.trim()
@@ -266,8 +322,14 @@ class AccessControlRepository(private val db: MiniShopDatabase) {
         logAudit(actor, "DEPARTMENT_DELETED", "DEPARTMENT", dept.departmentKey, "Deleted department '${dept.name}'")
     }
 
-    suspend fun getEmployeeActivity(employee: ShopUserEntity): EmployeeActivitySnapshot {
-        val sales = dao.getSalesForEmployee(employee.name, employee.firebaseUid)
+    suspend fun getEmployeeActivity(
+        employee: ShopUserEntity,
+        isDefaultBusiness: Boolean = true
+    ): EmployeeActivitySnapshot {
+        val empBiz = employee.businessId
+        val sales = dao.getSalesForEmployee(employee.name, employee.firebaseUid).filter { s ->
+            empBiz.isBlank() || s.businessId == empBiz || (isDefaultBusiness && s.businessId.isBlank())
+        }
         val logs = dao.getAuditLogsForEmployee(employee.name, employee.firebaseUid)
         return EmployeeActivitySnapshot(sales = sales, auditLogs = logs)
     }

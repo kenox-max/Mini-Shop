@@ -930,9 +930,17 @@ private fun ProductEditorDialog(
 
     LaunchedEffect(translationState) {
         if (translationState is TranslationUiState.Success && !manuallyEditedTranslations) {
-            nameEn = translationState.result.english
-            nameAm = translationState.result.amharic
-            nameOm = translationState.result.afaanOromo
+            val fallback = name.trim()
+            nameEn = translationState.result.english.ifBlank { fallback }
+            nameAm = translationState.result.amharic.ifBlank { fallback }
+            nameOm = translationState.result.afaanOromo.ifBlank { fallback }
+        } else if (translationState is TranslationUiState.Error && !manuallyEditedTranslations) {
+            val fallback = name.trim()
+            if (fallback.isNotBlank()) {
+                if (nameEn.isBlank()) nameEn = fallback
+                if (nameAm.isBlank()) nameAm = fallback
+                if (nameOm.isBlank()) nameOm = fallback
+            }
         }
     }
 
@@ -1066,52 +1074,18 @@ private fun ProductEditorDialog(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = sku,
-                        onValueChange = { sku = it },
-                        label = { Text(strings.sku) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("product_sku_input")
-                    )
-                    OutlinedTextField(
-                        value = barcode,
-                        onValueChange = { barcode = it },
-                        label = { Text(strings.barcode) },
-                        trailingIcon = {
-                            IconButton(onClick = { showScanner = true }) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = strings.scanBarcode)
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("product_barcode_input")
-                    )
-                }
-
-                if (categories.isNotEmpty()) {
-                    val catName = categories.firstOrNull { it.id == selectedCategoryId }?.name ?: ""
-                    ExposedDropdownMenuBox(expanded = catExpanded, onExpandedChange = { catExpanded = it }) {
-                        OutlinedTextField(
-                            value = catName,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text(profile.terms.categoryGroupLabel.resolve(currentLanguage)) },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catExpanded) },
-                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, true).fillMaxWidth()
-                        )
-                        ExposedDropdownMenu(expanded = catExpanded, onDismissRequest = { catExpanded = false }) {
-                            categories.forEach { c ->
-                                DropdownMenuItem(
-                                    text = { Text(c.name) },
-                                    onClick = {
-                                        selectedCategoryId = c.id
-                                        catExpanded = false
-                                    }
-                                )
-                            }
+                OutlinedTextField(
+                    value = barcode,
+                    onValueChange = { barcode = it },
+                    label = { Text(strings.barcode) },
+                    trailingIcon = {
+                        IconButton(onClick = { showScanner = true }) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = strings.scanBarcode)
                         }
-                    }
-                }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_barcode_input")
+                )
 
                 HorizontalDivider()
                 Text(
@@ -1268,11 +1242,10 @@ private fun ProductEditorDialog(
                             )
                         } else {
                             OutlinedTextField(
-                                value = "$stockText $sellingSymbol",
-                                onValueChange = {},
-                                readOnly = true,
-                                enabled = false,
-                                label = { Text(strings.stockQty) },
+                                value = stockText,
+                                onValueChange = { stockText = it },
+                                label = { Text("${strings.stockQty} ($sellingSymbol)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f).testTag("product_stock_input")
                             )
@@ -1311,9 +1284,8 @@ private fun ProductEditorDialog(
                                     else "${strings.stockQty} ($sellingSymbol)"
                                 )
                             },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            enabled = initial == null,
                             modifier = Modifier.weight(1f).testTag("product_stock_input")
                         )
                         OutlinedTextField(
@@ -1415,142 +1387,6 @@ private fun ProductEditorDialog(
                     )
                 }
 
-                if (profile.rules.tracksBatchNumber || batchNumber.isNotBlank()) {
-                    OutlinedTextField(
-                        value = batchNumber,
-                        onValueChange = { batchNumber = it },
-                        label = { Text(profile.terms.batchLabel.resolve(currentLanguage)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("product_batch_input")
-                    )
-                }
-
-                if (profile.fields.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text(
-                        text = "${profile.displayName.resolve(currentLanguage)} Details",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    profile.fields.forEach { spec ->
-                        val currentVal = customAttributes[spec.key].orEmpty()
-                        when (spec.inputType) {
-                            CategoryFieldInputType.BOOLEAN -> {
-                                val checked = currentVal.equals("true", ignoreCase = true) || currentVal == "1"
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = spec.label.resolve(currentLanguage),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(
-                                        checked = checked,
-                                        onCheckedChange = { next ->
-                                            customAttributes = customAttributes.toMutableMap().apply {
-                                                if (next) put(spec.key, "true") else remove(spec.key)
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("custom_field_${spec.key}")
-                                    )
-                                }
-                            }
-                            CategoryFieldInputType.SELECT -> {
-                                var fieldExpanded by remember(spec.key) { mutableStateOf(false) }
-                                ExposedDropdownMenuBox(
-                                    expanded = fieldExpanded,
-                                    onExpandedChange = { fieldExpanded = it }
-                                ) {
-                                    OutlinedTextField(
-                                        value = currentVal,
-                                        onValueChange = {},
-                                        readOnly = true,
-                                        label = { Text(spec.label.resolve(currentLanguage)) },
-                                        placeholder = if (spec.placeholder.en.isNotBlank()) {
-                                            { Text(spec.placeholder.resolve(currentLanguage)) }
-                                        } else null,
-                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fieldExpanded) },
-                                        singleLine = true,
-                                        modifier = Modifier
-                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
-                                            .fillMaxWidth()
-                                            .testTag("custom_field_${spec.key}")
-                                    )
-                                    ExposedDropdownMenu(
-                                        expanded = fieldExpanded,
-                                        onDismissRequest = { fieldExpanded = false }
-                                    ) {
-                                        spec.options.forEach { option ->
-                                            DropdownMenuItem(
-                                                text = { Text(option) },
-                                                onClick = {
-                                                    customAttributes = customAttributes.toMutableMap().apply {
-                                                        put(spec.key, option)
-                                                    }
-                                                    fieldExpanded = false
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            CategoryFieldInputType.NUMBER, CategoryFieldInputType.TEXT -> {
-                                OutlinedTextField(
-                                    value = currentVal,
-                                    onValueChange = { next ->
-                                        customAttributes = customAttributes.toMutableMap().apply {
-                                            if (next.isBlank()) remove(spec.key) else put(spec.key, next)
-                                        }
-                                    },
-                                    label = { Text(spec.label.resolve(currentLanguage)) },
-                                    placeholder = if (spec.placeholder.en.isNotBlank()) {
-                                        { Text(spec.placeholder.resolve(currentLanguage)) }
-                                    } else null,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = if (spec.inputType == CategoryFieldInputType.NUMBER) {
-                                            KeyboardType.Number
-                                        } else {
-                                            KeyboardType.Text
-                                        }
-                                    ),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth().testTag("custom_field_${spec.key}")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (profile.rules.supportsPortionLabel || defaultPortionLabel.isNotBlank()) {
-                    Text(
-                        text = strings.portionPresetTitle,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = defaultPortionLabel,
-                            onValueChange = { defaultPortionLabel = it },
-                            label = { Text(strings.portionPresetNameLabel) },
-                            placeholder = { Text(strings.placeholderPortionSample) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("product_portion_label_input")
-                        )
-                        OutlinedTextField(
-                            value = defaultPortionQtyText,
-                            onValueChange = { defaultPortionQtyText = it },
-                            label = { Text("${strings.portionPresetQtyLabel} ($sellingSymbol)") },
-                            placeholder = { Text("0.1") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("product_portion_qty_input")
-                        )
-                    }
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1571,9 +1407,7 @@ private fun ProductEditorDialog(
                             val sellCents = ((sellText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
                             val costCents = liveConversion?.costPerPieceCentsRounded
                                 ?: ((costText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
-                            val computedStockMilli = if (initial != null) {
-                                initial.stockQtyMilli
-                            } else if (needsConversion) {
+                            val computedStockMilli = if (needsConversion && initial == null) {
                                 val pkgQty = packageQtyText.trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
                                 val ppp = piecesPerPkgText.trim().toBigDecimalOrNull() ?: BigDecimal.ZERO
                                 pkgQty.multiply(ppp).multiply(BigDecimal(1000L))
@@ -1601,29 +1435,29 @@ private fun ProductEditorDialog(
                             } else {
                                 1000L
                             }
-                            val portionMilli = UnitConversionCalculator.parseDecimalToMilli(defaultPortionQtyText)?.coerceAtLeast(0L) ?: 0L
+                            val cleanName = name.trim()
                             val entity = (initial ?: ProductEntity(
-                                name = name.trim(),
-                                nameEn = nameEn.trim(),
-                                nameAm = nameAm.trim(),
-                                nameOm = nameOm.trim(),
+                                name = cleanName,
+                                nameEn = nameEn.trim().ifBlank { cleanName },
+                                nameAm = nameAm.trim().ifBlank { cleanName },
+                                nameOm = nameOm.trim().ifBlank { cleanName },
                                 sku = sku.trim().ifBlank { "SKU-${System.currentTimeMillis() % 10000}" },
                                 costPriceCents = costCents,
                                 sellPriceCents = sellCents,
                                 stockQty = computedStockQty,
                                 stockQtyMilli = computedStockMilli
                             )).copy(
-                                name = name.trim(),
-                                nameEn = nameEn.trim(),
-                                nameAm = nameAm.trim(),
-                                nameOm = nameOm.trim(),
+                                name = cleanName,
+                                nameEn = nameEn.trim().ifBlank { cleanName },
+                                nameAm = nameAm.trim().ifBlank { cleanName },
+                                nameOm = nameOm.trim().ifBlank { cleanName },
                                 sku = sku.trim().ifBlank { initial?.sku ?: "SKU-${System.currentTimeMillis() % 10000}" },
                                 barcode = barcode.trim(),
                                 categoryId = selectedCategoryId,
                                 costPriceCents = costCents,
                                 sellPriceCents = sellCents,
-                                stockQty = initial?.stockQty ?: computedStockQty,
-                                stockQtyMilli = initial?.stockQtyMilli ?: computedStockMilli,
+                                stockQty = computedStockQty,
+                                stockQtyMilli = computedStockMilli,
                                 lowStockThreshold = thresh,
                                 unit = finalUnit,
                                 purchaseUnitId = finalPurchaseUnit,
@@ -1631,9 +1465,7 @@ private fun ProductEditorDialog(
                                 expiryDateMs = parsedExpiry,
                                 batchNumber = batchNumber.trim(),
                                 customAttributesJson = CategoryProfileRegistry.encodeAttributes(customAttributes),
-                                isActive = isActive,
-                                defaultPortionLabel = defaultPortionLabel.trim(),
-                                defaultPortionQtyMilli = if (defaultPortionLabel.isNotBlank() && portionMilli > 0L) portionMilli else 0L
+                                isActive = isActive
                             )
                             onSave(entity)
                         },

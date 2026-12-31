@@ -333,6 +333,24 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     )
                 )
             }
+            if (existing != null && effectiveStockMilli != existing.stockQtyMilli) {
+                val deltaMilli = effectiveStockMilli - existing.stockQtyMilli
+                stockMovementDao.insert(
+                    StockMovementEntity(
+                        productId = savedId,
+                        productNameSnapshot = prepared.name,
+                        deltaQty = UnitConversionCalculator.toCompatInt(deltaMilli),
+                        balanceAfter = UnitConversionCalculator.toCompatInt(effectiveStockMilli),
+                        deltaQtyMilli = deltaMilli,
+                        balanceAfterMilli = effectiveStockMilli,
+                        reason = if (deltaMilli >= 0L) "ADJUSTMENT_ADD" else "ADJUSTMENT_REMOVE",
+                        referenceId = savedId.toString(),
+                        note = "Edited stock quantity directly",
+                        actorRole = actorRole,
+                        createdAt = now
+                    )
+                )
+            }
             if (existing != null &&
                 (existing.costPriceCents != prepared.costPriceCents || existing.sellPriceCents != prepared.sellPriceCents)
             ) {
@@ -1976,10 +1994,13 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         )
     }
 
-    suspend fun loadSampleShopData() {
+    suspend fun loadSampleShopData(businessId: String = "") {
         ensureDefaultCatalogsSeeded()
         db.withTransaction {
-            if (productDao.getAll().isNotEmpty()) return@withTransaction
+            val existingInBiz = productDao.getAll().any {
+                businessId.isBlank() || it.businessId == businessId || it.businessId.isBlank()
+            }
+            if (existingInBiz) return@withTransaction
             val catBev = categoryDao.upsert(CategoryEntity(name = "Beverages", colorHex = "#0D9488"))
             val catGroc = categoryDao.upsert(CategoryEntity(name = "Groceries", colorHex = "#D97706"))
             val catHouse = categoryDao.upsert(CategoryEntity(name = "Household", colorHex = "#4F46E5"))
@@ -1997,10 +2018,12 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     costPriceCents = 42000,
                     sellPriceCents = 65000,
                     stockQty = 24,
+                    stockQtyMilli = 24_000L,
                     lowStockThreshold = 6,
                     unit = "package",
                     purchaseUnitId = "carton",
-                    piecesPerPackageScaled = 12000L
+                    piecesPerPackageScaled = 12000L,
+                    businessId = businessId
                 )
             )
             val p2 = productDao.upsert(
@@ -2015,11 +2038,13 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     costPriceCents = 8500,
                     sellPriceCents = 12000,
                     stockQty = 4,
+                    stockQtyMilli = 4_000L,
                     lowStockThreshold = 8,
                     unit = "bottle",
                     purchaseUnitId = "box",
                     piecesPerPackageScaled = 12000L,
-                    expiryDateMs = nextWeek
+                    expiryDateMs = nextWeek,
+                    businessId = businessId
                 )
             )
             val p3 = productDao.upsert(
@@ -2034,10 +2059,12 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     costPriceCents = 24000,
                     sellPriceCents = 33000,
                     stockQty = 18,
+                    stockQtyMilli = 18_000L,
                     lowStockThreshold = 5,
                     unit = "bag",
                     purchaseUnitId = "bag",
-                    piecesPerPackageScaled = 1000L
+                    piecesPerPackageScaled = 1000L,
+                    businessId = businessId
                 )
             )
             val p4 = productDao.upsert(
@@ -2052,19 +2079,21 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     costPriceCents = 9500,
                     sellPriceCents = 15000,
                     stockQty = 30,
+                    stockQtyMilli = 30_000L,
                     lowStockThreshold = 6,
                     unit = "bottle",
                     purchaseUnitId = "package",
-                    piecesPerPackageScaled = 24000L
+                    piecesPerPackageScaled = 24000L,
+                    businessId = businessId
                 )
             )
             val now = System.currentTimeMillis()
             inventoryLotDao.insertAll(
                 listOf(
-                    InventoryLotEntity(productId = p1, purchaseUnitId = "package", originalQtyUnits = 24, remainingQtyUnits = 24, unitCostCents = 42000, totalCostCents = 42000L * 24, sellingPriceAtPurchaseCents = 65000, createdAt = now),
-                    InventoryLotEntity(productId = p2, purchaseUnitId = "bottle", originalQtyUnits = 4, remainingQtyUnits = 4, unitCostCents = 8500, totalCostCents = 8500L * 4, sellingPriceAtPurchaseCents = 12000, createdAt = now),
-                    InventoryLotEntity(productId = p3, purchaseUnitId = "bag", originalQtyUnits = 18, remainingQtyUnits = 18, unitCostCents = 24000, totalCostCents = 24000L * 18, sellingPriceAtPurchaseCents = 33000, createdAt = now),
-                    InventoryLotEntity(productId = p4, purchaseUnitId = "bottle", originalQtyUnits = 30, remainingQtyUnits = 30, unitCostCents = 9500, totalCostCents = 9500L * 30, sellingPriceAtPurchaseCents = 15000, createdAt = now)
+                    InventoryLotEntity(productId = p1, purchaseUnitId = "package", originalQtyUnits = 24, remainingQtyUnits = 24, originalQtyMilli = 24_000L, remainingQtyMilli = 24_000L, unitCostCents = 42000, totalCostCents = 42000L * 24, sellingPriceAtPurchaseCents = 65000, createdAt = now),
+                    InventoryLotEntity(productId = p2, purchaseUnitId = "bottle", originalQtyUnits = 4, remainingQtyUnits = 4, originalQtyMilli = 4_000L, remainingQtyMilli = 4_000L, unitCostCents = 8500, totalCostCents = 8500L * 4, sellingPriceAtPurchaseCents = 12000, createdAt = now),
+                    InventoryLotEntity(productId = p3, purchaseUnitId = "bag", originalQtyUnits = 18, remainingQtyUnits = 18, originalQtyMilli = 18_000L, remainingQtyMilli = 18_000L, unitCostCents = 24000, totalCostCents = 24000L * 18, sellingPriceAtPurchaseCents = 33000, createdAt = now),
+                    InventoryLotEntity(productId = p4, purchaseUnitId = "bottle", originalQtyUnits = 30, remainingQtyUnits = 30, originalQtyMilli = 30_000L, remainingQtyMilli = 30_000L, unitCostCents = 9500, totalCostCents = 9500L * 30, sellingPriceAtPurchaseCents = 15000, createdAt = now)
                 )
             )
             supplierDao.upsert(
@@ -2072,7 +2101,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     name = "Highland Wholesale",
                     phone = "+251 911 223 344",
                     address = "Merkato Zone 3",
-                    notes = "Weekly coffee & grain delivery"
+                    notes = "Weekly coffee & grain delivery",
+                    businessId = businessId
                 )
             )
             customerDao.upsert(
@@ -2080,7 +2110,8 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     name = "Abebe Bekele",
                     phone = "+251 922 445 566",
                     address = "Bole Sub-city",
-                    note = "Neighborhood regular"
+                    note = "Neighborhood regular",
+                    businessId = businessId
                 )
             )
             shopUserDao.upsert(ShopUserEntity(name = "Main Owner", role = "OWNER"))

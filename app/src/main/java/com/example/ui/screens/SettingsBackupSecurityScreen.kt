@@ -161,7 +161,13 @@ fun SettingsBackupSecurityScreen(
     onToggleBiometricWeakFallback: (Boolean) -> Unit = {},
     onOpenDeviceBiometricSettings: () -> Unit = {},
     syncStatusSummary: com.example.core.sync.SyncStatusSummary = com.example.core.sync.SyncStatusSummary(),
-    onOpenSyncStatus: () -> Unit = {}
+    onOpenSyncStatus: () -> Unit = {},
+    isCloudEmployee: Boolean = false,
+    employeeName: String = "",
+    employeeRoleName: String = "",
+    isEmployeeOnWork: Boolean = false,
+    employeeWorkStartedAtMs: Long = 0L,
+    onToggleEmployeeWorkStatus: (Boolean) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val scope = rememberCoroutineScope()
@@ -184,8 +190,9 @@ fun SettingsBackupSecurityScreen(
             TopAppBar(
                 title = {
                     Text(
-                        if (activeSection == SettingsSection.HOME) strings.backupAndSecurity
-                        else activeSection.title
+                        if (activeSection == SettingsSection.HOME) {
+                            if (isCloudEmployee) "Settings & Security" else strings.backupAndSecurity
+                        } else activeSection.title
                     )
                 },
                 navigationIcon = {
@@ -219,6 +226,14 @@ fun SettingsBackupSecurityScreen(
             when (section) {
                 SettingsSection.HOME -> {
                     val accountSubtitle = when {
+                        isCloudEmployee -> buildString {
+                            if (employeeRoleName.isNotBlank()) append(employeeRoleName)
+                            if (userEmail.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(userEmail)
+                            }
+                            if (isEmpty()) append("Employee account & work status")
+                        }
                         !cloudSyncError.isNullOrBlank() -> "Sync needs attention • Tap to retry"
                         pendingProfileCloudSync -> "Profile sync pending • App updates"
                         userEmail.isNotBlank() -> userEmail
@@ -233,10 +248,17 @@ fun SettingsBackupSecurityScreen(
                         }
                     }
                     val securitySubtitle = buildString {
-                        append(if (currentRole == UserRole.OWNER) "Owner mode" else "Cashier mode")
-                        append(" • ")
-                        append(if (isOwnerPasswordSet) "Lock active" else "Set PIN or password")
-                        if (biometricState.config.enabled) append(" • Biometric on")
+                        if (isCloudEmployee) {
+                            append("My lock")
+                            append(" • ")
+                            append(if (isOwnerPasswordSet) "PIN/Password active" else "Set my PIN or password")
+                            if (biometricState.config.enabled) append(" • Fingerprint on")
+                        } else {
+                            append(if (currentRole == UserRole.OWNER) "Owner mode" else "Cashier mode")
+                            append(" • ")
+                            append(if (isOwnerPasswordSet) "Lock active" else "Set PIN or password")
+                            if (biometricState.config.enabled) append(" • Biometric on")
+                        }
                     }
                     val syncSubtitle = buildString {
                         append(if (driveBackupStatus.enabled) "Drive backup on" else "Drive backup off")
@@ -263,19 +285,21 @@ fun SettingsBackupSecurityScreen(
                                 icon = Icons.Default.ManageAccounts,
                                 title = "Account",
                                 subtitle = accountSubtitle,
-                                hasAlert = !cloudSyncError.isNullOrBlank() || pendingProfileCloudSync,
+                                hasAlert = !isCloudEmployee && (!cloudSyncError.isNullOrBlank() || pendingProfileCloudSync),
                                 testTag = "settings_section_account",
                                 onClick = { activeSection = SettingsSection.ACCOUNT }
                             )
                         }
-                        item {
-                            SettingsSectionTile(
-                                icon = Icons.Default.Storefront,
-                                title = "Profile",
-                                subtitle = profileSubtitle,
-                                testTag = "settings_section_profile",
-                                onClick = { activeSection = SettingsSection.PROFILE }
-                            )
+                        if (!isCloudEmployee) {
+                            item {
+                                SettingsSectionTile(
+                                    icon = Icons.Default.Storefront,
+                                    title = "Profile",
+                                    subtitle = profileSubtitle,
+                                    testTag = "settings_section_profile",
+                                    onClick = { activeSection = SettingsSection.PROFILE }
+                                )
+                            }
                         }
                         item {
                             SettingsSectionTile(
@@ -286,15 +310,17 @@ fun SettingsBackupSecurityScreen(
                                 onClick = { activeSection = SettingsSection.SECURITY_PRIVACY }
                             )
                         }
-                        item {
-                            SettingsSectionTile(
-                                icon = Icons.Default.CloudSync,
-                                title = "Backup & Sync",
-                                subtitle = syncSubtitle,
-                                hasAlert = (syncStatusSummary.failedCount + syncStatusSummary.needsAuthCount + syncStatusSummary.conflictCount) > 0,
-                                testTag = "settings_section_backup",
-                                onClick = { activeSection = SettingsSection.BACKUP_SYNC }
-                            )
+                        if (!isCloudEmployee) {
+                            item {
+                                SettingsSectionTile(
+                                    icon = Icons.Default.CloudSync,
+                                    title = "Backup & Sync",
+                                    subtitle = syncSubtitle,
+                                    hasAlert = (syncStatusSummary.failedCount + syncStatusSummary.needsAuthCount + syncStatusSummary.conflictCount) > 0,
+                                    testTag = "settings_section_backup",
+                                    onClick = { activeSection = SettingsSection.BACKUP_SYNC }
+                                )
+                            }
                         }
                     }
                 }
@@ -323,7 +349,20 @@ fun SettingsBackupSecurityScreen(
                                         ) {
                                             Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                             Column {
-                                                Text(strings.googleAccountLabel, style = MaterialTheme.typography.titleSmall)
+                                                Text(
+                                                    if (isCloudEmployee) employeeName.ifBlank { "Employee Account" } else strings.googleAccountLabel,
+                                                    style = MaterialTheme.typography.titleSmall
+                                                )
+                                                if (isCloudEmployee && employeeRoleName.isNotBlank()) {
+                                                    Text(
+                                                        buildString {
+                                                            append(employeeRoleName)
+                                                            if (settings.shopName.isNotBlank()) append(" • ${settings.shopName}")
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                                 Text(userEmail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                         }
@@ -336,7 +375,7 @@ fun SettingsBackupSecurityScreen(
                                             Text(strings.signOutLabel)
                                         }
                                     }
-                                    if (pendingProfileCloudSync || !cloudSyncError.isNullOrBlank()) {
+                                    if (!isCloudEmployee && (pendingProfileCloudSync || !cloudSyncError.isNullOrBlank())) {
                                         Surface(
                                             color = if (!cloudSyncError.isNullOrBlank()) {
                                                 MaterialTheme.colorScheme.errorContainer
@@ -386,6 +425,52 @@ fun SettingsBackupSecurityScreen(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isCloudEmployee) {
+                        item {
+                            Card(modifier = Modifier.fillMaxWidth().testTag("employee_work_status_card")) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isEmployeeOnWork) "On Work" else "Off Work",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isEmployeeOnWork) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                        Text(
+                                            text = if (isEmployeeOnWork && employeeWorkStartedAtMs > 0L) {
+                                                val t = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+                                                    .format(java.util.Date(employeeWorkStartedAtMs))
+                                                "Shift started at $t — visible to owner"
+                                            } else if (isEmployeeOnWork) {
+                                                "Active on shift — visible to owner"
+                                            } else {
+                                                "Toggle on when you start your shift"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isEmployeeOnWork,
+                                        onCheckedChange = onToggleEmployeeWorkStatus,
+                                        modifier = Modifier.testTag("employee_on_work_switch")
+                                    )
                                 }
                             }
                         }
@@ -472,28 +557,40 @@ fun SettingsBackupSecurityScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text("Owner & Privacy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (isCloudEmployee) "My Security & Privacy" else "Owner & Privacy",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("${strings.switchRole}: ${if (currentRole == UserRole.OWNER) strings.roleOwner else strings.roleCashier}")
-                                    if (isOwnerPasswordSet) {
-                                        if (currentRole == UserRole.OWNER) {
-                                            OutlinedButton(
-                                                onClick = onSwitchToCashier,
-                                                modifier = Modifier.testTag("switch_to_cashier_button")
-                                            ) {
-                                                Text(strings.roleCashier)
-                                            }
-                                        } else {
-                                            Button(onClick = onRequestOwnerUnlock) {
-                                                Text(strings.unlock)
+                                if (!isCloudEmployee) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("${strings.switchRole}: ${if (currentRole == UserRole.OWNER) strings.roleOwner else strings.roleCashier}")
+                                        if (isOwnerPasswordSet) {
+                                            if (currentRole == UserRole.OWNER) {
+                                                OutlinedButton(
+                                                    onClick = onSwitchToCashier,
+                                                    modifier = Modifier.testTag("switch_to_cashier_button")
+                                                ) {
+                                                    Text(strings.roleCashier)
+                                                }
+                                            } else {
+                                                Button(onClick = onRequestOwnerUnlock) {
+                                                    Text(strings.unlock)
+                                                }
                                             }
                                         }
                                     }
+                                } else {
+                                    Text(
+                                        text = "Set your own PIN, password, or fingerprint to lock this app on your device. This only protects your employee login and does not affect the owner account.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
 
                                 Row(
@@ -538,14 +635,14 @@ fun SettingsBackupSecurityScreen(
                                 }
 
                                 if (credentialMode == OwnerCredentialType.PIN) {
-                                    Text(strings.setOwnerPin, style = MaterialTheme.typography.labelLarge)
+                                    Text(if (isCloudEmployee) "Set Your PIN" else strings.setOwnerPin, style = MaterialTheme.typography.labelLarge)
                                     OutlinedTextField(
                                         value = newPin,
                                         onValueChange = { next ->
                                             newPin = next.filter { it.isDigit() }.take(8)
                                             pwdFeedback = null
                                         },
-                                        label = { Text(strings.enterOwnerPin) },
+                                        label = { Text(if (isCloudEmployee) "Enter your PIN" else strings.enterOwnerPin) },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                         visualTransformation = PasswordVisualTransformation(),
                                         singleLine = true,
@@ -567,7 +664,7 @@ fun SettingsBackupSecurityScreen(
                                                 isSavingCred = false
                                                 pwdFeedback = if (res.isSuccess) {
                                                     newPin = ""
-                                                    strings.ownerPinSavedMsg
+                                                    if (isCloudEmployee) "Your PIN has been saved." else strings.ownerPinSavedMsg
                                                 } else {
                                                     res.exceptionOrNull()?.message
                                                 }
@@ -587,14 +684,14 @@ fun SettingsBackupSecurityScreen(
                                         }
                                     }
                                 } else {
-                                    Text(strings.setOwnerPassword, style = MaterialTheme.typography.labelLarge)
+                                    Text(if (isCloudEmployee) "Set Your Password" else strings.setOwnerPassword, style = MaterialTheme.typography.labelLarge)
                                     OutlinedTextField(
                                         value = newPassword,
                                         onValueChange = {
                                             newPassword = it
                                             pwdFeedback = null
                                         },
-                                        label = { Text(strings.enterOwnerPassword) },
+                                        label = { Text(if (isCloudEmployee) "Enter your password" else strings.enterOwnerPassword) },
                                         visualTransformation = PasswordVisualTransformation(),
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth().testTag("new_owner_password_input")
@@ -619,7 +716,7 @@ fun SettingsBackupSecurityScreen(
                                                 isSavingCred = false
                                                 pwdFeedback = if (res.isSuccess) {
                                                     newPassword = ""
-                                                    strings.ownerPasswordSavedMsg
+                                                    if (isCloudEmployee) "Your password has been saved." else strings.ownerPasswordSavedMsg
                                                 } else {
                                                     res.exceptionOrNull()?.message
                                                 }

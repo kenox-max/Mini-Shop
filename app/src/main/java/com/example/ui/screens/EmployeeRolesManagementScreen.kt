@@ -107,6 +107,11 @@ fun EmployeeRolesManagementScreen(
     onSaveDepartment: (DepartmentEntity) -> Unit,
     onDeleteDepartment: (DepartmentEntity) -> Unit,
     allowMultiBranch: Boolean = true,
+    activeBusinessName: String = "",
+    hasMultipleBusinesses: Boolean = false,
+    presenceMap: Map<String, com.example.core.firebase.EmployeePresenceSnapshot> = emptyMap(),
+    onEndEmployeeShift: (ShopUserEntity) -> Unit = {},
+    onDeleteEmployee: (ShopUserEntity) -> Unit = {},
     onBack: () -> Unit
 ) {
     val canViewEmployees = session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)
@@ -145,6 +150,7 @@ fun EmployeeRolesManagementScreen(
     var showRoleDialog by remember { mutableStateOf(false) }
     var roleChangeTarget by remember { mutableStateOf<ShopUserEntity?>(null) }
     var activityTarget by remember { mutableStateOf<ShopUserEntity?>(null) }
+    var deleteEmployeeTarget by remember { mutableStateOf<ShopUserEntity?>(null) }
     var showBranchDialog by remember { mutableStateOf(false) }
 
     val roleCountMap = remember(employees) {
@@ -230,22 +236,70 @@ fun EmployeeRolesManagementScreen(
                                 shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    StaffStrings.independentAccountNote(language),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(12.dp)
-                                )
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (hasMultipleBusinesses && activeBusinessName.isNotBlank()) {
+                                        Text(
+                                            "Account: $activeBusinessName — employees here are unique to this business.",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    Text(
+                                        StaffStrings.independentAccountNote(language),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            val onWorkCount = employees.count { emp ->
+                                val p = presenceMap[emp.firebaseUid] ?: presenceMap[emp.email.trim().lowercase()]
+                                p?.isOnWork == true
+                            }
+                            if (employees.isNotEmpty()) {
+                                Surface(
+                                    color = if (onWorkCount > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (onWorkCount > 0) {
+                                            "$onWorkCount of ${employees.size} employee(s) currently On Work"
+                                        } else {
+                                            "0 of ${employees.size} employee(s) currently On Work"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (onWorkCount > 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
                             }
                         }
                         items(employees, key = { it.id }) { emp ->
                             val status = EmployeeAccountStatus.fromRaw(emp.status)
                             val branchName = branchMap[emp.branchId]?.name.orEmpty()
+                            val presence = presenceMap[emp.firebaseUid] ?: presenceMap[emp.email.trim().lowercase()]
+                            val isOnWork = presence?.isOnWork == true && status == EmployeeAccountStatus.ACTIVE
                             val statusLabel = when (status) {
                                 EmployeeAccountStatus.ACTIVE -> StaffStrings.statusActive(language)
                                 EmployeeAccountStatus.INVITED -> StaffStrings.statusInvited(language)
                                 EmployeeAccountStatus.DEACTIVATED -> StaffStrings.statusDeactivated(language)
                                 EmployeeAccountStatus.SUSPENDED -> StaffStrings.statusSuspended(language)
+                            }
+                            val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+                            val workStatusText = when {
+                                isOnWork && presence != null && presence.workStartedAtMs > 0L ->
+                                    "On Work • since ${timeFmt.format(Date(presence.workStartedAtMs))}"
+                                isOnWork -> "On Work"
+                                presence != null && presence.lastSeenAtMs > 0L ->
+                                    "Off Work • last seen ${SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(presence.lastSeenAtMs))}"
+                                else -> "Not clocked in yet"
                             }
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -270,6 +324,12 @@ fun EmployeeRolesManagementScreen(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                Text(
+                                                    text = workStatusText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isOnWork) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isOnWork) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                                 if (allowMultiBranch && branchName.isNotBlank()) {
                                                     Text(
                                                         branchName,
@@ -279,7 +339,10 @@ fun EmployeeRolesManagementScreen(
                                                 }
                                             }
                                         }
-                                        AssistChip(onClick = {}, label = { Text(statusLabel) })
+                                        AssistChip(
+                                            onClick = {},
+                                            label = { Text(if (isOnWork) "On Work" else statusLabel) }
+                                        )
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(
@@ -291,6 +354,14 @@ fun EmployeeRolesManagementScreen(
                                             Icon(Icons.Default.History, contentDescription = null)
                                             Spacer(Modifier.width(4.dp))
                                             Text(StaffStrings.activityHistory(language))
+                                        }
+                                        if (session.isOwner && isOnWork) {
+                                            OutlinedButton(
+                                                onClick = { onEndEmployeeShift(emp) },
+                                                modifier = Modifier.testTag("end_shift_btn_${emp.id}")
+                                            ) {
+                                                Text("End Shift")
+                                            }
                                         }
                                         if (canAssignRoles && !emp.role.equals("OWNER", ignoreCase = true)) {
                                             OutlinedButton(onClick = { roleChangeTarget = emp }) {
@@ -310,6 +381,14 @@ fun EmployeeRolesManagementScreen(
                                                 TextButton(onClick = { onChangeEmployeeStatus(emp, EmployeeAccountStatus.SUSPENDED) }) {
                                                     Text(StaffStrings.suspend(language))
                                                 }
+                                            }
+                                            TextButton(
+                                                onClick = { deleteEmployeeTarget = emp },
+                                                modifier = Modifier.testTag("delete_employee_btn_${emp.id}")
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Remove employee", tint = MaterialTheme.colorScheme.error)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Remove", color = MaterialTheme.colorScheme.error)
                                             }
                                         }
                                     }
@@ -585,6 +664,34 @@ fun EmployeeRolesManagementScreen(
                 ) { Text(StaffStrings.save(language)) }
             },
             dismissButton = { TextButton(onClick = { showBranchDialog = false }) { Text(StaffStrings.cancel(language)) } }
+        )
+    }
+
+    deleteEmployeeTarget?.let { emp ->
+        AlertDialog(
+            onDismissRequest = { deleteEmployeeTarget = null },
+            title = { Text("Remove ${emp.name}?") },
+            text = {
+                Text(
+                    "This removes ${emp.name}'s account and revokes their sign-in access for this business immediately."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteEmployee(emp)
+                        deleteEmployeeTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_employee_btn")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteEmployeeTarget = null }) {
+                    Text(StaffStrings.cancel(language))
+                }
+            }
         )
     }
 }

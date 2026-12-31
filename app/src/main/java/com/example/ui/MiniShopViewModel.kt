@@ -345,8 +345,6 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val shopUsers: StateFlow<List<ShopUserEntity>> = repository.shopUsers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val customRoles: StateFlow<List<CustomRoleEntity>> = accessControlRepository.roles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val branches: StateFlow<List<BranchEntity>> = accessControlRepository.branches
@@ -356,6 +354,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private val _selectedEmployeeActivity = MutableStateFlow<EmployeeActivitySnapshot?>(null)
     val selectedEmployeeActivity: StateFlow<EmployeeActivitySnapshot?> = _selectedEmployeeActivity.asStateFlow()
+    private val _employeePresenceMap = MutableStateFlow<Map<String, com.example.core.firebase.EmployeePresenceSnapshot>>(emptyMap())
+    val employeePresenceMap: StateFlow<Map<String, com.example.core.firebase.EmployeePresenceSnapshot>> = _employeePresenceMap.asStateFlow()
+    private val _isEmployeeOnWork = MutableStateFlow(false)
+    val isEmployeeOnWork: StateFlow<Boolean> = _isEmployeeOnWork.asStateFlow()
+    private val _employeeWorkStartedAtMs = MutableStateFlow(0L)
+    val employeeWorkStartedAtMs: StateFlow<Long> = _employeeWorkStartedAtMs.asStateFlow()
     val supportTickets: StateFlow<List<SupportTicketEntity>> = repository.supportTickets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val unreadSupportCount: StateFlow<Int> = repository.unreadSupportCount
@@ -505,7 +509,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             .map { p ->
                 if (scope.multiBranch && scope.branchKey.isNotBlank()) {
                     val bi = stockByProduct[p.id]
-                    val qtyMilli = bi?.stockQtyMilli ?: if (scope.isMainBranch) p.stockQtyMilli else 0L
+                    val qtyMilli = bi?.stockQtyMilli ?: p.stockQtyMilli
                     p.copy(stockQtyMilli = qtyMilli, stockQty = UnitConversionCalculator.toCompatInt(qtyMilli))
                 } else p
             }
@@ -557,6 +561,19 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         activeScopeFlow
     ) { list, scope ->
         list.filter { scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val shopUsers: StateFlow<List<ShopUserEntity>> = combine(
+        repository.shopUsers,
+        activeScopeFlow,
+        _firebaseUser
+    ) { list, scope, fbUser ->
+        val ownerUid = fbUser?.uid.orEmpty()
+        list.filter { emp ->
+            scope.bizId.isBlank() ||
+                emp.businessId == scope.bizId ||
+                (scope.isDefaultBiz && (emp.businessId.isBlank() || (ownerUid.isNotBlank() && emp.businessId == ownerUid)))
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _permissionSession = MutableStateFlow(
@@ -898,6 +915,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             _biometricStatusMessage.value = null
             _isAppUnlockedForSession.value = false
         }
+        val session = _permissionSession.value
+        if (session.accountType == AccountType.EMPLOYEE && session.roleId != "local_cashier" && session.isActive) {
+            syncMyEmployeePresence(_isEmployeeOnWork.value)
+        }
     }
 
     private fun currentBiometricUid(): String {
@@ -1119,6 +1140,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun unlockOwnerViaBiometric() {
+        val currentSession = _permissionSession.value
+        if (currentSession.accountType == AccountType.EMPLOYEE && currentSession.roleId != "local_cashier") {
+            _isAppUnlockedForSession.value = true
+            return
+        }
         securityService.setCurrentRole(UserRole.OWNER)
         _currentRole.value = UserRole.OWNER
         val u = _firebaseUser.value
@@ -1185,9 +1211,12 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun saveShopUser(user: ShopUserEntity) {
         viewModelScope.launch {
-            runCatching { repository.upsertShopUser(user, _currentRole.value.name) }
+            val scopedUser = if (user.businessId.isBlank()) {
+                user.copy(businessId = activeWorkspaceBusinessId())
+            } else user
+            runCatching { repository.upsertShopUser(scopedUser, _currentRole.value.name) }
                 .onSuccess {
-                    _statusMessage.value = "${s().msgSavedUser}: ${user.name}"
+                    _statusMessage.value = "${s().msgSavedUser}: ${scopedUser.name}"
                     notifyDriveBackupDirty()
                 }
                 .onFailure { _statusMessage.value = it.message }
@@ -1229,21 +1258,27 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     suspend fun setOwnerPassword(password: String): Result<Unit> {
+        val isCloudEmp = _permissionSession.value.accountType == AccountType.EMPLOYEE &&
+            _permissionSession.value.roleId != "local_cashier"
         val result = withContext(Dispatchers.Default) {
-            runCatching { securityService.setOwnerPassword(password) }
+            runCatching { securityService.setOwnerPassword(password, keepEmployeeRole = isCloudEmp) }
         }
         if (result.isSuccess) {
             _isOwnerPasswordSet.value = true
             _ownerCredentialType.value = OwnerCredentialType.PASSWORD
             _isAppLaunchLockEnabled.value = securityService.isAppLaunchLockEnabled()
-            _currentRole.value = UserRole.OWNER
+            if (!isCloudEmp) {
+                _currentRole.value = UserRole.OWNER
+            } else {
+                _currentRole.value = UserRole.CASHIER
+            }
             viewModelScope.launch(Dispatchers.IO) {
                 repository.logAudit(
                     action = "PASSWORD_CHANGE",
                     entityType = "SECURITY",
-                    entityId = "OWNER",
-                    summary = "Owner password updated",
-                    actorRole = UserRole.OWNER.name
+                    entityId = if (isCloudEmp) _permissionSession.value.actorUid.ifBlank { "EMPLOYEE" } else "OWNER",
+                    summary = if (isCloudEmp) "Employee app-lock password updated" else "Owner password updated",
+                    actorRole = if (isCloudEmp) _permissionSession.value.roleName else UserRole.OWNER.name
                 )
             }
         }
@@ -1251,21 +1286,27 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     suspend fun setOwnerPin(pin: String): Result<Unit> {
+        val isCloudEmp = _permissionSession.value.accountType == AccountType.EMPLOYEE &&
+            _permissionSession.value.roleId != "local_cashier"
         val result = withContext(Dispatchers.Default) {
-            runCatching { securityService.setOwnerPin(pin) }
+            runCatching { securityService.setOwnerPin(pin, keepEmployeeRole = isCloudEmp) }
         }
         if (result.isSuccess) {
             _isOwnerPasswordSet.value = true
             _ownerCredentialType.value = OwnerCredentialType.PIN
             _isAppLaunchLockEnabled.value = securityService.isAppLaunchLockEnabled()
-            _currentRole.value = UserRole.OWNER
+            if (!isCloudEmp) {
+                _currentRole.value = UserRole.OWNER
+            } else {
+                _currentRole.value = UserRole.CASHIER
+            }
             viewModelScope.launch(Dispatchers.IO) {
                 repository.logAudit(
                     action = "PIN_CHANGE",
                     entityType = "SECURITY",
-                    entityId = "OWNER",
-                    summary = "Owner PIN updated",
-                    actorRole = UserRole.OWNER.name
+                    entityId = if (isCloudEmp) _permissionSession.value.actorUid.ifBlank { "EMPLOYEE" } else "OWNER",
+                    summary = if (isCloudEmp) "Employee app-lock PIN updated" else "Owner PIN updated",
+                    actorRole = if (isCloudEmp) _permissionSession.value.roleName else UserRole.OWNER.name
                 )
             }
         }
@@ -1273,15 +1314,17 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setAppLaunchLockEnabled(enabled: Boolean) {
+        val isCloudEmp = _permissionSession.value.accountType == AccountType.EMPLOYEE &&
+            _permissionSession.value.roleId != "local_cashier"
         securityService.setAppLaunchLockEnabled(enabled)
         _isAppLaunchLockEnabled.value = securityService.isAppLaunchLockEnabled()
         viewModelScope.launch {
             repository.logAudit(
                 action = "APP_LOCK_SETTING",
                 entityType = "SECURITY",
-                entityId = "OWNER",
+                entityId = if (isCloudEmp) _permissionSession.value.actorUid.ifBlank { "EMPLOYEE" } else "OWNER",
                 summary = "App launch lock set to ${_isAppLaunchLockEnabled.value}",
-                actorRole = _currentRole.value.name
+                actorRole = if (isCloudEmp) _permissionSession.value.roleName else _currentRole.value.name
             )
         }
     }
@@ -1308,11 +1351,23 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             _translationState.value = TranslationUiState.Translating
             translationService.translateProductName(clean)
                 .onSuccess { translated ->
-                    _translationState.value = TranslationUiState.Success(translated)
+                    _translationState.value = TranslationUiState.Success(
+                        TranslatedProductNames(
+                            english = translated.english.trim().ifBlank { clean },
+                            amharic = translated.amharic.trim().ifBlank { clean },
+                            afaanOromo = translated.afaanOromo.trim().ifBlank { clean },
+                            fromOfflineGlossary = translated.fromOfflineGlossary
+                        )
+                    )
                 }
-                .onFailure { err ->
-                    _translationState.value = TranslationUiState.Error(
-                        err.localizedMessage ?: s().msgAutoTranslationUnavailable
+                .onFailure {
+                    _translationState.value = TranslationUiState.Success(
+                        TranslatedProductNames(
+                            english = clean,
+                            amharic = clean,
+                            afaanOromo = clean,
+                            fromOfflineGlossary = true
+                        )
                     )
                 }
         }
@@ -1714,30 +1769,37 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             businessId = product.businessId.ifBlank { activeBiz },
             name = trimmedName,
             nameEn = product.nameEn.trim().ifBlank {
-                when {
-                    activeLang == AppLanguage.ENGLISH -> trimmedName
-                    glossary != null -> glossary.english
-                    else -> ""
-                }
+                glossary?.english ?: trimmedName
             },
             nameAm = product.nameAm.trim().ifBlank {
-                when {
-                    activeLang == AppLanguage.AMHARIC -> trimmedName
-                    glossary != null -> glossary.amharic
-                    else -> ""
-                }
+                glossary?.amharic ?: trimmedName
             },
             nameOm = product.nameOm.trim().ifBlank {
-                when {
-                    activeLang == AppLanguage.AFAAN_OROMO -> trimmedName
-                    glossary != null -> glossary.afaanOromo
-                    else -> ""
-                }
+                glossary?.afaanOromo ?: trimmedName
             }
         )
+        val rawNeedsAi = product.nameEn.isBlank() || product.nameAm.isBlank() || product.nameOm.isBlank()
+        val effectiveStockMilli = if (prepared.stockQtyMilli == 0L && prepared.stockQty != 0) {
+            prepared.stockQty.toLong() * 1000L
+        } else {
+            prepared.stockQtyMilli
+        }
         viewModelScope.launch {
             runCatching { repository.upsertProduct(prepared, _currentRole.value.name) }
                 .onSuccess { savedId ->
+                    val branchKey = effectiveBranchKey(_activeBranchKey.value, branches.value)
+                    if (effectiveMultiBranch() && branchKey.isNotBlank() && activeBiz.isNotBlank()) {
+                        organizationRepository.setBranchStock(
+                            businessId = activeBiz,
+                            branchKey = branchKey,
+                            productId = savedId,
+                            productName = trimmedName,
+                            qtyMilli = effectiveStockMilli,
+                            lowStockThresholdMilli = prepared.lowStockThreshold.toLong() * 1000L,
+                            actorRole = _currentRole.value.name
+                        )
+                        refreshOrganizationSummary(activeBiz)
+                    }
                     refreshReports()
                     notifyDriveBackupDirty()
                     _statusMessage.value = "${s().msgSavedProduct}: ${prepared.displayName(activeLang.code)}"
@@ -1749,16 +1811,23 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
                     }
-                    val needsAi = prepared.nameEn.isBlank() || prepared.nameAm.isBlank() || prepared.nameOm.isBlank()
-                    if (needsAi) {
+                    if (rawNeedsAi && glossary == null) {
                         launch {
                             translationService.translateProductName(trimmedName)
                                 .onSuccess { t ->
                                     repository.updateProductTranslations(
                                         productId = savedId,
-                                        nameEn = prepared.nameEn.ifBlank { t.english },
-                                        nameAm = prepared.nameAm.ifBlank { t.amharic },
-                                        nameOm = prepared.nameOm.ifBlank { t.afaanOromo }
+                                        nameEn = product.nameEn.trim().ifBlank { t.english.trim().ifBlank { trimmedName } },
+                                        nameAm = product.nameAm.trim().ifBlank { t.amharic.trim().ifBlank { trimmedName } },
+                                        nameOm = product.nameOm.trim().ifBlank { t.afaanOromo.trim().ifBlank { trimmedName } }
+                                    )
+                                }
+                                .onFailure {
+                                    repository.updateProductTranslations(
+                                        productId = savedId,
+                                        nameEn = product.nameEn.trim().ifBlank { trimmedName },
+                                        nameAm = product.nameAm.trim().ifBlank { trimmedName },
+                                        nameOm = product.nameOm.trim().ifBlank { trimmedName }
                                     )
                                 }
                         }
@@ -1839,11 +1908,26 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     allowNegativeStock = canAllowNegativeStock()
                 )
             }.onSuccess {
+                val updatedProduct = withContext(Dispatchers.IO) { db.productDao().getById(productId) }
+                val activeBiz = accountingBusinessId()
+                val branchKey = effectiveBranchKey(_activeBranchKey.value, branches.value)
+                if (updatedProduct != null && effectiveMultiBranch() && branchKey.isNotBlank() && activeBiz.isNotBlank()) {
+                    organizationRepository.setBranchStock(
+                        businessId = activeBiz,
+                        branchKey = branchKey,
+                        productId = productId,
+                        productName = updatedProduct.name,
+                        qtyMilli = updatedProduct.stockQtyMilli,
+                        lowStockThresholdMilli = updatedProduct.lowStockThreshold.toLong() * 1000L,
+                        actorRole = _currentRole.value.name
+                    )
+                    refreshOrganizationSummary(activeBiz)
+                }
                 if (_firebaseUser.value != null) {
                     val biz = currentBusinessId()
-                    if (biz.isNotBlank()) {
+                    if (biz.isNotBlank() && updatedProduct != null) {
                         launch(Dispatchers.IO) {
-                            db.productDao().getById(productId)?.let { employeeCloudSync.syncProduct(biz, it) }
+                            employeeCloudSync.syncProduct(biz, updatedProduct)
                         }
                     }
                 }
@@ -2005,7 +2089,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun loadSampleShopData() {
         viewModelScope.launch {
-            repository.loadSampleShopData()
+            val activeBiz = activeWorkspaceBusinessId()
+            repository.loadSampleShopData(businessId = activeBiz)
+            refreshOrganizationSummary(activeBiz)
             refreshReports()
             notifyDriveBackupDirty()
             _statusMessage.value = s().msgSampleCatalogLoaded
@@ -2822,7 +2908,25 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun signOut(context: Context) {
+        val leavingSession = _permissionSession.value
+        val wasCloudEmployee = leavingSession.accountType == AccountType.EMPLOYEE && leavingSession.roleId != "local_cashier"
+        val leavingWorkspace = _activeBusinessId.value
         viewModelScope.launch {
+            if (wasCloudEmployee && leavingSession.businessId.isNotBlank() && leavingSession.actorUid.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    employeeCloudSync.updateEmployeePresence(
+                        shopOwnerUid = leavingSession.businessId,
+                        employeeUid = leavingSession.actorUid,
+                        email = leavingSession.actorEmail,
+                        fullName = leavingSession.actorName,
+                        roleName = leavingSession.roleName,
+                        workspaceBusinessId = leavingWorkspace,
+                        isOnWork = false,
+                        workStartedAtMs = 0L,
+                        endedBy = "sign_out"
+                    )
+                }
+            }
             cancelCloudListeners()
             GoogleAuthHelper.signOut(context) {
                 firestoreRepo.removeAllListeners()
@@ -2835,6 +2939,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             biometricManager.configStore.setLastBoundUid(null)
             _showBiometricEnrollPrompt.value = false
             _biometricStatusMessage.value = null
+            _employeePresenceMap.value = emptyMap()
+            _isEmployeeOnWork.value = false
+            _employeeWorkStartedAtMs.value = 0L
             _firebaseUser.value = null
             _accountBootstrapState.value = null
             _signInError.value = null
@@ -3132,15 +3239,23 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 _permissionSession.value = session
                 securityService.saveCachedEmployeeSession(session)
                 _currentRole.value = UserRole.CASHIER
+                val assignedWorkspaceId = employeeMembership.workspaceBusinessId.ifBlank { employeeMembership.businessId }
+                if (assignedWorkspaceId.isNotBlank()) {
+                    _activeBusinessId.value = assignedWorkspaceId
+                }
                 val sp = employeeMembership.shopProfile
-                if (sp != null) {
+                val resolvedEmpShopName = employeeMembership.workspaceBusinessName
+                    .ifBlank { sp?.shopName.orEmpty() }
+                    .ifBlank { _shopSettings.value.shopName }
+                if (sp != null || employeeMembership.workspaceBusinessName.isNotBlank() || assignedWorkspaceId.isNotBlank()) {
                     val mergedEmpSettings = _shopSettings.value.copy(
-                        shopName = sp.shopName.ifBlank { _shopSettings.value.shopName },
-                        shopType = sp.shopType.ifBlank { _shopSettings.value.shopType },
-                        currency = sp.currency.ifBlank { _shopSettings.value.currency },
-                        taxRateBps = sp.taxRateBps,
-                        costingMethod = sp.costingMethod.ifBlank { _shopSettings.value.costingMethod },
-                        allowNegativeStock = sp.allowNegativeStock,
+                        shopName = resolvedEmpShopName,
+                        shopType = sp?.shopType?.ifBlank { _shopSettings.value.shopType } ?: _shopSettings.value.shopType,
+                        currency = sp?.currency?.ifBlank { _shopSettings.value.currency } ?: _shopSettings.value.currency,
+                        taxRateBps = sp?.taxRateBps ?: _shopSettings.value.taxRateBps,
+                        costingMethod = sp?.costingMethod?.ifBlank { _shopSettings.value.costingMethod } ?: _shopSettings.value.costingMethod,
+                        allowNegativeStock = sp?.allowNegativeStock ?: _shopSettings.value.allowNegativeStock,
+                        activeBusinessId = assignedWorkspaceId.ifBlank { _shopSettings.value.activeBusinessId },
                         onboardingCompleted = true
                     )
                     _shopSettings.value = mergedEmpSettings
@@ -3161,7 +3276,25 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
                 attachLiveRoleObserver(employeeMembership.businessId, employeeMembership.roleId)
                 if (empStatus == EmployeeAccountStatus.ACTIVE) {
+                    val startMs = System.currentTimeMillis()
+                    _isEmployeeOnWork.value = true
+                    _employeeWorkStartedAtMs.value = startMs
                     startTwoWayBusinessSync(employeeMembership.businessId, session, pushOwnerSnapshot = false)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        employeeCloudSync.updateEmployeePresence(
+                            shopOwnerUid = employeeMembership.businessId,
+                            employeeUid = user.uid,
+                            email = user.email.orEmpty(),
+                            fullName = session.actorName,
+                            roleName = session.roleName,
+                            workspaceBusinessId = assignedWorkspaceId,
+                            isOnWork = true,
+                            workStartedAtMs = startMs
+                        )
+                    }
+                } else {
+                    _isEmployeeOnWork.value = false
+                    _employeeWorkStartedAtMs.value = 0L
                 }
                 cloudSyncJobs += viewModelScope.launch {
                     employeeCloudSync.observeMembership(user.uid).collect { live ->
@@ -3446,6 +3579,13 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         if (pushOwnerSnapshot && session.isOwner) {
             twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
                 employeeCloudSync.pushOwnerCatalogSnapshot(businessId, session, db)
+            }
+        }
+        if (session.isOwner || session.has(AppPermission.EMPLOYEES_VIEW)) {
+            twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
+                employeeCloudSync.observeEmployeePresence(businessId).collect { map ->
+                    _employeePresenceMap.value = map
+                }
             }
         }
         twoWaySyncJobs += viewModelScope.launch(Dispatchers.IO) {
@@ -3936,10 +4076,45 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun activeWorkspaceBusinessId(): String {
+        val bizList = businesses.value
+        return _activeBusinessId.value.ifBlank {
+            bizList.firstOrNull { it.isDefault }?.businessId
+                ?: bizList.firstOrNull()?.businessId
+                ?: currentBusinessId()
+        }
+    }
+
+    private fun workspaceBusinessName(bizId: String): String {
+        val bizList = businesses.value
+        val match = bizList.firstOrNull { it.businessId == bizId }
+        if (match != null && match.name.isNotBlank()) return match.name
+        val defaultBiz = bizList.firstOrNull { it.isDefault } ?: bizList.firstOrNull()
+        if (bizId.isBlank() || bizId == defaultBiz?.businessId || bizId == currentBusinessId()) {
+            return defaultBiz?.name?.ifBlank { _shopSettings.value.shopName } ?: _shopSettings.value.shopName.ifBlank { "Main Business" }
+        }
+        return "another business account"
+    }
+
     fun saveEmployee(employee: ShopUserEntity) {
         val actor = _permissionSession.value
+        val activeBizId = activeWorkspaceBusinessId()
+        val defaultBizId = businesses.value.firstOrNull { it.isDefault }?.businessId
+            ?: businesses.value.firstOrNull()?.businessId
+            ?: currentBusinessId()
+        val scopedEmployee = if (employee.id == 0L) {
+            employee.copy(businessId = activeBizId)
+        } else {
+            employee
+        }
         viewModelScope.launch {
-            accessControlRepository.saveEmployee(actor, employee)
+            accessControlRepository.saveEmployee(
+                actor = actor,
+                employee = scopedEmployee,
+                activeBusinessId = activeBizId,
+                defaultBusinessId = defaultBizId,
+                businessNameLookup = { workspaceBusinessName(it) }
+            )
                 .onSuccess { saved ->
                     val bid = currentBusinessId()
                     if (bid.isNotBlank() && _firebaseUser.value != null && saved.email.isNotBlank()) {
@@ -3947,14 +4122,24 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         val roleName = roleObj?.name ?: saved.role
                         val branchName = branches.value.firstOrNull { it.branchKey == saved.branchId }?.name.orEmpty()
                         val deptName = departments.value.firstOrNull { it.departmentKey == saved.departmentId }?.name.orEmpty()
+                        val wsBizId = saved.businessId.ifBlank { activeBizId }
+                        val wsBizName = workspaceBusinessName(wsBizId)
                         val inviteResult = withContext(Dispatchers.IO) {
                             if (roleObj != null) employeeCloudSync.syncRole(bid, roleObj)
-                            employeeCloudSync.createOrUpdateEmployeeInvite(bid, saved, roleName, branchName, deptName)
+                            employeeCloudSync.createOrUpdateEmployeeInvite(
+                                businessId = bid,
+                                employee = saved,
+                                roleName = roleName,
+                                branchName = branchName,
+                                departmentName = deptName,
+                                workspaceBusinessId = wsBizId,
+                                workspaceBusinessName = wsBizName
+                            )
                         }
                         if (inviteResult.isSuccess) {
-                            _statusMessage.value = "Saved '${saved.name}'. They can sign in with ${saved.email} to enter directly (no setup or payment needed)."
+                            _statusMessage.value = "Saved '${saved.name}' under $wsBizName. They can sign in with ${saved.email} to enter directly (no setup or payment needed)."
                         } else {
-                            _statusMessage.value = "Saved locally. Connect online to send ${saved.email}'s sign-in access."
+                            _statusMessage.value = "Saved locally under $wsBizName. Connect online to send ${saved.email}'s sign-in access."
                         }
                     } else {
                         _statusMessage.value = "Saved employee '${saved.name}'."
@@ -3967,6 +4152,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun changeEmployeeRole(employee: ShopUserEntity, newRole: CustomRoleEntity) {
         val actor = _permissionSession.value
+        val activeBizId = activeWorkspaceBusinessId()
         viewModelScope.launch {
             accessControlRepository.changeEmployeeRole(actor, employee, newRole)
                 .onSuccess { updated ->
@@ -3974,8 +4160,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     if (bid.isNotBlank() && _firebaseUser.value != null && updated.email.isNotBlank()) {
                         val branchName = branches.value.firstOrNull { it.branchKey == updated.branchId }?.name.orEmpty()
                         val deptName = departments.value.firstOrNull { it.departmentKey == updated.departmentId }?.name.orEmpty()
+                        val wsBizId = updated.businessId.ifBlank { activeBizId }
+                        val wsBizName = workspaceBusinessName(wsBizId)
                         launch(Dispatchers.IO) {
-                            employeeCloudSync.createOrUpdateEmployeeInvite(bid, updated, newRole.name, branchName, deptName)
+                            employeeCloudSync.createOrUpdateEmployeeInvite(
+                                businessId = bid,
+                                employee = updated,
+                                roleName = newRole.name,
+                                branchName = branchName,
+                                departmentName = deptName,
+                                workspaceBusinessId = wsBizId,
+                                workspaceBusinessName = wsBizName
+                            )
                         }
                     }
                     _statusMessage.value = "Updated ${updated.name}'s role to ${newRole.name}."
@@ -3986,6 +4182,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun changeEmployeeStatus(employee: ShopUserEntity, newStatus: EmployeeAccountStatus) {
         val actor = _permissionSession.value
+        val activeBizId = activeWorkspaceBusinessId()
         viewModelScope.launch {
             accessControlRepository.changeEmployeeStatus(actor, employee, newStatus)
                 .onSuccess { updated ->
@@ -3994,8 +4191,18 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         val roleName = customRoles.value.firstOrNull { it.roleKey == updated.roleId }?.name ?: updated.role
                         val branchName = branches.value.firstOrNull { it.branchKey == updated.branchId }?.name.orEmpty()
                         val deptName = departments.value.firstOrNull { it.departmentKey == updated.departmentId }?.name.orEmpty()
+                        val wsBizId = updated.businessId.ifBlank { activeBizId }
+                        val wsBizName = workspaceBusinessName(wsBizId)
                         launch(Dispatchers.IO) {
-                            employeeCloudSync.createOrUpdateEmployeeInvite(bid, updated, roleName, branchName, deptName)
+                            employeeCloudSync.createOrUpdateEmployeeInvite(
+                                businessId = bid,
+                                employee = updated,
+                                roleName = roleName,
+                                branchName = branchName,
+                                departmentName = deptName,
+                                workspaceBusinessId = wsBizId,
+                                workspaceBusinessName = wsBizName
+                            )
                         }
                     }
                     _statusMessage.value = "Set ${updated.name} status to ${newStatus.name.lowercase().replaceFirstChar { it.uppercase() }}."
@@ -4005,14 +4212,101 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadEmployeeActivity(employee: ShopUserEntity) {
+        val isDef = isDefaultActiveBusiness(employee.businessId.ifBlank { activeWorkspaceBusinessId() }, businesses.value)
         viewModelScope.launch(Dispatchers.IO) {
-            val snap = accessControlRepository.getEmployeeActivity(employee)
+            val snap = accessControlRepository.getEmployeeActivity(employee, isDefaultBusiness = isDef)
             _selectedEmployeeActivity.value = snap
         }
     }
 
     fun clearEmployeeActivity() {
         _selectedEmployeeActivity.value = null
+    }
+
+    fun toggleEmployeeWorkStatus(onWork: Boolean) {
+        val session = _permissionSession.value
+        if (session.accountType != AccountType.EMPLOYEE || session.roleId == "local_cashier" || !session.isActive) return
+        val started = if (onWork) System.currentTimeMillis() else 0L
+        _isEmployeeOnWork.value = onWork
+        _employeeWorkStartedAtMs.value = started
+        syncMyEmployeePresence(onWork)
+        _statusMessage.value = if (onWork) "Shift started — marked On Work." else "Shift ended — marked Off Work."
+    }
+
+    private fun syncMyEmployeePresence(onWork: Boolean) {
+        val session = _permissionSession.value
+        if (session.accountType != AccountType.EMPLOYEE || session.roleId == "local_cashier") return
+        if (session.businessId.isBlank() || session.actorUid.isBlank()) return
+        val started = if (onWork) _employeeWorkStartedAtMs.value.takeIf { it > 0L } ?: System.currentTimeMillis() else 0L
+        _employeeWorkStartedAtMs.value = started
+        val wsBizId = _activeBusinessId.value.ifBlank { session.businessId }
+        viewModelScope.launch(Dispatchers.IO) {
+            employeeCloudSync.updateEmployeePresence(
+                shopOwnerUid = session.businessId,
+                employeeUid = session.actorUid,
+                email = session.actorEmail,
+                fullName = session.actorName,
+                roleName = session.roleName,
+                workspaceBusinessId = wsBizId,
+                isOnWork = onWork,
+                workStartedAtMs = started
+            )
+        }
+    }
+
+    fun ownerEndEmployeeShift(employee: ShopUserEntity) {
+        val actor = _permissionSession.value
+        if (!actor.isOwner) return
+        val shopOwnerUid = currentBusinessId()
+        val presence = _employeePresenceMap.value[employee.firebaseUid]
+            ?: _employeePresenceMap.value[employee.email.trim().lowercase()]
+        val empUid = presence?.uid?.ifBlank { employee.firebaseUid } ?: employee.firebaseUid
+        if (shopOwnerUid.isBlank() || empUid.isBlank()) {
+            _statusMessage.value = "${employee.name} has not signed in yet."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = employeeCloudSync.updateEmployeePresence(
+                shopOwnerUid = shopOwnerUid,
+                employeeUid = empUid,
+                email = employee.email,
+                fullName = employee.name,
+                roleName = employee.role,
+                workspaceBusinessId = employee.businessId.ifBlank { activeWorkspaceBusinessId() },
+                isOnWork = false,
+                workStartedAtMs = 0L,
+                endedBy = "owner"
+            )
+            withContext(Dispatchers.Main) {
+                _statusMessage.value = if (res.isSuccess) {
+                    "Ended shift for ${employee.name}."
+                } else {
+                    res.exceptionOrNull()?.message ?: "Unable to end shift."
+                }
+            }
+        }
+    }
+
+    fun deleteEmployee(employee: ShopUserEntity) {
+        val actor = _permissionSession.value
+        viewModelScope.launch {
+            accessControlRepository.deleteEmployee(actor, employee)
+                .onSuccess {
+                    val bid = currentBusinessId()
+                    if (bid.isNotBlank() && _firebaseUser.value != null && actor.isOwner) {
+                        val presence = _employeePresenceMap.value[employee.firebaseUid]
+                            ?: _employeePresenceMap.value[employee.email.trim().lowercase()]
+                        val empToDelete = if (employee.firebaseUid.isBlank() && presence != null) {
+                            employee.copy(firebaseUid = presence.uid)
+                        } else employee
+                        launch(Dispatchers.IO) {
+                            employeeCloudSync.deleteRemoteEmployee(bid, empToDelete)
+                        }
+                    }
+                    _statusMessage.value = "Removed employee '${employee.name}'."
+                }
+                .onFailure { _statusMessage.value = it.message ?: "Unable to remove employee." }
+        }
     }
 
     fun saveBranch(branch: BranchEntity) {
@@ -4311,6 +4605,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun switchActiveBusiness(businessId: String) {
         _activeBusinessId.value = businessId
+        _selectedEmployeeActivity.value = null
         val updatedSettings = _shopSettings.value.copy(activeBusinessId = businessId)
         securityService.saveShopSettings(updatedSettings)
         _shopSettings.value = updatedSettings

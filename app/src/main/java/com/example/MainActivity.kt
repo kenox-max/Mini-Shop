@@ -467,9 +467,18 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
             val backStackEntry by navController.currentBackStackEntryAsState()
             val currentDestination = backStackEntry?.destination
 
+            LaunchedEffect(firebaseUser?.uid) {
+                resumeRoute = AppRoute.Dashboard
+            }
+
             LaunchedEffect(Unit) {
-                if (resumeRoute != AppRoute.Dashboard) {
-                    navController.navigate(resumeRoute) { launchSingleTop = true }
+                val safeResume = if (isCloudEmployee && (resumeRoute == AppRoute.SecurityBackup || resumeRoute == AppRoute.AdminConsole)) {
+                    AppRoute.Dashboard
+                } else {
+                    resumeRoute
+                }
+                if (safeResume != AppRoute.Dashboard) {
+                    navController.navigate(safeResume) { launchSingleTop = true }
                 }
             }
 
@@ -513,12 +522,12 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                         AppRoute.EmployeesRoles -> AppPermission.EMPLOYEES_VIEW
                         AppRoute.BusinessModulesSettings -> AppPermission.SETTINGS_BUSINESS
                         AppRoute.OrganizationHub -> AppPermission.SETTINGS_BUSINESS
-                        AppRoute.SecurityBackup -> null // Owner-only in multi-device mode
+                        AppRoute.SecurityBackup -> null // Employee-scoped Settings & Security allowed
                         AppRoute.Reports -> null // Checked with hasAny below
                         else -> null
                     }
                     val allowed = when (route) {
-                        AppRoute.SecurityBackup -> false
+                        AppRoute.SecurityBackup -> true
                         AppRoute.AdminConsole -> false
                         AppRoute.Reports -> permissionSession.hasAny(
                             AppPermission.REPORTS_SALES,
@@ -898,6 +907,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val pendingProfileCloudSync by vm.pendingProfileCloudSync.collectAsStateWithLifecycle()
                                     val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
                                     val syncSummary by vm.syncStatusSummary.collectAsStateWithLifecycle()
+                                    val isEmployeeOnWork by vm.isEmployeeOnWork.collectAsStateWithLifecycle()
+                                    val employeeWorkStartedAtMs by vm.employeeWorkStartedAtMs.collectAsStateWithLifecycle()
                                     SettingsBackupSecurityScreen(
                                         settings = shopSettings,
                                         currentLanguage = language,
@@ -961,7 +972,13 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onToggleBiometricWeakFallback = vm::setBiometricAllowWeakFallback,
                                         onOpenDeviceBiometricSettings = ::openDeviceBiometricSettings,
                                         syncStatusSummary = syncSummary,
-                                        onOpenSyncStatus = { navController.navigate(AppRoute.SyncStatus) }
+                                        onOpenSyncStatus = { navController.navigate(AppRoute.SyncStatus) },
+                                        isCloudEmployee = isCloudEmployee,
+                                        employeeName = permissionSession.actorName,
+                                        employeeRoleName = permissionSession.roleName,
+                                        isEmployeeOnWork = isEmployeeOnWork,
+                                        employeeWorkStartedAtMs = employeeWorkStartedAtMs,
+                                        onToggleEmployeeWorkStatus = vm::toggleEmployeeWorkStatus
                                     )
                                 }
 
@@ -1321,7 +1338,13 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val customRoles by vm.customRoles.collectAsStateWithLifecycle()
                                     val branches by vm.branches.collectAsStateWithLifecycle()
                                     val departments by vm.departments.collectAsStateWithLifecycle()
+                                    val businesses by vm.businesses.collectAsStateWithLifecycle()
+                                    val activeBizId by vm.activeBusinessId.collectAsStateWithLifecycle()
+                                    val activeBizName = businesses.firstOrNull { it.businessId == activeBizId }?.name
+                                        ?: businesses.firstOrNull { it.isDefault }?.name
+                                        ?: shopSettings.shopName
                                     val selectedActivity by vm.selectedEmployeeActivity.collectAsStateWithLifecycle()
+                                    val employeePresenceMap by vm.employeePresenceMap.collectAsStateWithLifecycle()
                                     val allowMultiBranch = shopSettings.hasMultipleBranches || branches.size > 1
                                     EmployeeRolesManagementScreen(
                                         language = language,
@@ -1345,6 +1368,11 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         onSaveDepartment = vm::saveDepartment,
                                         onDeleteDepartment = vm::deleteDepartment,
                                         allowMultiBranch = allowMultiBranch,
+                                        activeBusinessName = activeBizName,
+                                        hasMultipleBusinesses = businesses.size > 1 || shopSettings.hasMultipleBusinesses,
+                                        presenceMap = employeePresenceMap,
+                                        onEndEmployeeShift = vm::ownerEndEmployeeShift,
+                                        onDeleteEmployee = vm::deleteEmployee,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }

@@ -280,6 +280,23 @@ service cloud.firestore {
         allow delete: if isAdmin() || isShopOwner(shopId);
       }
 
+      // Live employee work presence (employee updates ONLY their own doc; owner/admin reads & can end shift)
+      match /employee_presence/{uid} {
+        allow get: if isAdmin() || isShopOwner(shopId) || (isActiveEmployeeOf(shopId) && uid == request.auth.uid);
+        allow list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'employees.view');
+        allow create, update: if isAdmin() || isShopOwner(shopId) || (
+          isActiveEmployeeOf(shopId) &&
+          uid == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'uid', 'email', 'fullName', 'roleName', 'workspaceBusinessId',
+            'isOnWork', 'workStartedAtMs', 'lastSeenAtMs', 'endedBy', 'updatedAt'
+          ]) &&
+          request.resource.data.isOnWork is bool &&
+          isSafeTimestamp(request.resource.data.updatedAt)
+        );
+        allow delete: if isAdmin() || isShopOwner(shopId);
+      }
+
       // Optional branches & departments
       match /branches/{branchId} {
         allow get, list: if canAccessShop(shopId);

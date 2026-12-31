@@ -47,7 +47,21 @@ data class CloudEmployeeMembership(
     val departmentId: String = "",
     val departmentName: String = "",
     val permissions: Set<AppPermission> = emptySet(),
-    val shopProfile: CloudShopProfile? = null
+    val shopProfile: CloudShopProfile? = null,
+    val workspaceBusinessId: String = "",
+    val workspaceBusinessName: String = ""
+)
+
+data class EmployeePresenceSnapshot(
+    val uid: String = "",
+    val email: String = "",
+    val fullName: String = "",
+    val roleName: String = "",
+    val workspaceBusinessId: String = "",
+    val isOnWork: Boolean = false,
+    val workStartedAtMs: Long = 0L,
+    val lastSeenAtMs: Long = 0L,
+    val endedBy: String = ""
 )
 
 /**
@@ -108,7 +122,9 @@ class EmployeeCloudSyncRepository(context: Context) {
                     departmentId = memberSnap.getString("departmentId").orEmpty(),
                     departmentName = memberSnap.getString("departmentName").orEmpty(),
                     permissions = AppPermission.parseKeys(rawPerms),
-                    shopProfile = shopSnap?.toObject(CloudShopProfile::class.java)
+                    shopProfile = shopSnap?.toObject(CloudShopProfile::class.java),
+                    workspaceBusinessId = memberSnap.getString("workspaceBusinessId").orEmpty(),
+                    workspaceBusinessName = memberSnap.getString("workspaceBusinessName").orEmpty()
                 )
             }
 
@@ -154,6 +170,8 @@ class EmployeeCloudSyncRepository(context: Context) {
                 "branchName" to invite.getString("branchName").orEmpty(),
                 "departmentId" to departmentId,
                 "departmentName" to invite.getString("departmentName").orEmpty(),
+                "workspaceBusinessId" to invite.getString("workspaceBusinessId").orEmpty(),
+                "workspaceBusinessName" to invite.getString("workspaceBusinessName").orEmpty(),
                 "inviteId" to invite.id,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -188,7 +206,9 @@ class EmployeeCloudSyncRepository(context: Context) {
                 departmentId = departmentId,
                 departmentName = invite.getString("departmentName").orEmpty(),
                 permissions = AppPermission.parseKeys(rawPerms),
-                shopProfile = shopSnap?.toObject(CloudShopProfile::class.java)
+                shopProfile = shopSnap?.toObject(CloudShopProfile::class.java),
+                workspaceBusinessId = invite.getString("workspaceBusinessId").orEmpty(),
+                workspaceBusinessName = invite.getString("workspaceBusinessName").orEmpty()
             )
         } catch (e: Exception) {
             Log.w(TAG, "Unable to resolve employee membership: ${e.message}")
@@ -216,7 +236,9 @@ class EmployeeCloudSyncRepository(context: Context) {
                     branchId = snap.getString("branchId").orEmpty(),
                     branchName = snap.getString("branchName").orEmpty(),
                     departmentId = snap.getString("departmentId").orEmpty(),
-                    departmentName = snap.getString("departmentName").orEmpty()
+                    departmentName = snap.getString("departmentName").orEmpty(),
+                    workspaceBusinessId = snap.getString("workspaceBusinessId").orEmpty(),
+                    workspaceBusinessName = snap.getString("workspaceBusinessName").orEmpty()
                 )
             )
         }
@@ -279,7 +301,9 @@ class EmployeeCloudSyncRepository(context: Context) {
         employee: ShopUserEntity,
         roleName: String,
         branchName: String,
-        departmentName: String
+        departmentName: String,
+        workspaceBusinessId: String = "",
+        workspaceBusinessName: String = ""
     ): Result<Unit> = runCatching {
         val db = firestoreOrNull() ?: return@runCatching
         val cleanEmail = employee.email.trim().lowercase()
@@ -299,6 +323,8 @@ class EmployeeCloudSyncRepository(context: Context) {
                     "branchName" to branchName,
                     "departmentId" to employee.departmentId,
                     "departmentName" to departmentName,
+                    "workspaceBusinessId" to workspaceBusinessId.ifBlank { employee.businessId },
+                    "workspaceBusinessName" to workspaceBusinessName,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -314,6 +340,8 @@ class EmployeeCloudSyncRepository(context: Context) {
                         "branchName" to branchName,
                         "departmentId" to employee.departmentId,
                         "departmentName" to departmentName,
+                        "workspaceBusinessId" to workspaceBusinessId.ifBlank { employee.businessId },
+                        "workspaceBusinessName" to workspaceBusinessName,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -331,6 +359,8 @@ class EmployeeCloudSyncRepository(context: Context) {
                         "branchName" to branchName,
                         "departmentId" to employee.departmentId,
                         "departmentName" to departmentName,
+                        "workspaceBusinessId" to workspaceBusinessId.ifBlank { employee.businessId },
+                        "workspaceBusinessName" to workspaceBusinessName,
                         "status" to "PENDING",
                         "expiresAt" to expiresAt,
                         "createdAt" to FieldValue.serverTimestamp()
@@ -362,6 +392,96 @@ class EmployeeCloudSyncRepository(context: Context) {
             )
         }
     }
+
+    suspend fun updateEmployeePresence(
+        shopOwnerUid: String,
+        employeeUid: String,
+        email: String,
+        fullName: String,
+        roleName: String,
+        workspaceBusinessId: String,
+        isOnWork: Boolean,
+        workStartedAtMs: Long,
+        endedBy: String = ""
+    ): Result<Unit> = runCatching {
+        val db = firestoreOrNull() ?: return@runCatching
+        if (shopOwnerUid.isBlank() || employeeUid.isBlank()) return@runCatching
+        val now = System.currentTimeMillis()
+        db.collection("shop_profiles").document(shopOwnerUid)
+            .collection("employee_presence").document(employeeUid)
+            .set(
+                mapOf(
+                    "uid" to employeeUid,
+                    "email" to email.trim().lowercase(),
+                    "fullName" to fullName,
+                    "roleName" to roleName,
+                    "workspaceBusinessId" to workspaceBusinessId,
+                    "isOnWork" to isOnWork,
+                    "workStartedAtMs" to (if (isOnWork && workStartedAtMs > 0L) workStartedAtMs else if (isOnWork) now else 0L),
+                    "lastSeenAtMs" to now,
+                    "endedBy" to endedBy,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+    }.onFailure { Log.w(TAG, "updateEmployeePresence skipped: ${it.message}") }
+
+    fun observeEmployeePresence(shopOwnerUid: String): Flow<Map<String, EmployeePresenceSnapshot>> = callbackFlow {
+        val db = firestoreOrNull()
+        if (db == null || shopOwnerUid.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("shop_profiles").document(shopOwnerUid)
+            .collection("employee_presence")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val byKey = mutableMapOf<String, EmployeePresenceSnapshot>()
+                for (doc in snap.documents) {
+                    val uid = doc.getString("uid").orEmpty().ifBlank { doc.id }
+                    val email = doc.getString("email").orEmpty().trim().lowercase()
+                    val item = EmployeePresenceSnapshot(
+                        uid = uid,
+                        email = email,
+                        fullName = doc.getString("fullName").orEmpty(),
+                        roleName = doc.getString("roleName").orEmpty(),
+                        workspaceBusinessId = doc.getString("workspaceBusinessId").orEmpty(),
+                        isOnWork = doc.getBoolean("isOnWork") ?: false,
+                        workStartedAtMs = (doc.get("workStartedAtMs") as? Number)?.toLong() ?: 0L,
+                        lastSeenAtMs = (doc.get("lastSeenAtMs") as? Number)?.toLong() ?: 0L,
+                        endedBy = doc.getString("endedBy").orEmpty()
+                    )
+                    if (uid.isNotBlank()) byKey[uid] = item
+                    if (email.isNotBlank()) byKey[email] = item
+                }
+                trySend(byKey)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun deleteRemoteEmployee(businessId: String, employee: ShopUserEntity): Result<Unit> = runCatching {
+        val db = firestoreOrNull() ?: return@runCatching
+        val cleanEmail = employee.email.trim().lowercase()
+        if (businessId.isBlank()) return@runCatching
+        if (cleanEmail.isNotBlank()) {
+            val empDocId = safeId("${businessId}_${cleanEmail}")
+            runCatching {
+                db.collection("shop_profiles").document(businessId)
+                    .collection("employees").document(empDocId).delete().await()
+            }
+            runCatching {
+                db.collection("employee_invites").document(empDocId).delete().await()
+            }
+        }
+        if (employee.firebaseUid.isNotBlank()) {
+            runCatching {
+                db.collection("memberships").document(employee.firebaseUid).delete().await()
+            }
+            runCatching {
+                db.collection("shop_profiles").document(businessId)
+                    .collection("employee_presence").document(employee.firebaseUid).delete().await()
+            }
+        }
+    }.onFailure { Log.w(TAG, "deleteRemoteEmployee skipped: ${it.message}") }
 
     suspend fun syncBranch(businessId: String, branch: BranchEntity) {
         val db = firestoreOrNull() ?: return
@@ -573,7 +693,8 @@ class EmployeeCloudSyncRepository(context: Context) {
                     val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val sku = doc.getString("sku").orEmpty()
                     val stockQty = (doc.get("stockQty") as? Number)?.toInt() ?: 0
-                    val stockQtyMilli = (doc.get("stockQtyMilli") as? Number)?.toLong() ?: (stockQty.toLong() * 1000L)
+                    val rawStockMilli = (doc.get("stockQtyMilli") as? Number)?.toLong() ?: 0L
+                    val stockQtyMilli = if (rawStockMilli == 0L && stockQty != 0) stockQty.toLong() * 1000L else rawStockMilli
                     val expMs = (doc.get("expiryDateMs") as? Number)?.toLong()?.takeIf { it > 0L }
                     ProductEntity(
                         name = name,

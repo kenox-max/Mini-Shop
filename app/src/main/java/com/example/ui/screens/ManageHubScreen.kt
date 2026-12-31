@@ -297,16 +297,14 @@ fun ManageHubScreen(
                 modifier = Modifier.testTag("manage_subscription")
             )
         }
-        if (!isCloudEmployee) {
-            item {
-                ManageTile(
-                    title = strings.backupAndSecurity,
-                    icon = Icons.Default.Security,
-                    locked = isCashier,
-                    onClick = { onNavigate(AppRoute.SecurityBackup) },
-                    modifier = Modifier.testTag("manage_security")
-                )
-            }
+        item {
+            ManageTile(
+                title = if (isCloudEmployee) "Settings & Security" else strings.backupAndSecurity,
+                icon = Icons.Default.Security,
+                locked = !isCloudEmployee && isCashier,
+                onClick = { onNavigate(AppRoute.SecurityBackup) },
+                modifier = Modifier.testTag("manage_security")
+            )
         }
         item {
             ManageTile(
