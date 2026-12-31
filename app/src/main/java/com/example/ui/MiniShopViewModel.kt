@@ -560,7 +560,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _permissionSession = MutableStateFlow(
-        if (_currentRole.value == UserRole.CASHIER && _isOwnerPasswordSet.value) {
+        securityService.getCachedEmployeeSession() ?: if (_currentRole.value == UserRole.CASHIER && _isOwnerPasswordSet.value) {
             PermissionSession.localCashier(
                 name = _activeCashierName.value,
                 allowFlexibleSelling = _shopSettings.value.allowCashierFlexibleSelling
@@ -840,16 +840,22 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         }
         if (result is VerifyPasswordResult.Success || result is VerifyPasswordResult.NotConfigured) {
             _isAppUnlockedForSession.value = true
-            securityService.setCurrentRole(UserRole.OWNER)
-            _currentRole.value = UserRole.OWNER
-            if (_permissionSession.value.roleId == "local_cashier" || _permissionSession.value.isOwner) {
-                val u = _firebaseUser.value
-                _permissionSession.value = PermissionSession.owner(
-                    businessId = u?.uid.orEmpty(),
-                    uid = u?.uid.orEmpty(),
-                    name = _shopSettings.value.ownerName.ifBlank { "Owner" },
-                    email = u?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
-                )
+            val isCloudEmp = _permissionSession.value.accountType == AccountType.EMPLOYEE &&
+                _permissionSession.value.roleId != "local_cashier"
+            if (isCloudEmp) {
+                _currentRole.value = UserRole.CASHIER
+            } else {
+                securityService.setCurrentRole(UserRole.OWNER)
+                _currentRole.value = UserRole.OWNER
+                if (_permissionSession.value.roleId == "local_cashier" || _permissionSession.value.isOwner) {
+                    val u = _firebaseUser.value
+                    _permissionSession.value = PermissionSession.owner(
+                        businessId = u?.uid.orEmpty(),
+                        uid = u?.uid.orEmpty(),
+                        name = _shopSettings.value.ownerName.ifBlank { "Owner" },
+                        email = u?.email.orEmpty().ifBlank { _shopSettings.value.ownerEmail }
+                    )
+                }
             }
         }
         return result
@@ -2781,6 +2787,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
             _showDriveRestoreDialog.value = false
             _firebaseUser.value = null
             _accountBootstrapState.value = null
+            securityService.clearCachedEmployeeSession()
             _permissionSession.value = PermissionSession.owner(
                 name = _shopSettings.value.ownerName.ifBlank { "Owner" },
                 email = _shopSettings.value.ownerEmail
@@ -3031,6 +3038,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     private fun onFirebaseAuthenticated(user: FirebaseUser) {
         _firebaseUser.value = user
+        securityService.getCachedEmployeeSession(user.uid)?.let { cachedEmp ->
+            _permissionSession.value = cachedEmp
+            _currentRole.value = UserRole.CASHIER
+        }
         refreshBiometricState(offerEnrollmentAfterLogin = false)
         lastSyncWasPermissionDenied = false
         cancelCloudListeners()
@@ -3059,6 +3070,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     departmentName = employeeMembership.departmentName
                 )
                 _permissionSession.value = session
+                securityService.saveCachedEmployeeSession(session)
                 _currentRole.value = UserRole.CASHIER
                 val sp = employeeMembership.shopProfile
                 if (sp != null) {
@@ -3108,6 +3120,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                                 permissions = if (liveStatus == EmployeeAccountStatus.ACTIVE) _permissionSession.value.permissions else emptySet()
                             )
                             _permissionSession.value = updatedSession
+                            securityService.saveCachedEmployeeSession(updatedSession)
                             _accountBootstrapState.value = _accountBootstrapState.value?.copy(
                                 accountStatus = liveStatus.name,
                                 isDeactivated = liveStatus == EmployeeAccountStatus.DEACTIVATED,
@@ -3182,6 +3195,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 )
                 withContext(Dispatchers.IO) { securityService.saveShopSettings(merged) }
                 _shopSettings.value = merged
+                securityService.clearCachedEmployeeSession()
                 _permissionSession.value = PermissionSession.owner(
                     businessId = user.uid,
                     uid = user.uid,
@@ -3333,6 +3347,9 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     )
                     val permsChanged = updated.permissions != cur.permissions
                     _permissionSession.value = updated
+                    if (updated.accountType == AccountType.EMPLOYEE && updated.roleId != "local_cashier") {
+                        securityService.saveCachedEmployeeSession(updated)
+                    }
                     if (permsChanged && updated.isActive) {
                         startTwoWayBusinessSync(businessId, updated, pushOwnerSnapshot = false)
                     }

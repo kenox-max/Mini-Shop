@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.window.DialogProperties
@@ -409,6 +411,34 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                     onSignOut = { vm.signOut(context) }
                 )
             } else if (
+                firebaseReady &&
+                accountBootstrapState == null &&
+                !isCloudEmployee &&
+                !(shopSettings.onboardingCompleted &&
+                    shopSettings.ownerEmail.equals(firebaseUser?.email, ignoreCase = true))
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = "Opening your account…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (
                 !isCloudEmployee && if (firebaseReady) {
                     val sameOwnerLocalDone = shopSettings.onboardingCompleted &&
                         shopSettings.ownerEmail.equals(firebaseUser?.email, ignoreCase = true)
@@ -771,7 +801,8 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                         showMultiBusiness = allowMultiBusiness,
                                         showMultiBranch = allowMultiBranch,
                                         onNavigate = ::navigateWithRbac,
-                                        onOpenCalculator = { showCalculatorDialog = true }
+                                        onOpenCalculator = { showCalculatorDialog = true },
+                                        onSignOut = { vm.signOut(context) }
                                     )
                                 }
 

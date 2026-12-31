@@ -99,7 +99,6 @@ import com.example.data.local.ReportSnapshot
 import com.example.data.local.SaleEntity
 import com.example.ui.components.BusinessAvatar
 import com.example.ui.components.DashboardAppUpdateBanner
-import com.example.ui.components.DashboardDriveBackupBanner
 import com.example.ui.components.DashboardModuleWidgetsSection
 import com.example.ui.components.KpiCard
 import com.example.ui.components.LanguageSelectorPill
@@ -712,19 +711,6 @@ fun DashboardScreen(
                         }
                     }
                 }
-            }
-        }
-
-        val showDriveBanner = canManageDriveBackup && (
-            (driveBackupStatus.enabled && driveBackupStatus.syncStatus == DriveBackupSyncStatus.NEEDS_PERMISSION) ||
-                (!driveBackupStatus.enabled && activeProductCount > 0)
-            )
-        if (showDriveBanner) {
-            item {
-                DashboardDriveBackupBanner(
-                    status = driveBackupStatus,
-                    onActionClick = onDriveBackupBannerClick
-                )
             }
         }
 

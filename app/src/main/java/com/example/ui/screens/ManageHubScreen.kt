@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
@@ -32,12 +33,20 @@ import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,13 +75,15 @@ fun ManageHubScreen(
     showMultiBusiness: Boolean = false,
     showMultiBranch: Boolean = false,
     onNavigate: (AppRoute) -> Unit,
-    onOpenCalculator: () -> Unit = {}
+    onOpenCalculator: () -> Unit = {},
+    onSignOut: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val enabledModules = LocalEnabledModules.current
     val session = LocalPermissionSession.current
     val isCashier = currentRole == UserRole.CASHIER
     val isCloudEmployee = session.accountType == AccountType.EMPLOYEE && session.roleId != "local_cashier"
+    var showEmployeeSignOutConfirm by remember { mutableStateOf(false) }
     val canViewSuppliers = session.isOwner || session.has(AppPermission.INVENTORY_RECEIVE_PURCHASE)
     val canViewCustomers = session.isOwner || session.has(AppPermission.CUSTOMERS_VIEW)
     val canViewExpenses = session.isOwner || session.has(AppPermission.FINANCIAL_VIEW_EXPENSES)
@@ -327,6 +338,91 @@ fun ManageHubScreen(
                 )
             }
         }
+        if (isCloudEmployee) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showEmployeeSignOutConfirm = true }
+                        .testTag("manage_employee_sign_out"),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Sign out",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sign Out",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val emailText = session.actorEmail.ifBlank { session.roleName }
+                            if (emailText.isNotBlank()) {
+                                Text(
+                                    text = emailText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEmployeeSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmployeeSignOutConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Sign Out?") },
+            text = {
+                Text(
+                    "You will be signed out of your employee account. You can sign back in anytime using your invited email."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEmployeeSignOutConfirm = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_employee_sign_out_btn")
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmployeeSignOutConfirm = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 }
 

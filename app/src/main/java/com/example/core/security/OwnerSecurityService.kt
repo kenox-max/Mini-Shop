@@ -211,6 +211,7 @@ class OwnerSecurityService(
         private const val KEY_SHOP_SETTINGS = "shop_settings_json"
         private const val KEY_PENDING_PROFILE_CLOUD_SYNC = "pending_profile_cloud_sync"
         private const val KEY_APP_LAUNCH_LOCK = "owner_app_launch_lock"
+        private const val KEY_CACHED_EMPLOYEE_SESSION = "cached_cloud_employee_session_json"
 
         // Google Drive auto-backup keys
         private const val KEY_DRIVE_AUTO_ENABLED = "drive_auto_backup_enabled"
@@ -294,6 +295,25 @@ class OwnerSecurityService(
 
     fun setPendingProfileCloudSync(pending: Boolean) {
         store.putBoolean(KEY_PENDING_PROFILE_CLOUD_SYNC, pending)
+    }
+
+    fun getCachedEmployeeSession(expectedUid: String? = null): PermissionSession? {
+        val raw = store.getString(KEY_CACHED_EMPLOYEE_SESSION) ?: return null
+        val parsed = runCatching { json.decodeFromString<PermissionSession>(raw) }.getOrNull() ?: return null
+        if (parsed.accountType != AccountType.EMPLOYEE || parsed.roleId == "local_cashier") return null
+        if (!expectedUid.isNullOrBlank() && parsed.actorUid != expectedUid) return null
+        return parsed
+    }
+
+    fun saveCachedEmployeeSession(session: PermissionSession) {
+        if (session.accountType != AccountType.EMPLOYEE || session.roleId == "local_cashier") return
+        runCatching {
+            store.putString(KEY_CACHED_EMPLOYEE_SESSION, json.encodeToString(session))
+        }
+    }
+
+    fun clearCachedEmployeeSession() {
+        store.remove(KEY_CACHED_EMPLOYEE_SESSION)
     }
 
     fun getShopName(): String = getShopSettings().shopName
