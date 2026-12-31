@@ -887,7 +887,7 @@ object CategoryProfileRegistry {
             posTitle = LocalizedLabel("Point of Sale", "ሽያጭ", "Gurgurtaa"),
             emptyCatalogTitle = LocalizedLabel("Your inventory is empty", "ክምችትዎ ባዶ ነው", "Kuusaan keessan duwwaa dha"),
             emptyCatalogSubtitle = LocalizedLabel(
-                "Add your first products or load sample items to start selling right away.",
+                "Add your first products to start selling right away.",
                 "ሽያጭ ለመጀመር የመጀመሪያ እቃዎችዎን ያክሉ።",
                 "Gurgurtaa jalqabuuf meeshaalee jalqabaa dabali."
             ),

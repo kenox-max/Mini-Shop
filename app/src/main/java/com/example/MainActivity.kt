@@ -692,7 +692,6 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                             }
                                         },
                                         onNavigate = ::navigateWithRbac,
-                                        onLoadSampleData = vm::loadSampleShopData,
                                         onOpenReceipt = vm::openReceipt,
                                         driveBackupStatus = driveBackupStatus,
                                         canManageDriveBackup = !isCloudEmployee && (!isOwnerPasswordSet || currentRole == UserRole.OWNER),
@@ -999,7 +998,7 @@ fun MiniShopApp(vm: MiniShopViewModel = viewModel()) {
                                     val businesses by vm.businesses.collectAsStateWithLifecycle()
                                     val branches by vm.branches.collectAsStateWithLifecycle()
                                     val departments by vm.departments.collectAsStateWithLifecycle()
-                                    val allProducts by vm.allProducts.collectAsStateWithLifecycle()
+                                    val allProducts by vm.businessProducts.collectAsStateWithLifecycle()
                                     val branchInv by vm.branchInventory.collectAsStateWithLifecycle()
                                     val transfers by vm.stockTransfers.collectAsStateWithLifecycle()
                                     val transferItems by vm.stockTransferItems.collectAsStateWithLifecycle()

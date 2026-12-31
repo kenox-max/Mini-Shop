@@ -253,8 +253,6 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     private var switchNoticeJob: Job? = null
     private val _pendingNewBusinessScope = MutableStateFlow<BillingScope?>(null)
     val pendingNewBusinessScope: StateFlow<BillingScope?> = _pendingNewBusinessScope.asStateFlow()
-    private val _branchInventory = MutableStateFlow<List<BranchInventoryEntity>>(emptyList())
-    val branchInventory: StateFlow<List<BranchInventoryEntity>> = _branchInventory.asStateFlow()
     private val _stockTransfers = MutableStateFlow<List<StockTransferEntity>>(emptyList())
     val stockTransfers: StateFlow<List<StockTransferEntity>> = _stockTransfers.asStateFlow()
     val pendingBorrowCount: StateFlow<Int> = _stockTransfers
@@ -484,7 +482,11 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         branches,
         _shopSettings
     ) { bizId, rawBranchKey, bizList, branchList, settings ->
-        val effBiz = bizId.ifBlank { bizList.firstOrNull { it.isDefault }?.businessId ?: bizList.firstOrNull()?.businessId.orEmpty() }
+        val effBiz = bizId.ifBlank {
+            bizList.firstOrNull { it.isDefault }?.businessId
+                ?: bizList.firstOrNull()?.businessId
+                ?: currentBusinessId().ifBlank { "default_business" }
+        }
         val effBranch = effectiveBranchKey(rawBranchKey, branchList)
         ScopeContext(
             bizId = effBiz,
@@ -495,24 +497,55 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    val branchInventory: StateFlow<List<BranchInventoryEntity>> = combine(
+        db.organizationDao().observeAllBranchInventory(),
+        activeScopeFlow
+    ) { allInv, scope ->
+        allInv.filter {
+            scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank())
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val businessProducts: StateFlow<List<ProductEntity>> = combine(
+        repository.allProducts,
+        activeScopeFlow
+    ) { products, scope ->
+        products.filter {
+            scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank())
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val allProducts: StateFlow<List<ProductEntity>> = combine(
         repository.allProducts,
-        _branchInventory,
+        db.organizationDao().observeAllBranchInventory(),
         activeScopeFlow
-    ) { products, branchInv, scope ->
-        val stockByProduct = if (scope.multiBranch && scope.branchKey.isNotBlank()) {
-            branchInv.filter { it.businessId == scope.bizId && it.branchKey == scope.branchKey }
-                .associateBy { it.productId }
-        } else emptyMap()
-        products
-            .filter { scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank()) }
-            .map { p ->
-                if (scope.multiBranch && scope.branchKey.isNotBlank()) {
-                    val bi = stockByProduct[p.id]
-                    val qtyMilli = bi?.stockQtyMilli ?: p.stockQtyMilli
-                    p.copy(stockQtyMilli = qtyMilli, stockQty = UnitConversionCalculator.toCompatInt(qtyMilli))
-                } else p
+    ) { products, allBranchInv, scope ->
+        val scopedProducts = products.filter {
+            scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank())
+        }
+        if (!scope.multiBranch || scope.branchKey.isBlank()) {
+            scopedProducts
+        } else {
+            val bizBranchInv = allBranchInv.filter {
+                scope.bizId.isBlank() || it.businessId == scope.bizId || (scope.isDefaultBiz && it.businessId.isBlank())
             }
+            val assignedProductIds = bizBranchInv.mapTo(HashSet()) { it.productId }
+            val stockInCurrentBranch = bizBranchInv
+                .filter { it.branchKey == scope.branchKey }
+                .associateBy { it.productId }
+            scopedProducts.mapNotNull { p ->
+                val bi = stockInCurrentBranch[p.id]
+                when {
+                    bi != null -> p.copy(
+                        stockQtyMilli = bi.stockQtyMilli,
+                        stockQty = UnitConversionCalculator.toCompatInt(bi.stockQtyMilli)
+                    )
+                    p.id in assignedProductIds -> null
+                    scope.isMainBranch -> p
+                    else -> null
+                }
+            }
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeProducts: StateFlow<List<ProductEntity>> = allProducts
@@ -1666,7 +1699,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         actorUid = actor.actorUid,
                         branchId = effectiveBranchKey(_activeBranchKey.value.ifBlank { actor.branchId }, branches.value),
                         departmentId = actor.departmentId,
-                        businessId = accountingBusinessId(),
+                        businessId = activeWorkspaceBusinessId().ifBlank { "default_business" },
                         isMainBranch = isMainActiveBranch(effectiveBranchKey(_activeBranchKey.value.ifBlank { actor.branchId }, branches.value), branches.value),
                         multiBranchEnabled = effectiveMultiBranch()
                     )
@@ -1674,6 +1707,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     _lastReceipt.value = receipt
                     _cart.value = emptyList()
                     _activeIdempotencyKey.value = UUID.randomUUID().toString()
+                    refreshOrganizationSummary(receipt.sale.businessId.ifBlank { activeWorkspaceBusinessId() })
                     refreshReports()
                     notifyDriveBackupDirty()
                     if (actor.businessId.isNotBlank() && _firebaseUser.value != null) {
@@ -1745,6 +1779,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                         employeeCloudSync.syncAuditLog(actor.businessId, actor, "SALE_REFUNDED", "Refunded sale #$saleId: $reason")
                     }
                 }
+                refreshOrganizationSummary(activeWorkspaceBusinessId().ifBlank { "default_business" })
                 refreshReports()
                 notifyDriveBackupDirty()
                 _statusMessage.value = s().msgSaleRefunded
@@ -1764,7 +1799,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         val activeLang = language.value
         val glossary = translationService.matchLocalGlossary(product.name)
         val trimmedName = product.name.trim()
-        val activeBiz = accountingBusinessId()
+        val activeBiz = activeWorkspaceBusinessId().ifBlank { "default_business" }
         val prepared = product.copy(
             businessId = product.businessId.ifBlank { activeBiz },
             name = trimmedName,
@@ -1897,6 +1932,10 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun adjustStockMilli(productId: Long, deltaMilli: Long, note: String, reasonLabel: String) {
         if (!requirePermissionOrToast(AppPermission.INVENTORY_ADJUST)) return
+        val activeBiz = activeWorkspaceBusinessId().ifBlank { "default_business" }
+        val branchKey = effectiveBranchKey(_activeBranchKey.value, branches.value)
+        val isMain = isMainActiveBranch(branchKey, branches.value)
+        val multiBranch = effectiveMultiBranch()
         viewModelScope.launch {
             runCatching {
                 repository.adjustStockMilli(
@@ -1905,22 +1944,15 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                     actorRole = _currentRole.value.name,
                     note = note,
                     reasonLabel = reasonLabel,
-                    allowNegativeStock = canAllowNegativeStock()
+                    allowNegativeStock = canAllowNegativeStock(),
+                    businessId = activeBiz,
+                    branchId = branchKey,
+                    isMainBranch = isMain,
+                    multiBranchEnabled = multiBranch
                 )
             }.onSuccess {
                 val updatedProduct = withContext(Dispatchers.IO) { db.productDao().getById(productId) }
-                val activeBiz = accountingBusinessId()
-                val branchKey = effectiveBranchKey(_activeBranchKey.value, branches.value)
-                if (updatedProduct != null && effectiveMultiBranch() && branchKey.isNotBlank() && activeBiz.isNotBlank()) {
-                    organizationRepository.setBranchStock(
-                        businessId = activeBiz,
-                        branchKey = branchKey,
-                        productId = productId,
-                        productName = updatedProduct.name,
-                        qtyMilli = updatedProduct.stockQtyMilli,
-                        lowStockThresholdMilli = updatedProduct.lowStockThreshold.toLong() * 1000L,
-                        actorRole = _currentRole.value.name
-                    )
+                if (multiBranch && branchKey.isNotBlank()) {
                     refreshOrganizationSummary(activeBiz)
                 }
                 if (_firebaseUser.value != null) {
@@ -2088,14 +2120,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadSampleShopData() {
-        viewModelScope.launch {
-            val activeBiz = activeWorkspaceBusinessId()
-            repository.loadSampleShopData(businessId = activeBiz)
-            refreshOrganizationSummary(activeBiz)
-            refreshReports()
-            notifyDriveBackupDirty()
-            _statusMessage.value = s().msgSampleCatalogLoaded
-        }
+        // Sample catalog loading is disabled.
     }
 
     fun setReportCalendarMode(mode: ReportCalendarMode) {
@@ -2869,7 +2894,6 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
         _activeBranchKey.value = ""
         _businessSwitchNotice.value = null
         _pendingNewBusinessScope.value = null
-        _branchInventory.value = emptyList()
         _stockTransfers.value = emptyList()
         _organizationSummary.value = null
         _journalEntries.value = emptyList()
@@ -4589,15 +4613,13 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshOrganizationSummary(targetBusinessId: String = _activeBusinessId.value) {
-        val bid = targetBusinessId.ifBlank { currentBusinessId().ifBlank { "default_business" } }
+        val bid = targetBusinessId.ifBlank { activeWorkspaceBusinessId().ifBlank { "default_business" } }
         viewModelScope.launch {
-            val (inv, trs, sum) = withContext(Dispatchers.IO) {
-                val i = db.organizationDao().getAllBranchInventory().filter { it.businessId == bid }
+            val (trs, sum) = withContext(Dispatchers.IO) {
                 val t = db.organizationDao().getAllTransfers().filter { it.businessId == bid }.sortedByDescending { it.updatedAt }
                 val s = organizationRepository.computeConsolidatedSummary(bid)
-                Triple(i, t, s)
+                t to s
             }
-            _branchInventory.value = inv
             _stockTransfers.value = trs
             _organizationSummary.value = sum
         }
@@ -4605,6 +4627,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun switchActiveBusiness(businessId: String) {
         _activeBusinessId.value = businessId
+        _cart.value = emptyList()
         _selectedEmployeeActivity.value = null
         val updatedSettings = _shopSettings.value.copy(activeBusinessId = businessId)
         securityService.saveShopSettings(updatedSettings)
@@ -4628,6 +4651,7 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
 
     fun switchActiveBranch(branchKey: String) {
         _activeBranchKey.value = branchKey
+        _cart.value = emptyList()
         val updatedSettings = _shopSettings.value.copy(activeBranchKey = branchKey)
         securityService.saveShopSettings(updatedSettings)
         _shopSettings.value = updatedSettings

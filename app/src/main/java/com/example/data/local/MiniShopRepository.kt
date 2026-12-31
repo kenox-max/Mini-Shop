@@ -434,25 +434,56 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
         actorRole: String,
         note: String,
         reasonLabel: String = if (deltaQtyMilli > 0L) "ADJUSTMENT_ADD" else "ADJUSTMENT_REMOVE",
-        allowNegativeStock: Boolean = false
+        allowNegativeStock: Boolean = false,
+        businessId: String = "",
+        branchId: String = "",
+        isMainBranch: Boolean = true,
+        multiBranchEnabled: Boolean = false
     ) {
         require(deltaQtyMilli != 0L) { "Adjustment quantity must be non-zero" }
         db.withTransaction {
             val product = productDao.getById(productId)
                 ?: throw IllegalArgumentException("Product not found")
-            val nextMilli = product.stockQtyMilli + deltaQtyMilli
+            val orgDao = db.organizationDao()
+            val useBranchStock = multiBranchEnabled && branchId.isNotBlank() && businessId.isNotBlank()
+            val existingBi = if (useBranchStock) orgDao.getBranchProductStock(businessId, branchId, productId) else null
+            val currentMilli = when {
+                !useBranchStock -> product.stockQtyMilli
+                existingBi != null -> existingBi.stockQtyMilli
+                isMainBranch -> product.stockQtyMilli
+                else -> 0L
+            }
+            val nextMilli = currentMilli + deltaQtyMilli
             if (nextMilli < 0L && !allowNegativeStock) {
                 throw InsufficientStockException(
                     productName = product.name,
-                    available = product.stockQty,
+                    available = UnitConversionCalculator.toCompatInt(currentMilli),
                     requested = UnitConversionCalculator.toCompatInt(-deltaQtyMilli),
-                    availableMilli = product.stockQtyMilli,
+                    availableMilli = currentMilli,
                     requestedMilli = -deltaQtyMilli
                 )
             }
             val nextCompat = UnitConversionCalculator.toCompatInt(nextMilli)
             val now = System.currentTimeMillis()
-            productDao.updateStock(productId, nextCompat, nextMilli, now)
+            if (useBranchStock) {
+                orgDao.upsertBranchInventory(
+                    BranchInventoryEntity(
+                        id = existingBi?.id ?: 0L,
+                        businessId = businessId,
+                        branchKey = branchId,
+                        productId = productId,
+                        productNameSnapshot = product.name,
+                        stockQtyMilli = nextMilli,
+                        lowStockThresholdMilli = existingBi?.lowStockThresholdMilli ?: (product.lowStockThreshold.toLong() * 1000L),
+                        updatedAt = now
+                    )
+                )
+                if (isMainBranch) {
+                    productDao.updateStock(productId, nextCompat, nextMilli, now)
+                }
+            } else {
+                productDao.updateStock(productId, nextCompat, nextMilli, now)
+            }
             if (deltaQtyMilli > 0L) {
                 val deltaCompat = UnitConversionCalculator.toCompatInt(deltaQtyMilli)
                 val lotTotalCost = BigDecimal(product.costPriceCents)
@@ -704,12 +735,12 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
                     val qtyMilli = cartItem.quantityMilli?.takeIf { it > 0L }
                         ?: (cartItem.quantity.toLong() * 1000L)
                     require(qtyMilli > 0L) { "Quantity must be positive for flexible sale" }
-                    if (product.stockQtyMilli - alreadyPending < qtyMilli && !allowNegativeStock) {
+                    if (availableMilli - alreadyPending < qtyMilli && !allowNegativeStock) {
                         throw InsufficientStockException(
                             productName = product.name,
-                            available = product.stockQty,
+                            available = UnitConversionCalculator.toCompatInt(availableMilli),
                             requested = UnitConversionCalculator.toCompatInt(alreadyPending + qtyMilli),
-                            availableMilli = product.stockQtyMilli,
+                            availableMilli = availableMilli,
                             requestedMilli = alreadyPending + qtyMilli
                         )
                     }
@@ -1056,14 +1087,33 @@ class MiniShopRepository(private val db: MiniShopDatabase) {
             }
             val now = System.currentTimeMillis()
             val items = saleDao.getItemsForSale(saleId)
+            val orgDao = db.organizationDao()
+            val allBranches = db.accessControlDao().getAllBranches().sortedBy { it.createdAt }
+            val mainBranchKey = allBranches.firstOrNull()?.branchKey.orEmpty()
+            val saleIsMainBranch = sale.branchId.isBlank() || mainBranchKey.isBlank() || sale.branchId == mainBranchKey
             for (item in items) {
                 val prod = productDao.getById(item.productId)
                 val restoreMilli = if (item.isQuantityKnown) item.quantityMilli else 0L
                 if (prod != null && restoreMilli > 0L) {
-                    val restoredMilli = prod.stockQtyMilli + restoreMilli
+                    val existingBi = if (sale.businessId.isNotBlank() && sale.branchId.isNotBlank()) {
+                        orgDao.getBranchProductStock(sale.businessId, sale.branchId, prod.id)
+                    } else null
+                    val restoredMilli = if (existingBi != null) {
+                        val nextBiMilli = existingBi.stockQtyMilli + restoreMilli
+                        orgDao.upsertBranchInventory(
+                            existingBi.copy(stockQtyMilli = nextBiMilli, updatedAt = now)
+                        )
+                        if (saleIsMainBranch) {
+                            productDao.updateStock(prod.id, UnitConversionCalculator.toCompatInt(nextBiMilli), nextBiMilli, now)
+                        }
+                        nextBiMilli
+                    } else {
+                        val nextMilli = prod.stockQtyMilli + restoreMilli
+                        productDao.updateStock(prod.id, UnitConversionCalculator.toCompatInt(nextMilli), nextMilli, now)
+                        nextMilli
+                    }
                     val restoredCompat = UnitConversionCalculator.toCompatInt(restoredMilli)
                     val deltaCompat = UnitConversionCalculator.toCompatInt(restoreMilli)
-                    productDao.updateStock(prod.id, restoredCompat, restoredMilli, now)
                     inventoryLotDao.insert(
                         InventoryLotEntity(
                             productId = prod.id,

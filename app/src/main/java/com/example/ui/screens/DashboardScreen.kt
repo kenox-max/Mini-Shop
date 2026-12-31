@@ -126,7 +126,6 @@ fun DashboardScreen(
     onOpenCalculator: () -> Unit = {},
     onRoleChipClick: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    onLoadSampleData: () -> Unit,
     onOpenReceipt: (Long) -> Unit,
     driveBackupStatus: DriveBackupStatusSnapshot = DriveBackupStatusSnapshot(),
     canManageDriveBackup: Boolean = true,
@@ -803,19 +802,11 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { onNavigate(AppRoute.Inventory) },
-                                modifier = Modifier.testTag("empty_add_product_button")
-                            ) {
-                                Text(profile.terms.addItem.resolve(currentLanguage))
-                            }
-                            OutlinedButton(
-                                onClick = onLoadSampleData,
-                                modifier = Modifier.testTag("load_sample_catalog_button")
-                            ) {
-                                Text(strings.loadSampleData)
-                            }
+                        Button(
+                            onClick = { onNavigate(AppRoute.Inventory) },
+                            modifier = Modifier.testTag("empty_add_product_button")
+                        ) {
+                            Text(profile.terms.addItem.resolve(currentLanguage))
                         }
                     }
                 }

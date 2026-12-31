@@ -39,6 +39,9 @@ interface OrganizationDao {
     suspend fun getBranchProductStock(businessId: String, branchKey: String, productId: Long): BranchInventoryEntity?
 
     @Query("SELECT * FROM branch_inventory ORDER BY id ASC")
+    fun observeAllBranchInventory(): Flow<List<BranchInventoryEntity>>
+
+    @Query("SELECT * FROM branch_inventory ORDER BY id ASC")
     suspend fun getAllBranchInventory(): List<BranchInventoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
