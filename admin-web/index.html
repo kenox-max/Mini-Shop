@@ -873,6 +873,36 @@
       </div>
     </div>
   </div>
+
+  <!-- Permanent Delete User Confirmation Modal -->
+  <div id="delete-user-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 style="color:#dc2626;">Permanently Delete User &amp; Data</h3>
+        <button id="close-delete-user-modal" class="btn btn-icon">&times;</button>
+      </div>
+      <div class="modal-body stack">
+        <p id="delete-user-desc" style="line-height:1.5;"></p>
+        <div style="padding:10px 12px;border-radius:8px;background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.28);font-size:13px;">
+          This permanently deletes the user's account, shop profile, products, sales, customers, expenses, roles, employees, businesses, subscriptions, payment submissions, notifications, and support tickets.
+          If they sign in with that Gmail again, it will start as a brand-new account.
+        </div>
+        <label class="field">
+          <span>Reason (optional)</span>
+          <textarea id="delete-user-reason" rows="2" class="input" placeholder="Reason for permanent deletion..."></textarea>
+        </label>
+        <label class="field">
+          <span>Type <strong>DELETE</strong> to confirm</span>
+          <input id="delete-user-confirm-input" type="text" class="input" placeholder="DELETE" autocomplete="off" />
+        </label>
+        <div id="delete-user-progress" class="small muted hidden">Deleting user and all associated data...</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button id="cancel-delete-user-btn" type="button" class="btn btn-outline">Cancel</button>
+          <button id="apply-delete-user-btn" type="button" class="btn btn-danger" disabled>Delete Permanently</button>
+        </div>
+      </div>
+    </div>
+  </div>
   <!-- Subscription Action Modal (Approve / Reject / Suspend) -->
   <div id="sub-action-modal" class="modal-backdrop hidden">
     <div class="modal-card">

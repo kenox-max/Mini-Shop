@@ -18,8 +18,10 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   addDoc,
   query,
+  where,
   orderBy,
   limit,
   onSnapshot,
@@ -27,6 +29,10 @@ import {
   Timestamp,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+import {
+  getFunctions,
+  httpsCallable
+} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-functions.js";
 
 // Configuration aligned with Mini Shop Firebase project & custom Firestore database
 const firebaseConfig = {
@@ -759,6 +765,11 @@ function renderUsers() {
           <button class="btn btn-outline btn-sm" data-status-user="${escapeHtml(u.id)}" data-next-status="INACTIVE" data-action-label="Deactivate">Deactivate</button>
         `;
       }
+      if (!protectedAdmin) {
+        actionButtons += `
+          <button class="btn btn-danger btn-sm" data-delete-user="${escapeHtml(u.id)}" style="background:#991b1b;">Delete</button>
+        `;
+      }
       return `
         <tr>
           <td>
@@ -784,6 +795,9 @@ function renderUsers() {
   });
   el("users-tbody").querySelectorAll("[data-status-user]").forEach((btn) => {
     btn.addEventListener("click", () => openStatusConfirmModal(btn.dataset.statusUser, btn.dataset.nextStatus, btn.dataset.actionLabel));
+  });
+  el("users-tbody").querySelectorAll("[data-delete-user]").forEach((btn) => {
+    btn.addEventListener("click", () => openDeleteUserModal(btn.dataset.deleteUser));
   });
 }
 
@@ -835,6 +849,136 @@ async function applyConfirmedStatusChange() {
     await loadAllData();
   } catch (err) {
     showToast(`Failed to update account: ${err.message}`);
+  }
+}
+
+function openDeleteUserModal(uid) {
+  const u = state.users.find((x) => x.id === uid);
+  if (!u || isProtectedAdminAccount(u)) {
+    showToast("Administrator accounts cannot be deleted.");
+    return;
+  }
+  state.pendingDeleteUser = u;
+  el("delete-user-desc").textContent =
+    `You are about to permanently delete ${u.shopName || u.ownerName || uid} (${u.email || uid}).`;
+  el("delete-user-reason").value = "";
+  el("delete-user-confirm-input").value = "";
+  el("apply-delete-user-btn").disabled = true;
+  el("delete-user-progress").classList.add("hidden");
+  el("delete-user-modal").classList.remove("hidden");
+}
+
+function closeDeleteUserModal() {
+  state.pendingDeleteUser = null;
+  el("delete-user-modal").classList.add("hidden");
+}
+
+async function deleteCollectionDocs(colRef) {
+  try {
+    const snap = await getDocs(colRef);
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+    return snap.size;
+  } catch (err) {
+    console.warn("Skipping subcollection cleanup:", err?.message || err);
+    return 0;
+  }
+}
+
+async function deleteQueryDocs(q) {
+  try {
+    const snap = await getDocs(q);
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+    return snap.size;
+  } catch (err) {
+    console.warn("Skipping query cleanup:", err?.message || err);
+    return 0;
+  }
+}
+
+async function applyConfirmedDeleteUser() {
+  const u = state.pendingDeleteUser;
+  if (!u) return;
+  if (isProtectedAdminAccount(u)) {
+    showToast("Administrator accounts cannot be deleted.");
+    closeDeleteUserModal();
+    return;
+  }
+  const confirmVal = el("delete-user-confirm-input").value.trim().toUpperCase();
+  if (confirmVal !== "DELETE") {
+    showToast("Type DELETE to confirm permanent deletion.");
+    return;
+  }
+  const uid = u.id;
+  const emailLower = (u.email || "").trim().toLowerCase();
+  const reason = el("delete-user-reason").value.trim().slice(0, 300) || "Deleted by administrator";
+  const adminEmail = state.user?.email || BOOTSTRAP_ADMIN_EMAIL;
+  const applyBtn = el("apply-delete-user-btn");
+  const progress = el("delete-user-progress");
+  applyBtn.disabled = true;
+  progress.classList.remove("hidden");
+  progress.textContent = "Deleting user and all associated data...";
+
+  try {
+    let handledByFunction = false;
+    try {
+      const fns = getFunctions(app, "europe-west2");
+      const deleteFn = httpsCallable(fns, "adminDeleteUserAndData");
+      await deleteFn({ userId: uid, reason });
+      handledByFunction = true;
+    } catch (fnErr) {
+      console.info("Cloud Function delete unavailable, falling back to direct Firestore delete:", fnErr?.message || fnErr);
+    }
+
+    if (!handledByFunction) {
+      const shopSubcollections = [
+        "roles", "employees", "branches", "departments",
+        "products", "sales", "customers", "expenses",
+        "categories", "inventory_lots", "stock_movements",
+        "suppliers", "purchase_orders", "payments",
+        "cashier_shifts", "branch_inventory", "stock_transfers",
+        "audit_logs"
+      ];
+      for (const sub of shopSubcollections) {
+        await deleteCollectionDocs(collection(db, "shop_profiles", uid, sub));
+      }
+      await deleteDoc(doc(db, "shop_profiles", uid)).catch(() => {});
+      await deleteCollectionDocs(collection(db, "subscriptions", uid, "scopes"));
+      await deleteDoc(doc(db, "subscriptions", uid)).catch(() => {});
+      await deleteDoc(doc(db, "memberships", uid)).catch(() => {});
+
+      const complaintsSnap = await getDocs(query(collection(db, "complaints"), where("userId", "==", uid)));
+      for (const cDoc of complaintsSnap.docs) {
+        await deleteCollectionDocs(collection(db, "complaints", cDoc.id, "messages"));
+        await deleteDoc(cDoc.ref).catch(() => {});
+      }
+
+      await deleteQueryDocs(query(collection(db, "businesses"), where("ownerUid", "==", uid)));
+      await deleteQueryDocs(query(collection(db, "memberships"), where("businessId", "==", uid)));
+      await deleteQueryDocs(query(collection(db, "employee_invites"), where("businessId", "==", uid)));
+      if (emailLower) {
+        await deleteQueryDocs(query(collection(db, "employee_invites"), where("email", "==", emailLower)));
+      }
+      await deleteQueryDocs(query(collection(db, "payment_submissions"), where("userId", "==", uid)));
+      await deleteQueryDocs(query(collection(db, "subscription_alerts"), where("userId", "==", uid)));
+      await deleteQueryDocs(query(collection(db, "subscription_history"), where("userId", "==", uid)));
+      await deleteQueryDocs(query(collection(db, "user_notifications"), where("userId", "==", uid)));
+      await deleteQueryDocs(query(collection(db, "gifts"), where("userId", "==", uid)));
+
+      await deleteDoc(doc(db, "users", uid));
+      await writeAuditLog(
+        "USER_DELETED",
+        uid,
+        `Admin ${adminEmail} permanently deleted account ${uid} (${emailLower || "no email"}) and all associated data. Reason: ${reason}`
+      );
+    }
+
+    closeDeleteUserModal();
+    showToast(`Deleted ${u.email || uid} and all associated data.`);
+    await loadAllData();
+  } catch (err) {
+    progress.classList.add("hidden");
+    applyBtn.disabled = false;
+    showToast(`Failed to delete user: ${err?.message || err}`);
   }
 }
 
@@ -2626,6 +2770,13 @@ function bindEvents() {
   el("close-status-modal").addEventListener("click", () => el("status-confirm-modal").classList.add("hidden"));
   el("cancel-status-confirm-btn").addEventListener("click", () => el("status-confirm-modal").classList.add("hidden"));
   el("apply-status-confirm-btn").addEventListener("click", applyConfirmedStatusChange);
+
+  el("close-delete-user-modal").addEventListener("click", closeDeleteUserModal);
+  el("cancel-delete-user-btn").addEventListener("click", closeDeleteUserModal);
+  el("delete-user-confirm-input").addEventListener("input", (e) => {
+    el("apply-delete-user-btn").disabled = e.target.value.trim().toUpperCase() !== "DELETE";
+  });
+  el("apply-delete-user-btn").addEventListener("click", applyConfirmedDeleteUser);
 
   el("agent-form-reset-btn").addEventListener("click", () => {
     el("agent-doc-id").value = "";

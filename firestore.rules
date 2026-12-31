@@ -305,7 +305,7 @@ service cloud.firestore {
         allow create: if isAdmin() || isShopOwner(shopId) ||
           (employeeHasPerm(shopId, 'sales.create') && request.resource.data.actorUid == request.auth.uid);
         allow update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'sales.process_return') || employeeHasPerm(shopId, 'sales.cancel');
-        allow delete: if false; // Historical transactions are permanent
+        allow delete: if isAdmin(); // Permanent admin deletion only; historical transactions stay immutable for users
       }
 
       match /customers/{customerId} {
@@ -330,13 +330,14 @@ service cloud.firestore {
         allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view');
         allow create: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.adjust') || employeeHasPerm(shopId, 'inventory.receive_purchase');
         allow update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.adjust') || employeeHasPerm(shopId, 'sales.create');
-        allow delete: if false; // Lot history is immutable
+        allow delete: if isAdmin(); // Admin deletion only; lot history stays immutable for users
       }
 
       match /stock_movements/{movementId} {
         allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view');
         allow create: if (isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId)) && isValidId(movementId);
-        allow update, delete: if false; // Stock movement ledger is append-only
+        allow update: if false; // Stock movement ledger is append-only
+        allow delete: if isAdmin(); // Admin deletion only
       }
 
       match /suppliers/{supplierId} {
@@ -348,19 +349,20 @@ service cloud.firestore {
       match /purchase_orders/{orderId} {
         allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view') || employeeHasPerm(shopId, 'inventory.receive_purchase');
         allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.receive_purchase');
-        allow delete: if false; // Purchase history is preserved
+        allow delete: if isAdmin(); // Admin deletion only; purchase history stays preserved for users
       }
 
       match /payments/{paymentId} {
         allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'financial.view_expenses') || employeeHasPerm(shopId, 'reports.financial') || employeeHasPerm(shopId, 'sales.view_history');
         allow create: if (isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId)) && isValidId(paymentId);
-        allow update, delete: if false; // Financial payment records are immutable; use reversal payments
+        allow update: if false; // Financial payment records are immutable; use reversal payments
+        allow delete: if isAdmin(); // Admin deletion only
       }
 
       match /cashier_shifts/{shiftId} {
         allow get, list: if isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId);
         allow create, update: if isAdmin() || isShopOwner(shopId) || isActiveEmployeeOf(shopId);
-        allow delete: if false; // Shift reconciliation history is preserved
+        allow delete: if isAdmin(); // Admin deletion only
       }
 
       match /branch_inventory/{itemId} {
@@ -372,7 +374,7 @@ service cloud.firestore {
       match /stock_transfers/{transferId} {
         allow get, list: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.view') || employeeHasPerm(shopId, 'inventory.transfer');
         allow create, update: if isAdmin() || isShopOwner(shopId) || employeeHasPerm(shopId, 'inventory.transfer');
-        allow delete: if false; // Transfer history is preserved for auditing
+        allow delete: if isAdmin(); // Admin deletion only
       }
 
       // Immutable business audit logs
@@ -384,7 +386,8 @@ service cloud.firestore {
           isNonEmptyStr(request.resource.data.action, 80) &&
           isNonEmptyStr(request.resource.data.summary, 500) &&
           isSafeTimestamp(request.resource.data.createdAt);
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isAdmin(); // Admin deletion only
       }
     }
 
@@ -771,7 +774,7 @@ service cloud.firestore {
         isSafeTimestamp(request.resource.data.createdAt);
       allow update: if isAdmin() &&
         request.resource.data.status in ['OPEN', 'ACKNOWLEDGED'];
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     // Immutable history of subscription lifecycle events (approvals, rejections, suspensions, manual grants)
@@ -791,7 +794,8 @@ service cloud.firestore {
           'GIFT_ENTITLEMENT'
         ] &&
         isSafeTimestamp(request.resource.data.createdAt);
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     // In-app notifications pushed by Admin Web / Cloud Functions to a specific user
@@ -812,7 +816,7 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']) &&
         request.resource.data.read == true;
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     // Manual payment submissions (NO screenshots required; clients can only submit PENDING)
@@ -864,7 +868,7 @@ service cloud.firestore {
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.createdAt == resource.data.createdAt &&
         isSafeTimestamp(request.resource.data.updatedAt);
-      allow delete: if false; // Payment submissions are permanent audit records
+      allow delete: if isAdmin(); // Admin deletion only
     }
 
     // Optional gifts (completely separate from subscriptions)
@@ -894,7 +898,7 @@ service cloud.firestore {
         request.resource.data.status in ['RECEIVED', 'THANKED', 'NOT_FOUND'] &&
         request.resource.data.userId == resource.data.userId &&
         isSafeTimestamp(request.resource.data.updatedAt);
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     // ─── Phase 5: Append-Only Security Events Monitor ───

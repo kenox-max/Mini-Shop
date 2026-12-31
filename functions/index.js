@@ -447,3 +447,88 @@ exports.notifyAdminSecurityEvent = onCall({ region: "europe-west2" }, async (req
 
   return { delivered: true };
 });
+
+/**
+ * Permanently deletes a non-admin user account, their Firebase Auth user,
+ * their shop_profiles subtree, and all related user/billing/support records.
+ * Re-signing in with the same email will start as a brand-new account.
+ */
+exports.adminDeleteUserAndData = onCall({ region: "europe-west2" }, async (request) => {
+  const adminEmail = await assertAdmin(request);
+  const targetUid = String(request.data?.userId || "").trim();
+  const reason = String(request.data?.reason || "Deleted by administrator").trim().slice(0, 300);
+
+  if (!targetUid) {
+    throw new HttpsError("invalid-argument", "userId is required.");
+  }
+
+  const firestore = db();
+  const targetAdminSnap = await firestore.collection("admins").doc(targetUid).get();
+  if (targetAdminSnap.exists) {
+    throw new HttpsError("permission-denied", "Administrator accounts cannot be deleted.");
+  }
+
+  const userSnap = await firestore.collection("users").doc(targetUid).get();
+  const targetEmail = String(userSnap.data()?.email || "").toLowerCase();
+  if (targetEmail === BOOTSTRAP_ADMIN_EMAIL) {
+    throw new HttpsError("permission-denied", "Bootstrap administrator cannot be deleted.");
+  }
+
+  async function deleteQueryDocs(q) {
+    const snap = await q.get();
+    if (snap.empty) return 0;
+    let deleted = 0;
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = firestore.batch();
+      snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      deleted += Math.min(400, snap.docs.length - i);
+    }
+    return deleted;
+  }
+
+  // Recursively delete shop profile and all subcollections
+  await firestore.recursiveDelete(firestore.collection("shop_profiles").doc(targetUid));
+  await firestore.recursiveDelete(firestore.collection("subscriptions").doc(targetUid));
+  await firestore.collection("users").doc(targetUid).delete().catch(() => {});
+  await firestore.collection("memberships").doc(targetUid).delete().catch(() => {});
+
+  // Clean up complaints + nested messages
+  const complaintsSnap = await firestore.collection("complaints").where("userId", "==", targetUid).get();
+  for (const d of complaintsSnap.docs) {
+    await firestore.recursiveDelete(d.ref);
+  }
+
+  await deleteQueryDocs(firestore.collection("businesses").where("ownerUid", "==", targetUid));
+  await deleteQueryDocs(firestore.collection("memberships").where("businessId", "==", targetUid));
+  await deleteQueryDocs(firestore.collection("employee_invites").where("businessId", "==", targetUid));
+  if (targetEmail) {
+    await deleteQueryDocs(firestore.collection("employee_invites").where("email", "==", targetEmail));
+  }
+  await deleteQueryDocs(firestore.collection("payment_submissions").where("userId", "==", targetUid));
+  await deleteQueryDocs(firestore.collection("subscription_alerts").where("userId", "==", targetUid));
+  await deleteQueryDocs(firestore.collection("subscription_history").where("userId", "==", targetUid));
+  await deleteQueryDocs(firestore.collection("user_notifications").where("userId", "==", targetUid));
+  await deleteQueryDocs(firestore.collection("gifts").where("userId", "==", targetUid));
+
+  let authDeleted = false;
+  try {
+    await admin.auth().deleteUser(targetUid);
+    authDeleted = true;
+  } catch (err) {
+    if (err.code !== "auth/user-not-found") {
+      console.warn(`Failed to delete auth user ${targetUid}:`, err.message);
+    }
+  }
+
+  await firestore.collection("admin_audit_logs").add({
+    adminEmail,
+    action: "USER_DELETED",
+    targetId: targetUid,
+    summary: `Admin ${adminEmail} permanently deleted account ${targetUid} (${targetEmail || "no email"}) and all associated data. Auth deleted=${authDeleted}. Reason: ${reason}`,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
+  return { ok: true, userId: targetUid, authDeleted };
+});
+

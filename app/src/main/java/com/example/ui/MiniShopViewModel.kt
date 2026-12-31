@@ -3162,6 +3162,35 @@ class MiniShopViewModel(application: Application) : AndroidViewModel(application
                 val current = securityService.getShopSettings()
                 val sameOwner = current.ownerEmail.isNotBlank() &&
                     current.ownerEmail.equals(user.email.orEmpty(), ignoreCase = true)
+                val accountWasDeletedByAdmin = state.account == null &&
+                    state.shopProfile == null &&
+                    !securityService.isPendingProfileCloudSync() &&
+                    sameOwner &&
+                    current.onboardingCompleted
+                if (accountWasDeletedByAdmin) {
+                    val freshSettings = ShopSettings(
+                        ownerEmail = user.email.orEmpty(),
+                        onboardingCompleted = false
+                    )
+                    withContext(Dispatchers.IO) {
+                        runCatching { db.clearAllTables() }
+                        securityService.clearCachedEmployeeSession()
+                        securityService.saveShopSettings(freshSettings)
+                    }
+                    _shopSettings.value = freshSettings
+                    _activeBusinessId.value = ""
+                    _activeBranchKey.value = ""
+                    _permissionSession.value = PermissionSession.owner(
+                        businessId = user.uid,
+                        uid = user.uid,
+                        name = user.displayName.orEmpty().ifBlank { "Owner" },
+                        email = user.email.orEmpty()
+                    )
+                    refreshReports()
+                    _statusMessage.value = "Your previous account was deleted. Set up a fresh new shop to continue."
+                    refreshBiometricState(offerEnrollmentAfterLogin = false)
+                    return@launch
+                }
                 val base = if (sameOwner || current.ownerEmail.isBlank()) current else ShopSettings(
                     currency = current.currency,
                     taxRateBps = current.taxRateBps,
